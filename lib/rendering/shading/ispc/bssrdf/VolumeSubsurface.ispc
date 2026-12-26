@@ -66,7 +66,7 @@ VolumeSubsurface_init(varying VolumeSubsurface * uniform bssrdf,
 
     bssrdf->mCreaseAttenuation = creaseAttenuation;
     bssrdf->mN = N;
-    bssrdf->mResolveSelfIntersections = resolveSelfIntersections;
+    bssrdf->mResolveSelfIntersections = resolveSelfIntersections ? 1 : 0;
 
     // this is the mapping assuming IOR matching in boundary from original talk
     // (a) "Practical and Controllable Subsurface Scattering for Production Path Tracing"

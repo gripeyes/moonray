@@ -169,7 +169,7 @@ VolumeSubsurface::VolumeSubsurface(scene_rdl2::alloc::Arena *arena,
                                  volumeSubsurfacev.mN.y[lane],
                                  volumeSubsurfacev.mN.z[lane]);
 
-    mResolveSelfIntersections = volumeSubsurfacev.mResolveSelfIntersections;
+    mResolveSelfIntersections = (volumeSubsurfacev.mResolveSelfIntersections != 0);
 }
 
 bool
