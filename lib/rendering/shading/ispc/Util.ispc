@@ -5,4 +5,3 @@
 #include <scene_rdl2/common/platform/IspcUtil.isph>
 
 ISPC_UTIL_EXPORT_ENUM_TO_HEADER(TEXTURE_GammaMode);
-

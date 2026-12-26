@@ -36,6 +36,7 @@ find_dependency(OpenVDB)
 find_dependency(OpenSubDiv)
 find_dependency(Embree 4.2)
 find_dependency(Random123)
+find_dependency(OpenColorIO)
 find_dependency(OpenImageIO)
 find_dependency(TBB)
 

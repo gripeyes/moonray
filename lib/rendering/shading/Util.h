@@ -629,26 +629,18 @@ discretize(const float t, const size_t numBins)
             static_cast<float>(numBins));
 }
 
-// Determines whether or not to apply gamma correction based on the gamma mode and number of channels
+// Compatibility gamma is used only when OCIO cannot provide a texture transform.
 finline bool
-getApplyGamma(ispc::TEXTURE_GammaMode gammaMode,
-              int nChannels)
+getApplyGamma(ispc::TEXTURE_GammaMode gammaMode, int nChannels)
 {
-        switch(gammaMode) {
-            case ispc::TEXTURE_GAMMA_OFF:
-                return false;
-            case ispc::TEXTURE_GAMMA_ON:
-                return true;
-            case ispc::TEXTURE_GAMMA_AUTO:
-                return true;
-            case ispc::TEXTURE_GAMMA_USD:
-                return nChannels != 1;
-            default:
-                return true;
-        }
+    switch (gammaMode) {
+    case ispc::TEXTURE_GAMMA_OFF: return false;
+    case ispc::TEXTURE_GAMMA_ON: return true;
+    case ispc::TEXTURE_GAMMA_AUTO: return true;
+    case ispc::TEXTURE_GAMMA_USD: return nChannels != 1;
+    default: return true;
+    }
 }
 
 } // namespace shading
 } // namespace moonray
-
-
