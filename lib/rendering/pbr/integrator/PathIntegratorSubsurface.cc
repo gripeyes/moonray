@@ -1204,20 +1204,37 @@ calculateOneSamplePDF(float NdotDir, const scene_rdl2::math::Vec3f& wo, const sc
     return oneSamplePdf;
 }
 
-// Utility Function to Check if the Path Traced SSS Intersection is Valid
+// Finds where a random walk segment leaves the subsurface object.
+//
+// When resolving self intersections, surfaces of the object may overlap or be nested. shellDepth counts how
+// many of them enclose the walk, so that only the outermost surface is an exit: a point on an inner surface is
+// still buried in the object, where no light reaches it. Facing is measured against the surface the walk started
+// from, which makes the result independent of the winding of the mesh.
 bool
-isValidIntersection(const Intersection& isect,
-        const VolumeSubsurface& volumeSubsurface)
+intersectSubsurfaceExit(const Scene& scene, mcrt_common::ThreadLocalState* tls, Ray& ray, Intersection& isect,
+        int lobeType, bool resolveSelfIntersections, bool startIsEntering, float rayEpsilon, int& shellDepth)
 {
-    // If the intersection has a material
-    bool isValid = (isect.getMaterial() != nullptr);
+    // guard against degenerate geometry
+    constexpr int maxCrossings = 64;
+    const float tfar = ray.tfar;
 
-    if (volumeSubsurface.resolveSelfIntersections()) {
-        // We Ignore intersections that are NOT exiting the subsurface
-        // random walk but entering another one.
-        isValid = isValid && (isect.isEntering() == false);
+    for (int i = 0; i < maxCrossings; ++i) {
+        if (!scene.intersectRay(tls, ray, isect, lobeType) || isect.getMaterial() == nullptr) {
+            return false;
+        }
+        if (!resolveSelfIntersections) {
+            return true;
+        }
+        shellDepth += (isect.isEntering() == startIsEntering) ? 1 : -1;
+        if (shellDepth <= 0) {
+            return true;
+        }
+        // still inside, continue behind this surface
+        ray.tnear = ray.tfar + rayEpsilon;
+        ray.tfar = tfar;
+        ray.geomID = -1;
     }
-    return isValid;
+    return false;
 }
 
 scene_rdl2::math::Color
@@ -1399,7 +1416,8 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         // https://link.springer.com/content/pdf/10.1007%2F978-1-4842-4427-2_6.pdf has more insight on this
         // TODO: do the random walk in volumesubsurface space so we can reduce precision loss even further when camera is 
         // far away. this involves generating a BVH with just the volume subsurface at render prep time.   
-        scene_rdl2::math::Vec3f org = isect.getP() - isect.getNg() * scene_rdl2::math::min(rayEpsilon, sHitEpsilonStart);
+        const float walkEpsilon = scene_rdl2::math::min(rayEpsilon, sHitEpsilonStart);
+        scene_rdl2::math::Vec3f org = isect.getP() - isect.getNg() * walkEpsilon;
         bool reachSurface = false;
         scene_rdl2::math::Vec3f pOut, nOut;
         Intersection isectOut;
@@ -1432,6 +1450,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
 
             // setup random walk ray
             Ray sssRay(org, dir, 0.0f, tfar, time);
+            int shellDepth = 1;
 
             // setup trace set
             sssRay.ext.geomTls = (void*)geomTls;
@@ -1441,9 +1460,8 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                     &isectMaterial->get<const shading::Material>();
                 sssRay.ext.materialID = materialExt->getMaterialId();
             }
-            bool intersected = scene->intersectRay(pbrTls->mTopLevelTls, sssRay,
-                isectOut, lobeType);
-            if (intersected && isValidIntersection(isectOut, volumeSubsurface)) {
+            if (intersectSubsurfaceExit(*scene, pbrTls->mTopLevelTls, sssRay, isectOut, lobeType,
+                    volumeSubsurface.resolveSelfIntersections(), isect.isEntering(), walkEpsilon, shellDepth)) {
                 // Compute the probability that the randomly sampled distance will exceed the distance of the
                 // intersection point. For derivation, see pbrt3, 15.11:
                 // http://www.pbr-book.org/3ed-2018/Light_Transport_II_Volume_Rendering/Sampling_Volume_Scattering.html#eq:homogeneous-medium-psurf
@@ -1539,6 +1557,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         // the hardcoded number is mentioned in Pixar's memo
         constexpr size_t maxScatterEvents = 256;
         bool hadScatterEvent = false;
+        int shellDepth = 1;
         for (size_t nScatter = 0; nScatter < maxScatterEvents; ++nScatter) {
             if (isBlack(pt)) {
                 break;
@@ -1584,9 +1603,8 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                     &isectMaterial->get<const shading::Material>();
                 sssRay.ext.materialID = materialExt->getMaterialId();
             }
-            bool intersected = scene->intersectRay(pbrTls->mTopLevelTls, sssRay,
-                isectOut, lobeType);
-            if (intersected && isValidIntersection(isectOut, volumeSubsurface)) {
+            if (intersectSubsurfaceExit(*scene, pbrTls->mTopLevelTls, sssRay, isectOut, lobeType,
+                    volumeSubsurface.resolveSelfIntersections(), isect.isEntering(), walkEpsilon, shellDepth)) {
                 // update throughput
                 if (hadScatterEvent == false) {
                     // we've already accounted for zero scattering in the loop above.
