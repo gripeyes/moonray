@@ -121,8 +121,7 @@ DipoleBssrdf_init(varying DipoleBssrdf * uniform bssrdf,
     bssrdf->mA = (1.0f + fdr) / (1.0f - fdr);
 
     // Convert from artist controls to physical controls as described in [3]
-    const varying Color nearBlack = Color_ctor(0.001f, 0.001f, 0.001f);
-    Color r = max(radius, nearBlack);
+    Color r = max(radius, Color_ctor(sMinScatteringRadius));
     bssrdf->mSigmaTr = 1.0f / r;
     for (uniform int c = 0; c < 3; ++c) {
         float reflectance = max((asArray(translucentColor))[c], 0.0f);

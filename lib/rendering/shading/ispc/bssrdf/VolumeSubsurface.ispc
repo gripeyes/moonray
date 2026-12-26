@@ -60,9 +60,9 @@ VolumeSubsurface_init(varying VolumeSubsurface * uniform bssrdf,
     // Here the input scattering-radius get scaled by 0.2 with a weird note alluding to
     // private conversations with Brent Burley and Matt Chiang. Equally Suspect, but only to have some
     // precedence for scaling the scattering radius.
-    bssrdf->mScatteringRadius = Color_ctor(max(0.001f, trlRadius.r * 0.3333f),
-                                           max(0.001f, trlRadius.g * 0.3333f),
-                                           max(0.001f, trlRadius.b * 0.3333f));
+    bssrdf->mScatteringRadius = Color_ctor(max(sMinScatteringRadius, trlRadius.r * 0.3333f),
+                                           max(sMinScatteringRadius, trlRadius.g * 0.3333f),
+                                           max(sMinScatteringRadius, trlRadius.b * 0.3333f));
 
     bssrdf->mCreaseAttenuation = creaseAttenuation;
     bssrdf->mN = N;

@@ -4,6 +4,7 @@
 /// @file VolumeSubsurface.cc
 
 #include "VolumeSubsurface.h"
+#include "Bssrdf.h"
 
 #include <moonray/rendering/shading/PbrValidity.h>
 
@@ -31,9 +32,9 @@ VolumeSubsurface::VolumeSubsurface(const scene_rdl2::math::Color& trlColor,
             mScatteringColor( scene_rdl2::math::max(0.001f, trlColor[0]),
                               scene_rdl2::math::max(0.001f, trlColor[1]),
                               scene_rdl2::math::max(0.001f, trlColor[2])),
-            mScatteringRadius(scene_rdl2::math::max(0.001f, trlRadius[0] * 0.3333f),
-                              scene_rdl2::math::max(0.001f, trlRadius[1] * 0.3333f),
-                              scene_rdl2::math::max(0.001f, trlRadius[2] * 0.3333f)),
+            mScatteringRadius(scene_rdl2::math::max(sMinScatteringRadius, trlRadius[0] * 0.3333f),
+                              scene_rdl2::math::max(sMinScatteringRadius, trlRadius[1] * 0.3333f),
+                              scene_rdl2::math::max(sMinScatteringRadius, trlRadius[2] * 0.3333f)),
             mCreaseAttenuation(creaseAttenuation),
             mScale(1.0f),
             mFresnel(nullptr),

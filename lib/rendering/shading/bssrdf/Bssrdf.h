@@ -28,6 +28,10 @@ ISPC_UTIL_TYPEDEF_STRUCT(Bssrdf, Bssrdfv);
 
 class Fresnel;
 
+// Smallest scattering radius, which avoids dividing by zero. It is in scene units and must stay below the
+// radius of real materials in scenes measured in meters, where the blue radius of skin is about 2e-4.
+constexpr float sMinScatteringRadius = 3e-5f;
+
 //----------------------------------------------------------------------------
 
 ///

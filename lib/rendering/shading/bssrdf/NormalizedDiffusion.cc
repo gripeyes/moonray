@@ -127,7 +127,7 @@ NormalizedDiffusionBssrdf::NormalizedDiffusionBssrdf(const Vec3f &N,
         const scene_rdl2::rdl2::EvalNormalFunc evalNormalFn)
     : Bssrdf(N, PROPERTY_COLOR | PROPERTY_RADIUS | PROPERTY_PBR_VALIDITY, material, evalNormalFn)
     , mAlbedo(max(albedo, Color(0.001f)))
-    , mDmfp(max(radius, Color(0.001f)))
+    , mDmfp(max(radius, Color(sMinScatteringRadius)))
 {
     // Compute 'd' shaping parameter from surface albedo, surface dmfp (radius)
     // see [1], sections (3) and (5),

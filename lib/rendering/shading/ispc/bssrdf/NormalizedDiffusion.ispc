@@ -175,7 +175,7 @@ NormalizedDiffusionBssrdf_init(varying NormalizedDiffusionBssrdf * uniform bssrd
     ReferenceFrame_init(bssrdf->mFrame, N);
 
     const Color minAlbedo = Color_ctor(0.001f);
-    const Color minDfmp = Color_ctor(0.001f);
+    const Color minDfmp = Color_ctor(sMinScatteringRadius);
     bssrdf->mAlbedo = max(albedo, minAlbedo);
     bssrdf->mDmfp = max(radius, minDfmp);
 

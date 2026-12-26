@@ -14,6 +14,10 @@
 struct LightSet;
 struct TraceSet;
 
+// Smallest scattering radius, which avoids dividing by zero. It is in scene units and must stay below the
+// radius of real materials in scenes measured in meters, where the blue radius of skin is about 2e-4.
+static const uniform float sMinScatteringRadius = 3e-5f;
+
 ///
 /// @struct Bssrdf Bssrdf.isph <rendering/shading/ispc/bssrdf/Bssrdf.isph>
 /// @brief Base class to implement a Bssrdf with importance sampling.
