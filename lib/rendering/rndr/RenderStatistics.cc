@@ -812,6 +812,15 @@ RenderStats::logSceneVariables(const scene_rdl2::rdl2::SceneVariables &vars, std
         case scene_rdl2::rdl2::PixelFilterType::quadraticBSpline:
             sceneVarTable.emplace_back("Pixel filter type", "quadraticBSpline");
             break;
+        case scene_rdl2::rdl2::PixelFilterType::triangle:
+            sceneVarTable.emplace_back("Pixel filter type", "triangle");
+            break;
+        case scene_rdl2::rdl2::PixelFilterType::gaussian:
+            sceneVarTable.emplace_back("Pixel filter type", "gaussian");
+            break;
+        case scene_rdl2::rdl2::PixelFilterType::blackmanHarris:
+            sceneVarTable.emplace_back("Pixel filter type", "blackmanHarris");
+            break;
         default:
             sceneVarTable.emplace_back("Pixel filter type", "unknown");
             break;

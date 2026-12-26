@@ -74,7 +74,7 @@ void TestSampler::testPrimaryDeterminism()
     const utype kNumSamples = 4096;
     const utype kNumTests = 5;
     for (utype test = 0; test < kNumTests; ++test) {
-        for (int filternum = 0; filternum < 3; ++filternum) {
+        for (int filternum = 0; filternum < 4; ++filternum) {
             std::unique_ptr<PixelFilter> filter;
             switch (filternum) {
                 case 0:
@@ -85,6 +85,9 @@ void TestSampler::testPrimaryDeterminism()
                     break;
                 case 2:
                     filter.reset(new QuadraticBSplinePixelFilter(2));
+                    break;
+                case 3:
+                    filter.reset(new ShapedPixelFilter(2, ShapedPixelFilter::blackmanHarris));
                     break;
                 default:
                     CPPUNIT_FAIL("Oops!");
@@ -103,6 +106,34 @@ void TestSampler::testPrimaryDeterminism()
 
             CPPUNIT_ASSERT(samples[0] == samples[1]);
         }
+    }
+}
+
+void TestSampler::testPixelFilterShapes()
+{
+    // The distribution of the samples has to match the shape of the filter
+    const utype kNumSamples = 4096;
+    const float width = 3.0f;
+    for (const auto shape : {ShapedPixelFilter::triangle,
+                             ShapedPixelFilter::gaussian,
+                             ShapedPixelFilter::blackmanHarris}) {
+        std::vector<float> samples(kNumSamples);
+        for (utype s = 0; s < kNumSamples; ++s) {
+            samples[s] = (s + 0.5f) / kNumSamples;
+        }
+        ShapedPixelFilter(width, shape).apply(kNumSamples, samples.data());
+
+        testKolmogorovSmirnov(samples, [shape, width](float x) {
+            const auto integral = [shape](double end) {
+                const int steps = 1000;
+                double sum = 0.0;
+                for (int i = 0; i < steps; ++i) {
+                    sum += shape(-1.0 + (i + 0.5) * (end + 1.0) / steps);
+                }
+                return sum * (end + 1.0) / steps;
+            };
+            return static_cast<float>(integral((x - 0.5f) * 2.0f / width) / integral(1.0));
+        });
     }
 }
 

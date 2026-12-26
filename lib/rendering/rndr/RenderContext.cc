@@ -153,6 +153,15 @@ getPixelFilter(scene_rdl2::rdl2::PixelFilterType type, float width)
     case scene_rdl2::rdl2::PixelFilterType::quadraticBSpline:
         pixelFilter.reset(new pbr::QuadraticBSplinePixelFilter(width));
         break;
+    case scene_rdl2::rdl2::PixelFilterType::triangle:
+        pixelFilter.reset(new pbr::ShapedPixelFilter(width, pbr::ShapedPixelFilter::triangle));
+        break;
+    case scene_rdl2::rdl2::PixelFilterType::gaussian:
+        pixelFilter.reset(new pbr::ShapedPixelFilter(width, pbr::ShapedPixelFilter::gaussian));
+        break;
+    case scene_rdl2::rdl2::PixelFilterType::blackmanHarris:
+        pixelFilter.reset(new pbr::ShapedPixelFilter(width, pbr::ShapedPixelFilter::blackmanHarris));
+        break;
     default:
         Logger::warn("Unknown pixel filter type specified");
         pixelFilter.reset(new pbr::BoxPixelFilter(width));

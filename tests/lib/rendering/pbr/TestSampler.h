@@ -26,6 +26,7 @@ public:
     CPPUNIT_TEST_SUITE(TestSampler);
 #if 1
     CPPUNIT_TEST(testPrimaryDeterminism);
+    CPPUNIT_TEST(testPixelFilterShapes);
     CPPUNIT_TEST(testIntegratorDeterminism);
     CPPUNIT_TEST(testPrimaryDistribution);
     CPPUNIT_TEST(testIntegratorDistribution);
@@ -37,6 +38,7 @@ public:
     CPPUNIT_TEST_SUITE_END();
 
     void testPrimaryDeterminism();
+    void testPixelFilterShapes();
     void testIntegratorDeterminism();
     void testPrimaryDistribution();
     void testIntegratorDistribution();
