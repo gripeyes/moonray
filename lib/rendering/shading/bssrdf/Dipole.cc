@@ -97,7 +97,7 @@ DipoleBssrdf::DipoleBssrdf(const Vec3f &N,
     mA = (1.0f + fdr) / (1.0f - fdr);
 
     // Convert from artist controls to physical controls as described in [3]
-    Color r = max(radius, Color(0.001f, 0.001f, 0.001f));
+    Color r = max(radius, Color(sMinScatteringRadius));
     mSigmaTr = 1.0f / r;
     for (int c = 0; c < 3; ++c) {
         float reflectance = max(translucentColor[c], 0.0f);

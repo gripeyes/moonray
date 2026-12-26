@@ -34,7 +34,8 @@ struct VolumeSubsurface
     // intersection entry shading normal vector
     varying Vec3f mN;
     // toggle to control ignoring self intersecting geometry
-    uniform bool mResolveSelfIntersections;
+    // (an int because C++ reads it, and an ISPC bool is not a valid C++ bool)
+    uniform int mResolveSelfIntersections;
 
     // MOONRAY-3105 - optimized dwivedi sampling
     // References:
