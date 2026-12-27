@@ -27,6 +27,8 @@ typedef tbb::concurrent_unordered_map<std::shared_ptr<geom::SharedPrimitive>,
         std::atomic<MetalGPUPrimitiveGroup*>, geom::SharedPtrHash> SharedGroupMap;
 
 
+class EmbreeAccelerator;
+
 class MetalGPUAccelerator
 {
 public:
@@ -64,6 +66,7 @@ public:
                   const void* bundledOcclRaysUMA,
                   const size_t bundledOcclRayStride) const;
 
+    void setOcclusionPeer(const EmbreeAccelerator* peer) { mPeer = peer; }
     size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize() { return mRaysBufSize; }
@@ -85,6 +88,9 @@ private:
 
     void prepareEncoder(const uint32_t queueIdx) const;
 
+    const EmbreeAccelerator* mPeer = nullptr;
+    void traceTail(uint32_t index) const;
+    void finishTail(uint32_t index) const;
     std::string mGPUDeviceName;
 
     id<MTLDevice> mContext;
@@ -132,6 +138,12 @@ private:
     mutable MetalGPUBuffer<float> mDebugBuf;
     
     struct CommandEncodingState {
+        // Per-worker state. No handles survive the call to occluded().
+        float cpuShare = 0.25f;
+        uint32_t tail = 0;
+        double submitted = 0;
+        double traced = 0;
+        std::unique_ptr<unsigned char[]> hits;
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         id<MTL4CommandQueue> queue4 = nil;
         id<MTL4CommandAllocator> allocator = nil;

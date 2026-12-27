@@ -1,6 +1,7 @@
 // Copyright 2023-2024 DreamWorks Animation LLC and Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+#include <scene_rdl2/render/util/GetEnv.h>
 #include <moonray/rendering/geom/prim/NamedPrimitive.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 
@@ -1628,6 +1629,12 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
         mOptions.stats.logString("GPU warning: " + msg);
     }
 
+#if MOONRAY_USE_METAL
+    // Both accelerators reference this scene generation. The CPU peer outlives the GPU.
+    if (scene_rdl2::util::getenv<std::string>("MOONRAY_METAL_OVERLAP") == "1") {
+        mGPUAccelerator->setOcclusionPeer(mEmbreeAccelerator.get());
+    }
+#endif
     mOptions.stats.logString("GPU setup finished.  Using GPU: " +
         mGPUAccelerator->getGPUDeviceName());
 }

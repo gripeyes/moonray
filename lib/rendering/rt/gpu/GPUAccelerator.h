@@ -121,6 +121,7 @@ namespace rt {
 class OptixGPUAccelerator;
 #elif MOONRAY_USE_METAL
 class MetalGPUAccelerator;
+class EmbreeAccelerator;
 #endif
 
 class GPUAccelerator
@@ -171,6 +172,9 @@ public:
     size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize();
+#if MOONRAY_USE_METAL
+    void setOcclusionPeer(const EmbreeAccelerator* peer);
+#endif
 
     void* instanceIdToInstancePtr(unsigned int instanceId) const;
 

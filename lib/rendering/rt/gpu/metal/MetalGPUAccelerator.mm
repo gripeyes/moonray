@@ -3,6 +3,9 @@
 
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include <moonray/rendering/rt/EmbreeAccelerator.h>
+#include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
+#include <chrono>
 
 #include <moonray/rendering/geom/PolygonMesh.h>
 #include <moonray/rendering/geom/PrimitiveVisitor.h>
@@ -1497,7 +1500,10 @@ MetalGPUAccelerator::getCPUMemoryUsed() const
     for (const auto& buf : mRaysBuf) bytes += buf.sizeInBytes();
     for (const auto& buf : mIsOccludedBuf) bytes += buf.sizeInBytes();
     for (const auto& buf : mParamsBuf) bytes += buf.sizeInBytes();
-    for (const auto& state : mEncoderStates) bytes += [state.cpuBuffer length];
+    for (const auto& state : mEncoderStates) {
+        bytes += [state.cpuBuffer length];
+        if (state.hits) bytes += mRaysBufSize / 2;
+    }
     return bytes;
 }
 
@@ -1519,7 +1525,8 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
     
     [mEncoderStates[queueIdx].cpuBuffer setLabel:[NSString stringWithFormat:@"CPU Occl Ray  [%u]", queueIdx]];
     
-    return [mEncoderStates[queueIdx].cpuBuffer contents];
+    if (mPeer && !state.hits) state.hits.reset(new unsigned char[mRaysBufSize / 2]);
+    return [state.cpuBuffer contents];
 }
 
 void
@@ -1597,11 +1604,56 @@ MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
     }];
     [slot.queue4 commit:&slot.commands count:1 options:options];
     [options release];
+    traceTail(index);
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     dispatch_release(done);
     return success;
 }
 #endif
+
+static double
+monotonicSeconds()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Trace a disjoint suffix on the submitting worker while Metal consumes the
+// prefix. Only read the immutable inputs. Publish the suffix after completion.
+void
+MetalGPUAccelerator::traceTail(uint32_t index) const
+{
+    auto& slot = mEncoderStates[index];
+    if (!slot.tail) return;
+    const auto& params = *mParamsBuf[index].cpu_ptr();
+    const auto* input = static_cast<const char*>([slot.cpuBuffer contents]);
+    const auto* extra = mRaysBuf[index].cpu_ptr();
+    slot.submitted = monotonicSeconds();
+    for (uint32_t j = 0; j < slot.tail; ++j) {
+        const auto i = params.mNumRays + j;
+        const auto* f = reinterpret_cast<const float*>(input + i * params.mCPURayStride);
+        mcrt_common::Ray ray({f[0], f[1], f[2]}, {f[3], f[4], f[5]}, f[6], f[7], f[8],
+                             0, scene_rdl2::rdl2::SHADOW);
+        ray.ext.instance0OrLight = reinterpret_cast<void*>(extra[i].mLightId);
+        ray.ext.shadowReceiverId = extra[i].mShadowReceiverId;
+        ray.ext.volumeInstanceState = 0;
+        slot.hits[j] = mPeer->occluded(ray);
+    }
+    slot.traced = monotonicSeconds();
+}
+
+void
+MetalGPUAccelerator::finishTail(uint32_t index) const
+{
+    auto& slot = mEncoderStates[index];
+    if (!slot.tail) return;
+    const double cpu = slot.traced - slot.submitted;
+    const double elapsed = monotonicSeconds() - slot.submitted;
+    // Increase the CPU share only while the host still has idle time.
+    const float step = cpu < 0.90 * elapsed ? 0.025f : -0.025f;
+    slot.cpuShare = std::clamp(slot.cpuShare + step, 0.05f, 0.5f);
+    memcpy(mIsOccludedBuf[index].cpu_ptr() + mParamsBuf[index].cpu_ptr()->mNumRays,
+           slot.hits.get(), slot.tail);
+}
 
 bool
 MetalGPUAccelerator::occluded(const uint32_t queueIdx,
@@ -1630,13 +1682,19 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     MetalGPUParams &params(*mParamsBuf[queueIdx].cpu_ptr());
     params.mCPURays = [mEncoderStates[queueIdx].cpuBuffer gpuAddress];
     params.mCPURayStride = cpuRayStride;
-    params.mNumRays = numRays;
+    auto& slot = mEncoderStates[queueIdx];
+    slot.tail = mPeer && slot.hits && numRays >= 4096 ? uint32_t(slot.cpuShare * numRays) : 0;
+    params.mNumRays = numRays - slot.tail;
     params.mRaysBuf = mRaysBuf[queueIdx].ptr();
     params.mIsOccludedBuf = mIsOccludedBuf[queueIdx].ptr();
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
-        if (mUseMetal4) return dispatchMetal4(queueIdx, numRays);
+        if (mUseMetal4) {
+            const bool ok = dispatchMetal4(queueIdx, params.mNumRays);
+            if (ok) finishTail(queueIdx);
+            return ok;
+        }
     }
 #endif
     if (!mEncoderStates[queueIdx].encoder) {
@@ -1646,7 +1704,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // Dispatch the kernel
     const int executionWidth = 128;
     MTLSize threadsPerThreadgroup = MTLSizeMake(executionWidth, 1, 1);
-    MTLSize threadgroupsPerDispatch = MTLSizeMake((numRays + executionWidth - 1) / executionWidth, 1, 1);
+    MTLSize threadgroupsPerDispatch = MTLSizeMake((params.mNumRays + executionWidth - 1) / executionWidth, 1, 1);
     [mEncoderStates[queueIdx].encoder dispatchThreadgroups:threadgroupsPerDispatch
                                     threadsPerThreadgroup:threadsPerThreadgroup];
 
@@ -1660,6 +1718,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     prepareEncoder(queueIdx);
 
     // Now block until the GPU is done
+    traceTail(queueIdx);
     [commandBuffer waitUntilCompleted];
     const bool succeeded = commandBuffer.status == MTLCommandBufferStatusCompleted;
     if (!succeeded) {
@@ -1667,6 +1726,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
             commandBuffer.error ? [[commandBuffer.error localizedDescription] UTF8String] : "unknown error");
     }
     [commandBuffer release];
+    if (succeeded) finishTail(queueIdx);
     return succeeded;
 
     } // @autoreleasepool

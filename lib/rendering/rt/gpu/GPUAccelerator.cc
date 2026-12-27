@@ -81,6 +81,14 @@ GPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx, uint32_t numRa
     return mImpl->getBundledOcclRaysBufUMA(queueIdx, numRays, stride);
 }
 
+#if MOONRAY_USE_METAL
+void
+GPUAccelerator::setOcclusionPeer(const EmbreeAccelerator* peer)
+{
+    mImpl->setOcclusionPeer(peer);
+}
+#endif
+
 bool
 GPUAccelerator::occluded(const uint32_t queueIdx,
                          const uint32_t numRays,
