@@ -1584,6 +1584,10 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
                                                 options:MTLResourceStorageModeShared];
     }
     
+    if (!state.cpuBuffer.contents) {
+        scene_rdl2::logging::Logger::error("Metal shared buffer unavailable. Using CPU for this worker.");
+        return nullptr;
+    }
     [mEncoderStates[queueIdx].cpuBuffer setLabel:[NSString stringWithFormat:@"CPU Occl Ray  [%u]", queueIdx]];
     
     if (mPeer && !state.hits) state.hits.reset(new unsigned char[mRaysBufSize / 2]);
