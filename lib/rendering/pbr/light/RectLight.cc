@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+#include "AreaShaping.hh"
 #include "RectLight.h"
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/core/RayState.h>
@@ -168,6 +169,14 @@ RectLight::update(const Mat4d& world2render)
 
     // mSpread: 1 = 90 degree cone angle, 0 = 0 degree cone angle (cross section is square).
     mSpread = math::clamp(mRdlLight->get<scene_rdl2::rdl2::Float>(sSpreadKey), math::sEpsilon, 1.f);
+    // PortalLight uses the RectLight implementation without the shaping attributes.
+    const bool shaped = mRdlLight->getSceneClass().hasAttribute("use_shaping") &&
+                        mRdlLight->get<rdl2::Bool>("use_shaping");
+    mEmissionFocus = shaped ? math::max(0.f, mRdlLight->get<rdl2::Float>("emission_focus")) : -1.f;
+    mConeSoftness = shaped ? math::clamp(mRdlLight->get<rdl2::Float>("cone_softness"), 0.f, 1.f) : 0.f;
+    mConeAngle = math::clamp(mRdlLight->get<rdl2::Float>(sSpreadKey), 0.f, 1.f) * math::sHalfPi;
+    // Keep sample(), intersect() and eval() on the same full-area PDF.
+    if (shaped) mSpread = 1.f;
     mTanSpreadTheta = math::tan(mSpread * math::sHalfPi);
 
     UPDATE_ATTRS_CLEAR_RADIUS
@@ -495,7 +504,11 @@ RectLight::eval(mcrt_common::ThreadLocalState* tls, const Vec3f &wi, const Vec3f
     // Point sample the texture
     Color radiance = mRadiance;
 
-    if (mSpread < 1.f) {
+    if (mEmissionFocus >= 0.f) {
+        const Vec3f d = xformVectorRender2LocalRot(wi, time);
+        radiance = radiance * areaEmissionWeight(d.x, d.y, d.z, mEmissionFocus,
+                                                  mConeAngle, mConeSoftness);
+    } else if (mSpread < 1.f) {
         // modify radiance as if it were physically blocked by an eggcrate light filter.
         Vec3f localWi = xformVectorRender2LocalRot(wi, time);
         radiance *= math::max(1.f - math::abs(localWi.x / (localWi.z * mTanSpreadTheta)), 0.f) *

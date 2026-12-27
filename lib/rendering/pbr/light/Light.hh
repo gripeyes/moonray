@@ -243,6 +243,9 @@ enum LightSidednessType
     /* Additional pdf multiplier when using a distribution */   \
     HUD_MEMBER(float, mDistributionPdfScale);                   \
     HUD_MEMBER(float, mSpread);                                 \
+    HUD_MEMBER(float, mEmissionFocus);                          \
+    HUD_MEMBER(float, mConeAngle);                              \
+    HUD_MEMBER(float, mConeSoftness);                           \
     HUD_MEMBER(float, mTanSpreadTheta);                         \
     /* cached plane at rayTime = 0 */                           \
     HUD_MEMBER(Plane, mRenderPlane)
@@ -252,6 +255,9 @@ enum LightSidednessType
     HUD_BEGIN_VALIDATION(DiskLight);                \
     HUD_VALIDATE(DiskLight, mDistributionPdfScale); \
     HUD_VALIDATE(DiskLight, mSpread);               \
+    HUD_VALIDATE(DiskLight, mEmissionFocus);        \
+    HUD_VALIDATE(DiskLight, mConeAngle);            \
+    HUD_VALIDATE(DiskLight, mConeSoftness);         \
     HUD_VALIDATE(DiskLight, mTanSpreadTheta);       \
     HUD_VALIDATE(DiskLight, mRenderPlane);          \
     HUD_END_VALIDATION
@@ -358,6 +364,9 @@ enum LightSidednessType
     HUD_MEMBER(float, mHalfWidth);                  \
     HUD_MEMBER(float, mHalfHeight);                 \
     HUD_MEMBER(float, mSpread);                     \
+    HUD_MEMBER(float, mEmissionFocus);              \
+    HUD_MEMBER(float, mConeAngle);                  \
+    HUD_MEMBER(float, mConeSoftness);               \
     HUD_MEMBER(float, mTanSpreadTheta);             \
                                                     \
     /* Used in canIlluminate() */                   \
@@ -373,6 +382,9 @@ enum LightSidednessType
     HUD_VALIDATE(RectLight, mHalfWidth);            \
     HUD_VALIDATE(RectLight, mHalfHeight);           \
     HUD_VALIDATE(RectLight, mSpread);               \
+    HUD_VALIDATE(RectLight, mEmissionFocus);        \
+    HUD_VALIDATE(RectLight, mConeAngle);            \
+    HUD_VALIDATE(RectLight, mConeSoftness);         \
     HUD_VALIDATE(RectLight, mTanSpreadTheta);       \
     HUD_VALIDATE(RectLight, mRenderPlane);          \
     HUD_VALIDATE(RectLight, mRenderCorners);        \
