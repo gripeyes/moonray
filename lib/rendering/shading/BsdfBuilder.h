@@ -316,6 +316,9 @@ public:
     // This is used in the "CutoutMaterial", for example.
     void setEarlyTermination();
 
+    // RGB flux remaining after physical layers, applied once to subsequent lower lobes.
+    void applyLayerTransmission(const scene_rdl2::math::Color& fraction);
+
     // Set Thin Geometry
     void setThinGeo();
 

@@ -206,7 +206,7 @@ public:
                       ispc::BsdfBuilderBehavior combineBehavior)
     {
         if (weight < scene_rdl2::math::sEpsilon) { return false; }
-        return (!isUnder(combineBehavior) || mCurrentTransmittance > 0.f);
+        return (!isUnder(combineBehavior) || (mCurrentTransmittance.r > 0.f || mCurrentTransmittance.g > 0.f || mCurrentTransmittance.b > 0.f));
     }
 
     finline bool
@@ -2248,6 +2248,7 @@ public:
         mBsdf.addLobe(lobe);
     }
 
+    void applyLayerTransmission(const scene_rdl2::math::Color& fraction) { mCurrentTransmittance *= fraction; }
     void setThinGeo() { mIsThinGeo = true; }
 
     void setPreventLightCulling(bool isPrevented) { mPreventLightCulling = isPrevented; }
@@ -2284,7 +2285,7 @@ private:
     Fresnel * mStagedHairFresnelAttenuatorChain;
 
     float mCurrentMediumIor;
-    float mCurrentTransmittance;
+    scene_rdl2::math::Color mCurrentTransmittance;
     float mWeightAccum;
 
     bool mIsThinGeo;
@@ -2397,6 +2398,12 @@ void
 BsdfBuilder::setEarlyTermination()
 {
     mImpl->setEarlyTermination();
+}
+
+void
+BsdfBuilder::applyLayerTransmission(const scene_rdl2::math::Color& fraction)
+{
+    mImpl->applyLayerTransmission(fraction);
 }
 
 void
