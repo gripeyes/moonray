@@ -39,7 +39,7 @@ struct UDIM_TEXTURE_Data
     uniform intptr_t                            mTextureOptions;
     uniform bool                                mApplyGamma;
     uniform bool                                mIs8bit;
-    uniform intptr_t                            mOcioProcessor;
+    uniform intptr_t * uniform                  mOcioProcessors;
 };
 
 // returns -1 if out of range

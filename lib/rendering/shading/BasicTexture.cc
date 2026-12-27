@@ -214,20 +214,22 @@ public:
 
         mIspc.mTextureOptions = (intptr_t) mTextureOpt;
         texture_color_management::ProcessorResult processor =
-            texture_color_management::createTextureProcessor(filename, mSourceColorSpace);
+            texture_color_management::createTextureProcessor(
+                filename, mSourceColorSpace,
+                texture_color_management::bakedColorSpace(spec));
         mOcioProcessor = processor.mProcessor;
         mIspc.mApplyGamma = processor.mUseLegacyFallback &&
             getApplyGamma(gammaMode, spec.nchannels);
         mIspc.mIs8bit = (spec.format == OIIO::TypeDesc::UINT8);
-        if (processor.mUseLegacyFallback && !mWarnedLegacyFallback) {
+        if (processor.mUseLegacyFallback && !mWarnedLegacyFallback &&
+            processor.mDiagnostic.find("method=explicit:unresolved") == std::string::npos) {
             scene_rdl2::logging::Logger::warn(
                 "Texture OCIO: using deprecated gamma fallback once for this texture; ",
                 processor.mDiagnostic);
             mWarnedLegacyFallback = true;
         }
         if (!processor.mUseLegacyFallback && !processor.mDiagnostic.empty()) {
-            if (processor.mDiagnostic.find("method=explicit:unresolved") != std::string::npos ||
-                processor.mDiagnostic.find("method=failed") != std::string::npos ||
+            if (processor.mDiagnostic.find("method=failed") != std::string::npos ||
                 processor.mDiagnostic.find("OCIO config load failed") != std::string::npos ||
                 processor.mDiagnostic.find("no render/working color space") != std::string::npos ||
                 processor.mDiagnostic.find("targetMethod=role:default") != std::string::npos) {

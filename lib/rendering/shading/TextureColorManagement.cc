@@ -9,6 +9,8 @@
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
+#include <scene_rdl2/render/logging/logging.h>
 
 namespace moonray {
 namespace shading {
@@ -319,12 +321,81 @@ cachedProcessor(const OCIO::ConstConfigRcPtr& config,
     return cpu;
 }
 
+// Update time only. Multiple tiles and material edits may repeat a diagnostic.
+void
+warnOnce(const std::string& key, const std::string& message)
+{
+    static std::mutex mutex;
+    static std::unordered_set<std::string> seen;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!seen.insert(key).second) return;
+    }
+    scene_rdl2::logging::Logger::warn("Texture OCIO: ", message);
+}
+
+ProcessorResult
+linearBake(const std::string& filename, const std::string& baked)
+{
+    ProcessorResult result;
+    result.mDiagnostic = baseDiagnostic(filename, "scene_linear", "identity");
+    if (baked.empty() || isHardBypassToken(baked)) return result;
+    try {
+        if (!ocioPath().empty()) {
+            const auto config = OCIO::GetCurrentConfig();
+            const auto source = resolveColorSpace(config, baked);
+            const auto target = roleColorSpace(config, OCIO::ROLE_SCENE_LINEAR);
+            if (!source.empty() && !target.empty() && !isDataColorSpace(config, source)) {
+                if (source == target) return result;
+                result.mProcessor = cachedProcessor(config, source, target);
+                if (result.mProcessor) {
+                    result.mDiagnostic = baseDiagnostic(filename, "scene_linear", "rebake") +
+                        " source=" + source + " target=" + target;
+                    warnOnce(result.mDiagnostic, filename + " was baked for " + source +
+                             ". Converting once to " + target + ".");
+                    return result;
+                }
+            }
+        }
+    } catch (const OCIO::Exception& e) {
+        result.mDiagnostic = e.what();
+    }
+    warnOnce("bake:" + baked, filename + ": cannot convert the bake from " + baked +
+             ". Check OCIO and scene_linear. Keeping the pixels unchanged.");
+    result.mDiagnostic = baseDiagnostic(filename, "scene_linear", "bake-unavailable");
+    return result;
+}
+
 } // namespace
+
+bool
+isAuto(const std::string& token)
+{
+    const auto key = normalized(trim(token));
+    return key.empty() || key == "auto";
+}
+
+bool
+isSceneLinear(const std::string& token)
+{
+    return normalized(trim(token)) == "scene_linear";
+}
 
 ProcessorResult
 createTextureProcessor(const std::string& filename,
                        const std::string& sourceColorSpace)
 {
+    return createTextureProcessor(filename, sourceColorSpace, {});
+}
+
+ProcessorResult
+createTextureProcessor(const std::string& filename,
+                       const std::string& sourceColorSpace,
+                       const std::string& bakedColorSpace)
+{
+    if (isSceneLinear(sourceColorSpace)) {
+        return linearBake(filename, bakedColorSpace);
+    }
     ProcessorResult result;
 
     // Utility maps never need an OCIO config. In particular, do not let
@@ -362,6 +433,10 @@ createTextureProcessor(const std::string& filename,
                                                           &sourceMethod,
                                                           &sourceReason);
     if (source.empty()) {
+        if (sourceMethod == "explicit:unresolved") {
+            warnOnce("unknown:" + sourceColorSpace, filename + ": unknown colour space '" +
+                     sourceColorSpace + "'. Using the legacy fallback.");
+        }
         result.mUseLegacyFallback =
             sourceMethod == "disabled" ||
             sourceMethod == "file-rule:error" ||

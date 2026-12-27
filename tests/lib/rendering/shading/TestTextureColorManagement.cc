@@ -102,6 +102,19 @@ TestTextureColorManagement::testAutoAndDataBypass()
     CPPUNIT_ASSERT(automatic.mProcessor);
     CPPUNIT_ASSERT(automatic.mDiagnostic.find("method=file-rule") != std::string::npos);
 
+    for (const char* token : {"scene_linear", "raw"}) {
+        const auto identity = createTextureProcessor("bake.tx", token, "RenderSpace");
+        CPPUNIT_ASSERT(!identity.mProcessor && !identity.mUseLegacyFallback);
+    }
+    const auto data = createTextureProcessor("bake.tx", "raw", "ColorInput");
+    CPPUNIT_ASSERT(!data.mProcessor && !data.mUseLegacyFallback);
+    const auto mismatch = createTextureProcessor("bake.tx", "scene_linear", "ColorInput");
+    CPPUNIT_ASSERT(mismatch.mProcessor && !mismatch.mUseLegacyFallback);
+    float pixels[] = {0.1f, 0.2f, 0.3f, 0.625f};
+    mismatch.mProcessor->applyRGB(pixels);
+    CPPUNIT_ASSERT_DOUBLES_EQUAL(0.2, pixels[0], 1.0e-6);
+    CPPUNIT_ASSERT_DOUBLES_EQUAL(0.625, pixels[3], 1.0e-6);
+
     for (const char* token : {"raw", "data", "UtilityData"}) {
         ProcessorResult bypass = createTextureProcessor("roughness.tx", token);
         CPPUNIT_ASSERT(!bypass.mProcessor);
