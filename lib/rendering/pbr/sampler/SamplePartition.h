@@ -362,14 +362,14 @@ void SpatialSamplePartition<T, kDimension>::rotate(size_type n)
         static constexpr size_type p0 = kDimension/2 + 1;
         static constexpr size_type p1 = kDimension/2 - 1;
 
-        mURotation = dimensionMod(p0 * n);
+        mURotation = dimensionMod(p0 * (n % kDimension));
 
         // Every time we get through all of the permutations, rotate just one
         // dimension. Since we're perfectly square, the permutation count is
         // the same in x and y, and we wouldn't get all of the permutations
         // available to us if we kept rotating rows and columns at the same
         // time, even if we use different rotation amounts.
-        mVRotation = dimensionMod(p1 * (n/kDimension));
+        mVRotation = dimensionMod(p1 * ((n/kDimension) % kDimension));
     }
 }
 
@@ -523,7 +523,11 @@ void SamplePartition<T, sets, samplesPerSet>::rotate(size_type n)
         static constexpr size_type p0 = (dimension >= 4) ? largestPrimeLessThanOrEqual(dimension/2) : 1;
         static constexpr size_type p1 = (p0 >= 3) ? largestPrimeLessThanOrEqual(p0 - 1) : 1;
 
-        mURotation = dimensionMod(p0 * n);
+        // Wrap the frame once per update. A signed remainder on a negative
+        // frame would otherwise allow a negative stratum in operator().
+        n %= sets;
+        if (n < 0) n += sets;
+        mURotation = dimensionMod(p0 * (n % dimension));
 
         // Every time we get through all of the permutations, rotate just one
         // dimension. Since we're perfectly square, the permutation count is
