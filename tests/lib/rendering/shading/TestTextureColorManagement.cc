@@ -146,6 +146,11 @@ TestTextureColorManagement::testFallbacks()
     CPPUNIT_ASSERT(unresolved.mDiagnostic.find("explicit:unresolved") != std::string::npos);
 
     unsetenv("OCIO");
+    for (const char* token : {"Raw", " data ", "NONE"}) {
+        const auto data = createTextureProcessor("mask.png", token);
+        CPPUNIT_ASSERT(!data.mProcessor);
+        CPPUNIT_ASSERT(!data.mUseLegacyFallback);
+    }
     ProcessorResult unavailable = createTextureProcessor("old.tx", "auto");
     CPPUNIT_ASSERT(!unavailable.mProcessor);
     CPPUNIT_ASSERT(unavailable.mUseLegacyFallback);
