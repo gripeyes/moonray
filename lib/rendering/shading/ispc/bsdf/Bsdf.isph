@@ -51,7 +51,8 @@ enum BsdfLobeName {
     BSDF_LOBE_STOCHASTIC_FLAKES,
     BSDF_LOBE_TOON,
     BSDF_LOBE_HAIR_TOON,
-    BSDF_LOBE_NORMAL_FACETS
+    BSDF_LOBE_NORMAL_FACETS,
+    BSDF_LOBE_DIRECTIONAL_COOK_TORRANCE
 };
 
 /// Various lobe types. These flags allow us to take different actions 

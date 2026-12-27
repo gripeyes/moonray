@@ -10,6 +10,7 @@
 
 #include <moonray/rendering/shading/bsdf/Bsdf.h>
 #include <moonray/rendering/shading/bsdf/BsdfSlice.h>
+#include <moonray/rendering/shading/bsdf/DirectionalRoughness.h>
 #include <moonray/rendering/shading/ispc/bsdf/cook_torrance/BsdfCookTorrance_ispc_stubs.h>
 #include <moonray/rendering/shading/ispc/bsdf/cook_torrance/BsdfTransmissionCookTorrance_ispc_stubs.h>
 #include <moonray/rendering/shading/ispc/BsdfComponent_ispc_stubs.h>
@@ -410,6 +411,44 @@ public:
 protected:
     float mInputRoughnessV;
     float mRoughnessV;
+};
+
+
+///
+/// @class DirectionalCookTorranceBsdfLobe  BsdfCookTorrance.h <shading/BsdfCookTorrance.h>
+/// @brief Cook-Torrance bsdf, GGX or Beckmann, with a roughness of its own in
+///        each direction and the energy compensation of the round lobes. Used
+///        for filtered bumps.
+class DirectionalCookTorranceBsdfLobe : public CookTorranceBsdfLobe
+{
+public:
+    DirectionalCookTorranceBsdfLobe(ispc::MicrofacetDistribution distribution,
+                                    const scene_rdl2::math::Vec3f &N,
+                                    const DirectionalRoughness& roughness,
+                                    const scene_rdl2::math::Color& favg = scene_rdl2::math::sBlack,
+                                    const scene_rdl2::math::Color& favgInv = scene_rdl2::math::sBlack,
+                                    float etaI = 1.0f,
+                                    float etaT = 1.5f,
+                                    bool coupledWithTransmission = false);
+    ~DirectionalCookTorranceBsdfLobe() {}
+
+    // BsdfLobe API
+    scene_rdl2::math::Color eval(const BsdfSlice &slice, const scene_rdl2::math::Vec3f &wi, float *pdf = NULL) const override;
+    scene_rdl2::math::Color sample(const BsdfSlice &slice, float r1, float r2,
+            scene_rdl2::math::Vec3f &wi, float &pdf) const override;
+    CookTorranceBsdfLobe* around(const scene_rdl2::math::Vec3f& N, scene_rdl2::alloc::Arena* arena) const override;
+    bool getProperty(Property property, float *dest) const override;
+
+    void show(std::ostream& os, const std::string& indent) const override
+    {
+        os << indent << "[DirectionalCookTorranceBsdfLobe]\n";
+        os << indent << "    " << "roughness^2: " << mRoughness << " " << mRoughnessV << "\n";
+        CookTorranceBsdfLobe::show(os, indent + "    ");
+    }
+
+private:
+    float mRoughnessV;
+    ispc::MicrofacetDistribution mDistribution;
 };
 
 //----------------------------------------------------------------------------

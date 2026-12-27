@@ -985,6 +985,111 @@ AnisoCookTorranceBsdfLobe::getProperty(Property property, float *dest) const
 
 //----------------------------------------------------------------------------
 
+DirectionalCookTorranceBsdfLobe::DirectionalCookTorranceBsdfLobe(
+        ispc::MicrofacetDistribution distribution,
+        const Vec3f &N,
+        const DirectionalRoughness& roughness,
+        const Color& favg,
+        const Color& favgInv,
+        float etaI,
+        float etaT,
+        bool coupledWithTransmission) :
+    // Energy compensation goes by the average roughness
+    CookTorranceBsdfLobe(N, scene_rdl2::math::sqrt(scene_rdl2::math::sqrt(roughness.mAlphaU * roughness.mAlphaV)),
+                         favg, favgInv, etaI, etaT, coupledWithTransmission),
+    mRoughnessV(roughness.mAlphaV),
+    mDistribution(distribution)
+{
+    mFrame = ReferenceFrame(N, roughness.mTangent);
+    mRoughness = roughness.mAlphaU;
+    mInvRoughness = 1.0f / mRoughness;
+    mdDFactor = sdDFactorMin + min(mRoughness, mRoughnessV) * sdDFactorSlope;
+}
+
+CookTorranceBsdfLobe*
+DirectionalCookTorranceBsdfLobe::around(const Vec3f& N, scene_rdl2::alloc::Arena* arena) const
+{
+    DirectionalCookTorranceBsdfLobe* lobe = arena->allocWithArgs<DirectionalCookTorranceBsdfLobe>(*this);
+    lobe->mFrame = ReferenceFrame(N, mFrame.getX());
+    return lobe;
+}
+
+Color
+DirectionalCookTorranceBsdfLobe::eval(const BsdfSlice &slice, const Vec3f &wi,
+        float *pdf) const
+{
+    if (pdf != NULL) {
+        *pdf = 0.0f;
+    }
+
+    const Vec3f o = mFrame.globalToLocal(slice.getWo());
+    const Vec3f i = mFrame.globalToLocal(wi);
+    if (o.z <= 0.0f || i.z <= 0.0f) return sBlack;
+
+    Vec3f m;
+    if (!computeNormalizedHalfVector(o, i, m)) return sBlack;
+    const float cosMI = dot(m, i);
+    if (cosMI <= 0.0f || m.z <= 0.0f) return sBlack;
+
+    const bool beckmann = mDistribution == ispc::MICROFACET_DISTRIBUTION_BECKMANN;
+    const float D4 = directionalD4(beckmann, mRoughness, mRoughnessV, m.x, m.y, m.z);
+    const float G = directionalG1(beckmann, mRoughness, mRoughnessV, o.x, o.y, o.z) *
+                    directionalG1(beckmann, mRoughness, mRoughnessV, i.x, i.y, i.z);
+    Color f = computeScaleAndFresnel(cosMI) * G * D4 / o.z *
+            (slice.getIncludeCosineTerm() ? 1.0f : 1.0f / i.z);
+
+    const float w2 = energyCompensationWeight();
+    if (w2 > 0.0f) {
+        f += evalEnergyCompensation(mDistribution, o.z, i.z, slice.getIncludeCosineTerm());
+    }
+
+    if (pdf != NULL) {
+        const float D4 = directionalD4(beckmann, widenRoughness(mRoughness, o.z),
+                                       widenRoughness(mRoughnessV, o.z), m.x, m.y, m.z);
+        *pdf = (1.0f - w2) * D4 * m.z / cosMI + w2 * energyCompensationPDF(mDistribution, i.z);
+    }
+
+    // Soften hard shadow terminator due to shading normals
+    return slice.computeShadowTerminatorFix(mFrame.getN(), wi) * f;
+}
+
+Color
+DirectionalCookTorranceBsdfLobe::sample(const BsdfSlice &slice, float r1, float r2,
+        Vec3f &wi, float &pdf) const
+{
+    const float cosNO = dot(mFrame.getN(), slice.getWo());
+    if (cosNO <= 0.0f) {
+        wi = Vec3f(zero);
+        pdf = 0.0f;
+        return sBlack;
+    }
+
+    const float w2 = energyCompensationWeight();
+    if (r1 < w2) {
+        sampleEnergyCompensation(mDistribution, slice.getWo(), r1 / w2, r2, wi);
+    } else {
+        Vec3f m;
+        directionalSample(mDistribution == ispc::MICROFACET_DISTRIBUTION_BECKMANN,
+                          widenRoughness(mRoughness, cosNO), widenRoughness(mRoughnessV, cosNO),
+                          (r1 - w2) / (1.0f - w2), r2, m.x, m.y, m.z);
+        computeReflectionDirection(mFrame.localToGlobal(m), slice.getWo(), wi);
+    }
+    return eval(slice, wi, &pdf);
+}
+
+bool
+DirectionalCookTorranceBsdfLobe::getProperty(Property property, float *dest) const
+{
+    if (property == PROPERTY_ROUGHNESS) {
+        *dest       = scene_rdl2::math::sqrt(mRoughness);
+        *(dest + 1) = scene_rdl2::math::sqrt(mRoughnessV);
+        return true;
+    }
+    return CookTorranceBsdfLobe::getProperty(property, dest);
+}
+
+//----------------------------------------------------------------------------
+
 } // namespace shading
 } // namespace moonray
 

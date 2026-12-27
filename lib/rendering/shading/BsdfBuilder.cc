@@ -114,6 +114,7 @@ public:
 
     finline void setFilmResponse(const float* table) { mFilmResponse = table; }
     finline void setNormalFacets(bool on) { mNormalFacets = on; }
+    finline void setNormalVariance(const scene_rdl2::math::Vec3f& variance) { mNormalVariance = variance; }
 
     finline void
     setEarlyTermination()
@@ -268,6 +269,37 @@ public:
                 attenuate(mTls->mArena, vs);
             }
         }
+    }
+
+    // Add bumps lost to texture filtering to a roughness around frame, see
+    // bsdf/DirectionalRoughness.h. False when there are none.
+    finline bool
+    addFilteredBumps(const scene_rdl2::math::ReferenceFrame& frame,
+                     const float roughnessU, const float roughnessV,
+                     DirectionalRoughness& wide) const
+    {
+        if (isZero(mNormalVariance)) { return false; }
+        float side;
+        const scene_rdl2::math::Vec3f tangent = mState.getNormalMapTangent(side);
+        const scene_rdl2::math::ReferenceFrame surface(mState.getN(), tangent);
+        filterRoughness(mNormalVariance, surface.getX(), surface.getY(), surface.getN(),
+                        frame.getX(), frame.getY(), frame.getN(),
+                        roughnessU * roughnessU, roughnessV * roughnessV, wide);
+        return true;
+    }
+
+    // The same for a transmission lobe, which has one roughness
+    static finline float
+    addFilteredBumps(const DirectionalRoughness& wide, const float roughness)
+    {
+        const float alpha = roughness * roughness;
+        return scene_rdl2::math::sqrt(scene_rdl2::math::sqrt(scene_rdl2::math::min(alpha * alpha + wide.mSpread, 1.f)));
+    }
+
+    static finline float
+    averageRoughness(const DirectionalRoughness& wide)
+    {
+        return scene_rdl2::math::sqrt(scene_rdl2::math::sqrt(wide.mAlphaU * wide.mAlphaV));
     }
 
     // Keep the light and the shape of a strong bump, see bsdf/NormalFacets.h.
@@ -910,11 +942,21 @@ public:
         // Adapt normal to prevent reflection ray from self-intersecting this geometry
         const scene_rdl2::math::Vec3f adaptedNormal = mState.adaptNormal(component.getN());
 
-        BsdfLobe * lobe = mTls->mArena->allocWithArgs<AnisoCookTorranceBsdfLobe>(
-                adaptedNormal,
-                component.getShadingTangent(),
-                component.getRoughnessU(),
-                component.getRoughnessV());
+        float roughness = (component.getRoughnessU() + component.getRoughnessV()) * 0.5f;
+        DirectionalRoughness wide;
+        BsdfLobe * lobe;
+        if (addFilteredBumps(scene_rdl2::math::ReferenceFrame(adaptedNormal, component.getShadingTangent()),
+                             component.getRoughnessU(), component.getRoughnessV(), wide)) {
+            roughness = averageRoughness(wide);
+            lobe = mTls->mArena->allocWithArgs<DirectionalCookTorranceBsdfLobe>(
+                    ispc::MICROFACET_DISTRIBUTION_BECKMANN, adaptedNormal, wide);
+        } else {
+            lobe = mTls->mArena->allocWithArgs<AnisoCookTorranceBsdfLobe>(
+                    adaptedNormal,
+                    component.getShadingTangent(),
+                    component.getRoughnessU(),
+                    component.getRoughnessV());
+        }
 
         Fresnel * fresnel = applyFresnelBehavior(component.getEta(),
                                                  component.getK(),
@@ -943,11 +985,10 @@ public:
                 mWeightAccum += weight;
             } else {
                 // dielectrics transmit any unreflected energy
-                const float avgRoughness = (component.getRoughnessU() + component.getRoughnessV()) * 0.5f;
                 SimpleAttenuator * atten = mTls->mArena->allocWithArgs<SimpleAttenuator>(
                         mTls->mArena,
                         adaptedNormal,
-                        avgRoughness,
+                        roughness,
                         fresnel);
 
                 stageAttenuator(atten);
@@ -1034,19 +1075,33 @@ public:
         // Adapt normal to prevent reflection ray from self-intersecting this geometry
         const scene_rdl2::math::Vec3f adaptedNormal = mState.adaptNormal(component.getN());
 
-        if (reflWeight > 0.f) {
-            refl = mTls->mArena->allocWithArgs<AnisoCookTorranceBsdfLobe>(
-                    adaptedNormal,
-                    component.getShadingTangent(),
-                    component.getRoughnessU(),
-                    component.getRoughnessV());
-        }
-
-        const float avgTransmissionRoughness =
+        float avgTransmissionRoughness =
             (component.getTransmissionRoughnessU() + component.getTransmissionRoughnessV()) * 0.5f;
 
-        const float avgReflectionRoughness =
+        float avgReflectionRoughness =
             (component.getRoughnessU() + component.getRoughnessV()) * 0.5f;
+
+        DirectionalRoughness wide;
+        const bool filtered = addFilteredBumps(
+                scene_rdl2::math::ReferenceFrame(adaptedNormal, component.getShadingTangent()),
+                component.getRoughnessU(), component.getRoughnessV(), wide);
+        if (filtered) {
+            avgTransmissionRoughness = addFilteredBumps(wide, avgTransmissionRoughness);
+            avgReflectionRoughness = averageRoughness(wide);
+        }
+
+        if (reflWeight > 0.f) {
+            if (filtered) {
+                refl = mTls->mArena->allocWithArgs<DirectionalCookTorranceBsdfLobe>(
+                        ispc::MICROFACET_DISTRIBUTION_BECKMANN, adaptedNormal, wide);
+            } else {
+                refl = mTls->mArena->allocWithArgs<AnisoCookTorranceBsdfLobe>(
+                        adaptedNormal,
+                        component.getShadingTangent(),
+                        component.getRoughnessU(),
+                        component.getRoughnessV());
+            }
+        }
 
         if (transWeight > 0.f) {
             // only isotropic microfacet transmission supported currently
@@ -1152,16 +1207,22 @@ public:
                 ? filmAverageReflectance(mFilmResponse)
                 : component.getFavg();
 
+        float roughness = component.getRoughness();
+        DirectionalRoughness wide;
         BsdfLobe * lobe;
-        if (component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_BECKMANN) {
+        if (addFilteredBumps(scene_rdl2::math::ReferenceFrame(adaptedNormal), roughness, roughness, wide)) {
+            roughness = averageRoughness(wide);
+            lobe = mTls->mArena->allocWithArgs<DirectionalCookTorranceBsdfLobe>(
+                    component.getMicrofacetDistribution(), adaptedNormal, wide, favg);
+        } else if (component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_BECKMANN) {
             lobe = mTls->mArena->allocWithArgs<CookTorranceBsdfLobe>(
                     adaptedNormal,
-                    component.getRoughness(),
+                    roughness,
                     favg);
         } else {
             lobe = mTls->mArena->allocWithArgs<GGXCookTorranceBsdfLobe>(
                     adaptedNormal,
-                    component.getRoughness(),
+                    roughness,
                     favg);
         }
 
@@ -1195,7 +1256,7 @@ public:
                 SimpleAttenuator * atten = mTls->mArena->allocWithArgs<SimpleAttenuator>(
                         mTls->mArena,
                         adaptedNormal,
-                        component.getRoughness(),
+                        roughness,
                         fresnel,
                         !mFilmResponse && component.usesDirectionalAlbedo() &&
                         (mIsThinGeo || mState.isEntering()) &&
@@ -1203,7 +1264,7 @@ public:
                         (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
                         mState.getMediumIor() == 1.f
                             ? component.getEta().r : 0.f,
-                        dot(adaptedNormal, mState.getWo()), component.getRoughness());
+                        dot(adaptedNormal, mState.getWo()), roughness);
 
                 stageAttenuator(atten);
             }
@@ -1290,11 +1351,30 @@ public:
                 ior.getTransmitted()/ior.getIncident(),
                 favg, favgInv);
 
+        float roughness = component.getRoughness();
+        float transmissionRoughness = component.getTransmissionRoughness();
+        DirectionalRoughness wide;
+        const bool filtered = addFilteredBumps(scene_rdl2::math::ReferenceFrame(adaptedNormal),
+                                               roughness, roughness, wide);
+        if (filtered) {
+            roughness = averageRoughness(wide);
+            transmissionRoughness = addFilteredBumps(wide, transmissionRoughness);
+        }
+
         if (reflWeight > 0.f) {
-            if (component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_BECKMANN) {
+            if (filtered) {
+                refl = mTls->mArena->allocWithArgs<DirectionalCookTorranceBsdfLobe>(
+                       component.getMicrofacetDistribution(),
+                       adaptedNormal,
+                       wide,
+                       scene_rdl2::math::sWhite*favg, scene_rdl2::math::sWhite*favgInv,
+                       ior.getIncident(),
+                       ior.getTransmitted(),
+                       isCoupledWithTransmission); //coupledWithTransmission
+            } else if (component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_BECKMANN) {
                 refl = mTls->mArena->allocWithArgs<CookTorranceBsdfLobe>(
                        adaptedNormal,
-                       component.getRoughness(),
+                       roughness,
                        scene_rdl2::math::sWhite*favg, scene_rdl2::math::sWhite*favgInv,
                        ior.getIncident(),
                        ior.getTransmitted(),
@@ -1302,7 +1382,7 @@ public:
             } else {
                 refl = mTls->mArena->allocWithArgs<GGXCookTorranceBsdfLobe>(
                        adaptedNormal,
-                       component.getRoughness(),
+                       roughness,
                        scene_rdl2::math::sWhite*favg, scene_rdl2::math::sWhite*favgInv,
                        ior.getIncident(),
                        ior.getTransmitted(),
@@ -1327,7 +1407,7 @@ public:
                 // only isotropic microfacet transmission supported currently
                 trans = mTls->mArena->allocWithArgs<TransmissionCookTorranceBsdfLobe>(
                         component.getN(),
-                        component.getTransmissionRoughness(),
+                        transmissionRoughness,
                         ior.getIncident(),
                         ior.getTransmitted(),
                         component.getTint(),
@@ -1355,7 +1435,7 @@ public:
                     // use_independent_transmission_roughness parameter is true
                     oneMinusFresnel = mTls->mArena->allocWithArgs<OneMinusRoughFresnel>(
                                       fresnel,
-                                      component.getRoughness());
+                                      roughness);
                 } else {
                     oneMinusFresnel = mTls->mArena->allocWithArgs<OneMinusFresnel>(fresnel);
                 }
@@ -1392,7 +1472,7 @@ public:
                 SimpleAttenuator * atten = mTls->mArena->allocWithArgs<SimpleAttenuator>(
                         mTls->mArena,
                         adaptedNormal,
-                        component.getTransmissionRoughness(),
+                        transmissionRoughness,
                         fresnel,
                         !mFilmResponse && component.usesDirectionalAlbedo() &&
                         (mIsThinGeo || mState.isEntering()) &&
@@ -1402,7 +1482,7 @@ public:
                         mState.getMediumIor() == 1.f &&
                         component.getEta() == component.getRefractionEta()
                             ? component.getEta() : 0.f,
-                        dot(adaptedNormal, mState.getWo()), component.getRoughness());
+                        dot(adaptedNormal, mState.getWo()), roughness);
 
                 stageAttenuator(atten);
             }
@@ -2343,6 +2423,7 @@ private:
     float mWeightAccum;
     const float* mFilmResponse = nullptr;
     bool mNormalFacets = false;
+    scene_rdl2::math::Vec3f mNormalVariance{0.f};
 
     bool mIsThinGeo;
     bool mPreventLightCulling;
@@ -2472,6 +2553,12 @@ void
 BsdfBuilder::setNormalFacets(bool on)
 {
     mImpl->setNormalFacets(on);
+}
+
+void
+BsdfBuilder::setNormalVariance(const scene_rdl2::math::Vec3f& variance)
+{
+    mImpl->setNormalVariance(variance);
 }
 
 void

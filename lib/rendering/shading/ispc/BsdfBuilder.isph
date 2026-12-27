@@ -398,6 +398,12 @@ void BsdfBuilder_setFilmResponse(varying BsdfBuilder& builder, varying intptr_t 
 // bsdf/NormalFacets.h.
 void BsdfBuilder_setNormalFacets(varying BsdfBuilder& builder, const varying bool on);
 
+// Variance of the bump slopes that texture filtering averaged away: along s,
+// along t and their covariance, in the normal map frame. The microfacet BRDFs
+// and BSDFs that follow spread by as much in each direction. Clearcoats carry
+// their own bump and are left alone. See bsdf/DirectionalRoughness.h.
+void BsdfBuilder_setNormalVariance(varying BsdfBuilder& builder, const varying struct Vec3f& variance);
+
 void BsdfBuilder_setThinGeo(varying BsdfBuilder& builder);
 
 // Signal to the integrator that no light culling should be performed on

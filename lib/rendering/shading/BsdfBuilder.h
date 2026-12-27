@@ -329,6 +329,12 @@ public:
     // bsdf/NormalFacets.h.
     void setNormalFacets(bool on);
 
+    // Variance of the bump slopes that texture filtering averaged away: along s,
+    // along t and their covariance, in the normal map frame. The microfacet BRDFs
+    // and BSDFs that follow spread by as much in each direction. Clearcoats carry
+    // their own bump and are left alone. See bsdf/DirectionalRoughness.h.
+    void setNormalVariance(const scene_rdl2::math::Vec3f& variance);
+
     // Set Thin Geometry
     void setThinGeo();
 

@@ -5,6 +5,7 @@
 
 #include "BsdfCookTorrance.isph"
 #include "BsdfAnisoCookTorrance.isph"
+#include "BsdfDirectionalCookTorrance.isph"
 #include "BsdfBerryCookTorrance.isph"
 #include "BsdfGGXCookTorrance.isph"
 #include "BsdfGlitterGGXCookTorrance.isph"
@@ -980,6 +981,117 @@ GlitterGGXCookTorranceBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
     }
 
     return GGXCookTorranceBsdfLobe_eval(lobe, slice, wi, &pdf, glitter->mRoughness, cosNO, cosNI, frame);
+}
+
+//-----------------------------------------------------------------------------
+
+//
+// DirectionalCookTorranceBsdfLobe
+//
+
+varying Color
+DirectionalCookTorranceBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
+                                     const varying BsdfSlice &slice,
+                                     const Vec3f &wi,
+                                     varying float * uniform pdf)
+{
+    const varying DirectionalCookTorranceBsdfLobe * uniform me =
+        (const varying DirectionalCookTorranceBsdfLobe * uniform) lobe;
+    const varying CookTorranceBsdfLobe * uniform ct =
+        (const varying CookTorranceBsdfLobe * uniform) lobe;
+
+    if (pdf != NULL) {
+        *pdf = 0.0f;
+    }
+
+    const Vec3f o = globalToLocal(me->mFrame, slice.mWo);
+    const Vec3f i = globalToLocal(me->mFrame, wi);
+    if (o.z <= 0.0f || i.z <= 0.0f) return sBlack;
+
+    Vec3f m;
+    if (!computeNormalizedHalfVector(o, i, m)) return sBlack;
+    const float cosMI = dot(m, i);
+    if (cosMI <= 0.0f || m.z <= 0.0f) return sBlack;
+
+    const uniform bool beckmann = me->mDistribution == MICROFACET_DISTRIBUTION_BECKMANN;
+    const float D4 = directionalD4(beckmann, me->mRoughness, me->mRoughnessV, m.x, m.y, m.z);
+    const float G = directionalG1(beckmann, me->mRoughness, me->mRoughnessV, o.x, o.y, o.z) *
+                    directionalG1(beckmann, me->mRoughness, me->mRoughnessV, i.x, i.y, i.z);
+    Color f = BsdfLobe_computeScaleAndFresnel(lobe, cosMI) * G * D4 / o.z *
+            (slice.mIncludeCosineTerm ? 1.0f : 1.0f / i.z);
+
+    const float w2 = CookTorranceBsdfLobe_energyCompensationWeight(ct);
+    if (w2 > 0.0f) {
+        f = f + CookTorranceBsdfLobe_evalEnergyCompensation(ct, me->mDistribution, o.z, i.z,
+                                                            slice.mIncludeCosineTerm);
+    }
+
+    if (pdf != NULL) {
+        const float wide4 = directionalD4(beckmann, widenRoughness(me->mRoughness, o.z),
+                                          widenRoughness(me->mRoughnessV, o.z), m.x, m.y, m.z);
+        *pdf = (1.0f - w2) * wide4 * m.z / cosMI +
+               w2 * CookTorranceBsdfLobe_energyCompensationPDF(ct, me->mDistribution, i.z);
+    }
+
+    // Soften hard shadow terminator due to shading normals
+    return BsdfSlice_computeShadowTerminatorFix(&slice, getN(me->mFrame), wi) * f;
+}
+
+varying Color
+DirectionalCookTorranceBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
+                                       const varying BsdfSlice &slice,
+                                       varying float r1, varying float r2,
+                                       varying Vec3f &wi, varying float &pdf)
+{
+    const varying DirectionalCookTorranceBsdfLobe * uniform me =
+        (const varying DirectionalCookTorranceBsdfLobe * uniform) lobe;
+    const varying CookTorranceBsdfLobe * uniform ct =
+        (const varying CookTorranceBsdfLobe * uniform) lobe;
+
+    const float cosNO = dot(getN(me->mFrame), slice.mWo);
+    if (cosNO <= 0.0f) {
+        wi = Vec3f_ctor(0.0f);
+        pdf = 0.0f;
+        return sBlack;
+    }
+
+    const float w2 = CookTorranceBsdfLobe_energyCompensationWeight(ct);
+    if (r1 < w2) {
+        CookTorranceBsdfLobe_sampleEnergyCompensation(ct, me->mDistribution, slice.mWo, r1 / w2, r2, wi);
+    } else {
+        Vec3f m;
+        directionalSample(me->mDistribution == MICROFACET_DISTRIBUTION_BECKMANN,
+                          widenRoughness(me->mRoughness, cosNO), widenRoughness(me->mRoughnessV, cosNO),
+                          (r1 - w2) / (1.0f - w2), r2, m.x, m.y, m.z);
+        computeReflectionDirection(localToGlobal(me->mFrame, m), slice.mWo, wi);
+    }
+    return DirectionalCookTorranceBsdfLobe_eval(lobe, slice, wi, &pdf);
+}
+
+uniform bool
+DirectionalCookTorranceBsdfLobe_getProperty(const varying BsdfLobe * uniform lobe,
+                                            uniform BsdfLobeProperty property,
+                                            varying float * uniform dest)
+{
+    if (property == BSDF_LOBE_PROPERTY_ROUGHNESS) {
+        const varying DirectionalCookTorranceBsdfLobe * uniform me =
+            (const varying DirectionalCookTorranceBsdfLobe * uniform) lobe;
+        *dest       = sqrt(me->mRoughness);
+        *(dest + 1) = sqrt(me->mRoughnessV);
+        return true;
+    }
+    return CookTorranceBsdfLobe_getProperty(lobe, property, dest);
+}
+
+void
+DirectionalCookTorranceBsdfLobe_show(const varying BsdfLobe * const uniform lobe,
+                                     const uniform uint8_t ntab)
+{
+    const varying DirectionalCookTorranceBsdfLobe * uniform me =
+        (const varying DirectionalCookTorranceBsdfLobe * uniform) lobe;
+    BsdfUtil_indent(ntab);   print("[DirectionalCookTorranceBsdfLobe] mask: %\n", lobe->mMask);
+    BsdfUtil_indent(ntab+1); print("roughness^2 Y: %\n", BSDF_UTIL_EXTRACT(me->mRoughnessV));
+    CookTorranceBsdfLobe_show(lobe, ntab+1);
 }
 
 #pragma ignore warning(all)

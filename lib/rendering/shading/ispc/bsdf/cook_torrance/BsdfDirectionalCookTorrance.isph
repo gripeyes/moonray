@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// @file BsdfDirectionalCookTorrance.isph
+#pragma once
+#include "BsdfCookTorrance.isph"
+#include <moonray/rendering/shading/bsdf/DirectionalRoughness.h>
+
+/// @class DirectionalCookTorranceBsdfLobe
+/// @brief Cook-Torrance bsdf, GGX or Beckmann, with a roughness of its own in
+/// each direction and the energy compensation of the round lobes. Used for
+/// filtered bumps.
+struct DirectionalCookTorranceBsdfLobe
+{
+    COOK_TORRANCE_LOBE_BASE;
+    float mRoughnessV;
+    uniform MicrofacetDistribution mDistribution;
+};
+
+varying Color
+DirectionalCookTorranceBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
+                                     const varying BsdfSlice &slice,
+                                     const Vec3f &wi,
+                                     varying float * uniform pdf);
+
+varying Color
+DirectionalCookTorranceBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
+                                       const varying BsdfSlice &slice,
+                                       varying float r1, varying float r2,
+                                       varying Vec3f &wi, varying float &pdf);
+
+uniform bool
+DirectionalCookTorranceBsdfLobe_getProperty(const varying BsdfLobe * uniform lobe,
+                                            uniform BsdfLobeProperty property,
+                                            varying float * uniform dest);
+
+void
+DirectionalCookTorranceBsdfLobe_show(const varying BsdfLobe * const uniform lobe,
+                                     const uniform uint8_t ntab);
+
+inline void
+DirectionalCookTorranceBsdfLobe_init(varying DirectionalCookTorranceBsdfLobe * uniform lobe,
+                                     const uniform MicrofacetDistribution distribution,
+                                     const varying Vec3f &normal,
+                                     const varying DirectionalRoughness &roughness,
+                                     const varying Color& favg,
+                                     const varying Color& favgInv,
+                                     const varying float etaI,
+                                     const varying float etaT,
+                                     const varying bool coupledWithTransmission)
+{
+    // Energy compensation goes by the average roughness
+    CookTorranceBsdfLobe_init((varying CookTorranceBsdfLobe * uniform) lobe, normal,
+                              sqrt(sqrt(roughness.mAlphaU * roughness.mAlphaV)),
+                              favg, favgInv, etaI, etaT, coupledWithTransmission);
+    BsdfLobe_init((varying BsdfLobe * uniform) lobe,
+                  /* name = */ BSDF_LOBE_DIRECTIONAL_COOK_TORRANCE,
+                  /* type = */ BSDF_LOBE_TYPE_REFLECTION | BSDF_LOBE_TYPE_GLOSSY,
+                  /* differentialFlags = */ (uniform BsdfLobeDifferentialFlags)0,
+                  /* isSpherical = */ false,
+                  /* propertyFlags = */ BSDF_LOBE_PROPERTY_NORMAL | BSDF_LOBE_PROPERTY_ROUGHNESS |
+                                        BSDF_LOBE_PROPERTY_PBR_VALIDITY,
+                  /* evalFn = */ DirectionalCookTorranceBsdfLobe_eval,
+                  /* sampleFn = */ DirectionalCookTorranceBsdfLobe_sample,
+                  /* albedoFn = */ CookTorranceBsdfLobe_albedo,
+                  /* differentialsFn = */ CookTorranceBsdfLobe_differentials,
+                  /* getPropertyFn = */ DirectionalCookTorranceBsdfLobe_getProperty,
+                  /* showFn = */ DirectionalCookTorranceBsdfLobe_show);
+
+    ReferenceFrame_init(lobe->mFrame, normal, roughness.mTangent);
+    lobe->mRoughness = roughness.mAlphaU;
+    lobe->mRoughnessV = roughness.mAlphaV;
+    lobe->mInvRoughness = 1.0f / lobe->mRoughness;
+    lobe->mdDFactor = CookTorrance_sdDFactorMin +
+        min(lobe->mRoughness, lobe->mRoughnessV) * CookTorrance_sdDFactorSlope;
+    lobe->mDistribution = distribution;
+}
