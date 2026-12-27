@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "LightTree.h"
+#include "LightTreeSplit.hh"
 #include <moonray/rendering/pbr/light/LightTree_ispc_stubs.h>
 
 namespace moonray {
@@ -260,47 +261,12 @@ void LightTree::sampleBranch(int& lightIndex, float& pdf, float& r, uint32_t nod
     }
 }
 
-/// Computes the spread of the lights in the node, biased by the energy variance. A higher value indicates that the 
-/// lights are fairly compact, and/or that the energy doesn't vary much between them. A lower value indicates that the 
-/// lights are spread apart, and/or that the energy varies much more. This measure is used to determine whether we 
-/// split the node in question during sampling traversal, or whether we use importance sampling to choose a
-/// representative light to sample. We could think of this as a confidence measure. How confident are we that our
-/// importance sampling algorithm will choose a good representative light for this node? 
-///
-/// @see Alejandro Conty Estevez and Christopher Kulla. 2018. 
-///      "Importance Sampling of Many Lights with Adaptive Tree Splitting" 
-///       eqs (8), (9), (10)
-///
-float splittingHeuristic(const LightTreeNode& node, const scene_rdl2::math::Vec3f& p)
+static float splittingHeuristic(const LightTreeNode& node, const scene_rdl2::math::Vec3f& p)
 {
-    // TODO: also base this on the orientation cone?
-
-    const scene_rdl2::math::BBox3f bbox = node.getBBox();
-    // TODO: we could move this calculation inside the node, since the bounding box doesn't change per sample
+    const auto& bbox = node.getBBox();
     const float radius = scene_rdl2::math::length(bbox.size()) * 0.5f;
     const float distance = scene_rdl2::math::distance(p, center(bbox));
-
-    // if inside the bounding box, always split
-    if (distance <= radius) {
-        return 0.f;
-    }
-
-    // Find the size of the bbox (i.e. angle made with the bounding sphere) from the perspective of the point
-    // theta should be between 0 and 90 deg (this is the half angle)
-    const float lightSpreadTheta = scene_rdl2::math::asin(radius / distance); 
-    // map to the [0,1] range by dividing by pi/2
-    const float lightSpread = scene_rdl2::math::min(lightSpreadTheta * scene_rdl2::math::sTwoOverPi, 1.f);
-    // take the sqrt to boost the lower values (i.e. raise the chance of splitting).
-    // when splitting is low, it results in scenes with high amounts of noise -- this is 
-    // why we generally bias more splitting over less.
-    const float lightSpreadSqrt = sqrt(lightSpread);
-
-    // TODO: we need further investigation on how to incorporate the energy variance.
-    // It currently invalidates the lightSpreadSqrt, because the energy variance tends to go to extremes (either
-    // 0 or a really high number). For now, we will just use lightSpreadSqrt, as it is stable & well-normalized.
-    // We are preserving the energy variance calculation in the LightTreeNode intialization so that we can revisit
-    // the calculation in the future.
-    return 1.f - lightSpreadSqrt;
+    return lightTreeSplitScore(distance, radius);
 }
 
 void LightTree::sampleRecurse(float* lightSelectionPdfs, int nodeIndices[2], const scene_rdl2::math::Vec3f& p, 

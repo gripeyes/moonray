@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "LightTree.isph"
+#include "LightTreeSplit.hh"
 #include <scene_rdl2/common/platform/IspcUtil.isph>
 
 
@@ -78,50 +79,13 @@ void LightTree_sampleBranch(const uniform LightTree * const uniform me,
     }
 }
 
-/// Computes the spread of the lights in the node, biased by the energy variance. A higher value indicates that the 
-/// lights are fairly compact, and that the energy doesn't vary much between them. A lower value indicates that the 
-/// lights are spread apart, and that the energy varies much more. This measure is used to determine whether we 
-/// split the node in question during sampling traversal, or whether we use importance sampling to choose a
-/// representative light to sample. We could think of this as a confidence measure. How confident are we that our
-/// importance sampling algorithm will choose a good representative light for this node? 
-///
-/// @see Alejandro Conty Estevez and Christopher Kulla. 2018. 
-///      "Importance Sampling of Many Lights with Adaptive Tree Splitting" 
-///       eqs (8), (9), (10)
-///
-varying float splittingHeuristic(const uniform LightTreeNode& node, const varying Vec3f& p)
+static varying float splittingHeuristic(const uniform LightTreeNode& node, const varying Vec3f& p)
 {
-    // TODO: also base this on the orientation cone?
-
     const uniform Vec3f center = LightTreeNode_getCenter(node);
     const uniform BBox3f bbox = LightTreeNode_getBBox(node);
-    const uniform float radius = length(center - bbox.lower);
-    const float distance = length(p - center);
-
-    // if inside the bounding box, always split
-    if (distance <= radius) {
-        return 0.f;
-    }
-
-    // Find the size of the bbox (i.e. angle made with the bounding sphere) from the perspective of the point
-    // theta should be between 0 and 90 deg (this is the half angle)
-    const float lightSpreadTheta = asin(radius / distance); 
-    // map to the [0,1] range by dividing by pi/2
-    const float lightSpread = min(lightSpreadTheta * sTwoOverPi, 1.f);
-    // take the sqrt to boost the lower values (i.e. raise the chance of splitting).
-    // when splitting is low, it results in scenes with high amounts of noise -- this is 
-    // why we generally bias more splitting over less.
-    const float lightSpreadSqrt = sqrt(lightSpread);
-    // map the energy variance to [0, 1] range, then take power of 4 to boost splitting chances
-    // then map to [0.5, 1] so that we only ever boost (not lower) splitting chances
-    // this is the simplified version of the calculation (1 - (1 / (1 + sqrt(x)))^4 ) + 1) / 2
-    // (this calculation is primarily based on experimentation; finding what works best)
-    const float arg = 1.f + sqrt(LightTreeNode_getEnergyVariance(node));
-    const float energyVarianceMapped = 1.f - (1.f / (2.f * arg*arg*arg*arg));
-
-    // energy variance is often 0, and in those cases we don't want to completely ignore the distance 
-    // variance. So, let's instead bias the distance variance using the energy variance
-    return 1.f - bias_Schlick(lightSpreadSqrt, energyVarianceMapped);
+    const uniform float radius = length(bbox.upper - bbox.lower) * 0.5f;
+    const varying float distance = length(p - center);
+    return lightTreeSplitScore(distance, radius);
 }
 
 void LightTree_sampleRecurse(const uniform LightTree * const uniform me,
