@@ -113,6 +113,11 @@ enum LightSidednessType
     HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mTextureFallbackColor); \
                                                                             \
     /* TODO: this should be a shared resource */                            \
+    HUD_PTR(float *, mIesData);                                           \
+    HUD_PTR(Distribution2D *, mIesDistribution);                          \
+    HUD_CPP_MEMBER(std::string *, mIesPath, 8);                           \
+    HUD_MEMBER(float, mIesDensity);                                       \
+    HUD_MEMBER(int, mIesNormalized);                                      \
     HUD_PTR(ImageDistribution *, mDistribution);                            \
     HUD_CPP_MEMBER(Distribution2D::Mapping, mDistributionMapping, 4);       \
                                                                             \
@@ -156,6 +161,11 @@ enum LightSidednessType
     HUD_VALIDATE(Light, mDirection);                    \
     HUD_VALIDATE(Light, mRadiance);                     \
     HUD_VALIDATE(Light, mTextureFallbackColor);         \
+    HUD_VALIDATE(Light, mIesData);                                        \
+    HUD_VALIDATE(Light, mIesDistribution);                                \
+    HUD_VALIDATE(Light, mIesPath);                                        \
+    HUD_VALIDATE(Light, mIesDensity);                                     \
+    HUD_VALIDATE(Light, mIesNormalized);                                  \
     HUD_VALIDATE(Light, mDistribution);                 \
     HUD_VALIDATE(Light, mDistributionMapping);          \
     HUD_VALIDATE(Light, mLabelId);                      \

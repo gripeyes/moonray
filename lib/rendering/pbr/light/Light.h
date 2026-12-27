@@ -51,6 +51,9 @@ public:
     /// Constructor / Destructor
     Light(const scene_rdl2::rdl2::Light* rdlLight);
     virtual ~Light()  {
+        delete[] mIesData;
+        delete mIesDistribution;
+        delete mIesPath;
         delete mDistribution;
     }
 
