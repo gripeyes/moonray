@@ -2160,7 +2160,12 @@ BsdfBuilder_addVelvetBRDF(
                               brdf.mRoughness,
                               brdf.mColor);
 
-    if (brdf.mUseLtc) {
+    varying Color transmission = sWhite;
+    if (brdf.mStructure != 0) {
+        transmission = FabricVelvetBsdfLobe_setMicroflake((varying FabricVelvetBsdfLobe * uniform) lobe,
+                                                         brdf.mStructure == 2, brdf.mRoughness, brdf.mDensity,
+                                                         brdf.mTangent, getWo(*me.mState));
+    } else if (brdf.mUseLtc) {
         varying FabricVelvetBsdfLobe * uniform velvet = (varying FabricVelvetBsdfLobe * uniform) lobe;
         velvet->mUseLtc = true;
         velvet->mRoughness = clamp(brdf.mRoughness, 0.f, 1.f);
@@ -2187,6 +2192,9 @@ BsdfBuilder_addVelvetBRDF(
                               me.mTls->mArena,
                               brdf,
                               weight);
+        if (brdf.mStructure != 0) {
+            VelvetAttenuator_setTransmission(atten, weight, transmission);
+        }
 
         stageAttenuator(me, atten);
     }

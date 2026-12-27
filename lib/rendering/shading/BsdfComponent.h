@@ -1085,6 +1085,19 @@ public:
     void setUseLtc(bool enabled) { mUseLtc = enabled; }
     bool getUseLtc() const { return mUseLtc; }
 
+    enum Structure { SHEEN = 0, FLAKES = 1, THREADS = 2 };
+
+    // Flakes lie flat on the surface. Threads run along the tangent.
+    void setStructure(int structure, float density, const scene_rdl2::math::Vec3f& tangent)
+    {
+        mStructure = structure;
+        mDensity = density;
+        mTangent = tangent;
+    }
+    int getStructure() const { return mStructure; }
+    float getDensity() const { return mDensity; }
+    const scene_rdl2::math::Vec3f& getTangent() const { return mTangent; }
+
     finline const scene_rdl2::math::Vec3f& getN()       const { return mN; };
     finline float              getRoughness()           const { return mRoughness; }
     finline const scene_rdl2::math::Color& getColor()   const { return mColor; }
@@ -1096,6 +1109,9 @@ private:
     scene_rdl2::math::Color     mColor;
     bool            mUseAbsorbingFibers;
     bool mUseLtc = false;
+    int mStructure = SHEEN;
+    float mDensity = 1.f;
+    scene_rdl2::math::Vec3f mTangent = scene_rdl2::math::Vec3f(1.f, 0.f, 0.f);
 };
 
 class EyeCausticBRDF : public BsdfComponent

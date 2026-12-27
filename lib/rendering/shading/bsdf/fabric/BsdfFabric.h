@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <moonray/rendering/shading/bsdf/Microflake.h>
 #include <moonray/rendering/shading/bsdf/Bsdf.h>
 #include <moonray/rendering/shading/bsdf/BsdfSlice.h>
 #include <moonray/rendering/shading/Util.h>
@@ -234,6 +235,12 @@ public:
         mRoughness = scene_rdl2::math::clamp(roughness, 0.f, 1.f);
     }
 
+    // Replace the sheen with a layer of flakes or threads. Returns the weight
+    // of the lobes below it.
+    scene_rdl2::math::Color setMicroflake(bool threads, float roughness, float density,
+                                          const scene_rdl2::math::Vec3f& tangent,
+                                          const scene_rdl2::math::Vec3f& wo);
+
     ~FabricVelvetBsdfLobe() override {}
 
     // BsdfLobe API
@@ -319,6 +326,10 @@ protected:
     scene_rdl2::math::ReferenceFrame mFrame;
     scene_rdl2::math::Color mColor;
     bool mUseLtc = false;
+    bool mUseMicroflake = false;
+    Microflake mFlake;
+    MicroflakeResponse mResponse;
+    float mPick;    // chance of sampling a flake instead of the diffuse part
     float mRoughness;
     float mSpecularExponent;
     float mNormalizationFactor;

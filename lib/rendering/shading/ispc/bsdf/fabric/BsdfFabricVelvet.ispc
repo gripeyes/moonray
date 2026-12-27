@@ -26,6 +26,41 @@ export void* uniform
 BsdfFabricVelvet_normalizationTable() { return BsdfFabricVelvet_precomputedNormalizationTable; }
 
 varying Color
+FabricVelvetBsdfLobe_setMicroflake(varying FabricVelvetBsdfLobe * uniform lobe,
+                                   const varying bool threads,
+                                   const varying float roughness,
+                                   const varying float density,
+                                   const varying Vec3f &tangent,
+                                   const varying Vec3f &wo)
+{
+    const Vec3f n = getN(lobe->mFrame);
+    const Vec3f t = tangent - n * dot(tangent, n);
+    const float length2 = dot(t, t);
+    if (length2 > 1.e-12f && length2 < 1.e12f) {
+        ReferenceFrame_init(lobe->mFrame, n, normalize(t));
+    }
+    lobe->mUseMicroflake = true;
+    lobe->mRoughness = clamp(roughness, 0.f, 1.f);
+    microflakeInit(lobe->mFlake, threads, threads ? 1.f : 0.f, 0.f, threads ? 0.f : 1.f, lobe->mRoughness, density);
+
+    Vec3f o = globalToLocal(lobe->mFrame, wo);
+    o.z = max(o.z, 0.01f);
+    o = normalize(o);
+    lobe->mResponse = microflakeResponse(lobe->mFlake, threads, lobe->mRoughness, o.x, o.y, o.z);
+    // One direction stands for the whole hemisphere on the way in.
+    const MicroflakeResponse average =
+        microflakeResponse(lobe->mFlake, threads, lobe->mRoughness, 0.5774f, 0.5774f, 0.5774f);
+
+    const Color c = lobe->mColor;
+    const float white = max(c.r, max(c.g, c.b));
+    const float total = microflakeReflectance(lobe->mResponse, white);
+    lobe->mPick = total > 0.f ? clamp(white * lobe->mResponse.single / total, 0.1f, 1.f) : 1.f;
+    return Color_ctor(microflakeBelow(lobe->mResponse, average, c.r),
+                      microflakeBelow(lobe->mResponse, average, c.g),
+                      microflakeBelow(lobe->mResponse, average, c.b));
+}
+
+varying Color
 FabricVelvetBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
                           const varying BsdfSlice &slice,
                           const Vec3f &wi,
@@ -45,6 +80,19 @@ FabricVelvetBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
 
     float cosNI = dot(N, wi);
     if (cosNI <= sEpsilon) return sBlack;
+
+    if (fab->mUseMicroflake) {
+        const Vec3f o = globalToLocal(fab->mFrame, slice.mWo);
+        const Vec3f i = globalToLocal(fab->mFrame, wi);
+        float density;
+        const float f = microflakeEval(fab->mFlake, o.x, o.y, o.z, i.x, i.y, i.z, density);
+        if (pdf != NULL) *pdf = fab->mPick * density + (1.f - fab->mPick) * cosNI * sOneOverPi;
+        const Color multiple = Color_ctor(microflakeMultiple(fab->mResponse, fab->mColor.r),
+                                          microflakeMultiple(fab->mResponse, fab->mColor.g),
+                                          microflakeMultiple(fab->mResponse, fab->mColor.b));
+        return BsdfLobe_computeScaleAndFresnel(lobe, cosNO) * (fab->mColor * f + multiple * sOneOverPi) *
+               (slice.mIncludeCosineTerm ? cosNI : 1.f);
+    }
 
     if (fab->mUseLtc) {
         const Vec3f t = cross(N, slice.mWo);
@@ -94,7 +142,17 @@ FabricVelvetBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
 {
     const varying FabricVelvetBsdfLobe * uniform fab =
         (const varying FabricVelvetBsdfLobe * uniform) lobe;
-    if (fab->mUseLtc) {
+    if (fab->mUseMicroflake) {
+        if (r1 < fab->mPick) {
+            const Vec3f o = globalToLocal(fab->mFrame, slice.mWo);
+            Vec3f i;
+            microflakeSample(fab->mFlake, o.x, o.y, o.z, r1 / fab->mPick, r2, i.x, i.y, i.z);
+            wi = localToGlobal(fab->mFrame, i);
+        } else {
+            wi = localToGlobal(fab->mFrame,
+                               sampleLocalHemisphereCosine((r1 - fab->mPick) / (1.f - fab->mPick), r2));
+        }
+    } else if (fab->mUseLtc) {
         const Vec3f n = getN(fab->mFrame);
         const float mu = dot(n, slice.mWo);
         const Vec3f t = cross(n, slice.mWo);
@@ -116,6 +174,12 @@ FabricVelvetBsdfLobe_albedo(const varying BsdfLobe * uniform lobe,
         (const varying FabricVelvetBsdfLobe * uniform) lobe;
 
     float cosThetaWo = max(dot(getN(fab->mFrame), slice.mWo), 0.0f);
+    if (fab->mUseMicroflake) {
+        return BsdfLobe_computeScaleAndFresnel(lobe, cosThetaWo) *
+               Color_ctor(microflakeReflectance(fab->mResponse, fab->mColor.r),
+                          microflakeReflectance(fab->mResponse, fab->mColor.g),
+                          microflakeReflectance(fab->mResponse, fab->mColor.b));
+    }
     return  BsdfLobe_computeScaleAndFresnel(lobe, cosThetaWo) * fab->mColor *
             (fab->mUseLtc ? ltcAlbedo(cosThetaWo, fab->mRoughness) : VelvetAlbedo_at(cosThetaWo, fab->mRoughness));
 }
@@ -232,6 +296,7 @@ FabricVelvetBsdfLobe_init(varying FabricVelvetBsdfLobe * uniform lobe,
                   /* showFn = */ FabricVelvetBsdfLobe_show);
 
     lobe->mUseLtc = false;
+    lobe->mUseMicroflake = false;
     lobe->mRoughness = clamp(roughness, 0.05f, 1.0f);
     lobe->mColor = color;
     // Init FabricVelvetBsdfLobe components

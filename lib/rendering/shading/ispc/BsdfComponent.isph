@@ -973,6 +973,9 @@ struct VelvetBRDF
     varying Color   mColor;
     varying bool    mUseAbsorbingFibers;
     varying bool mUseLtc;
+    varying int mStructure;     // 0 sheen, 1 flakes, 2 threads
+    varying float mDensity;
+    varying Vec3f mTangent;
     const varying Iridescence * uniform mIridescence;
 };
 

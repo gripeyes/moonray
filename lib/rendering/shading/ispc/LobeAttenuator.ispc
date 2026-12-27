@@ -298,6 +298,19 @@ VelvetAttenuator_init(
 }
 
 void
+VelvetAttenuator_setTransmission(
+        varying VelvetAttenuator * uniform me,
+        varying float weight,
+        const varying Color& transmission)
+{
+    varying OneMinusVelvetFresnel * uniform fresnel =
+        (varying OneMinusVelvetFresnel * uniform) me->mOneMinusFresnel;
+    fresnel->mWeight = weight;
+    fresnel->mUseTransmission = 1;
+    fresnel->mTransmission = transmission;
+}
+
+void
 ClearcoatAttenuator_init(
         varying ClearcoatAttenuator * uniform me,
         uniform Arena * uniform arena,
