@@ -17,6 +17,7 @@
 #include <scene_rdl2/scene/rdl2/RootShader.h>
 
 #include <atomic>
+#include <thread>
 #include <tbb/concurrent_unordered_map.h>
 
 namespace moonray {
@@ -26,6 +27,8 @@ namespace rt {
 typedef tbb::concurrent_unordered_map<std::shared_ptr<geom::SharedPrimitive>,
         std::atomic<MetalGPUPrimitiveGroup*>, geom::SharedPtrHash> SharedGroupMap;
 
+
+class EmbreeAccelerator;
 
 class MetalGPUAccelerator
 {
@@ -64,7 +67,15 @@ public:
                   const void* bundledOcclRaysUMA,
                   const size_t bundledOcclRayStride) const;
 
-    size_t getCPUMemoryUsed() const { return 0; }
+    // False requests a fresh accelerator when worker count or policy changes.
+    bool refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error);
+    void setOcclusionPeer(const EmbreeAccelerator* peer) { mPeer = peer; }
+    uint32_t cpuRayCount(uint32_t index) const { return mEncoderStates[index].tail; }
+    size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize() { return mRaysBufSize; }
 
@@ -85,6 +96,9 @@ private:
 
     void prepareEncoder(const uint32_t queueIdx) const;
 
+    const EmbreeAccelerator* mPeer = nullptr;
+    void traceTail(uint32_t index) const;
+    void finishTail(uint32_t index) const;
     std::string mGPUDeviceName;
 
     id<MTLDevice> mContext;
@@ -102,6 +116,10 @@ private:
     // For instancing/multi-level instancing, a primitive group may contain instances
     // that reference other primitive groups.
     MetalGPUPrimitiveGroup* mRootGroup;
+    std::thread mUpdate;
+    std::atomic<bool> mReady{true};
+    void releaseScene();
+    bool finishStructure(std::string* error);
     SharedGroupMap mSharedGroups;
     std::vector<id<MTLAccelerationStructure>> mBottomLevelAS;
 
@@ -119,7 +137,7 @@ private:
     // Buffers needed to pass rays to the GPU and read back intersection results.
     // The rays buffer size is the same as the ray queue size in RenderDriver::createXPUQueue()
     // and was determined empirically through performance testing.
-    static const unsigned int mRaysBufSize = 262144;
+    static const unsigned int mRaysBufSize = 32768;
 
     mutable std::vector<MetalGPUBuffer<GPURay>> mRaysBuf;
     mutable std::vector<MetalGPUBuffer<unsigned char>> mIsOccludedBuf;
@@ -132,12 +150,30 @@ private:
     mutable MetalGPUBuffer<float> mDebugBuf;
     
     struct CommandEncodingState {
+        // Per-worker state. No handles survive the call to occluded().
+        float cpuShare = 0.25f;
+        uint32_t tail = 0;
+        double submitted = 0;
+        double traced = 0;
+        std::unique_ptr<unsigned char[]> hits;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        id<MTL4CommandQueue> queue4 = nil;
+        id<MTL4CommandAllocator> allocator = nil;
+        id<MTL4CommandBuffer> commands = nil;
+        id<MTL4ArgumentTable> arguments = nil;
+        id<MTLResidencySet> residency = nil;
+#endif
         id<MTLCommandQueue> mQueue = nil;
         id<MTLCommandBuffer> commandBuffer = nil;
         id<MTLComputeCommandEncoder> encoder = nil;
         id<MTLBuffer> cpuBuffer = nil;
     };
 
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    static void releaseMetal4(CommandEncodingState& slot) API_AVAILABLE(macos(26.0));
+    bool mUseMetal4 = false;
+    bool dispatchMetal4(uint32_t index, uint32_t count) const API_AVAILABLE(macos(26.0));
+#endif
     static void discardEncoder(CommandEncodingState& state);
     
     // This is stores a GPU state for each CPU thread, allowning a lockless and

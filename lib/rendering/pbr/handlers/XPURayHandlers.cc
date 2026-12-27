@@ -48,7 +48,7 @@ processGPUOcclusionResults(pbr::TLState *pbrTls,
     // Update ray stats.
     pbrTls->mStatistics.addToCounter(STATS_OCCLUSION_RAYS, numRays);
     pbrTls->mStatistics.addToCounter(STATS_BUNDLED_OCCLUSION_RAYS, numRays);
-    pbrTls->mStatistics.addToCounter(STATS_BUNDLED_GPU_OCCLUSION_RAYS, numRays);
+
 
     const FrameState &fs = *pbrTls->mFs;
     const bool disableShadowing = !fs.mIntegrator->getEnableShadowing();
@@ -698,6 +698,8 @@ xpuOcclusionQueryBundleHandler(mcrt_common::ThreadLocalState *tls,
 
     BundledRadiance *results = arena->allocArray<BundledRadiance>(numRays, CACHE_LINE_SIZE);
     const unsigned char *isOccluded = accel->getOutputOcclusionBuf(tls->mThreadIdx);
+    pbrTls->mStatistics.addToCounter(STATS_BUNDLED_GPU_OCCLUSION_RAYS,
+                                     numRays - accel->cpuRayCount(tls->mThreadIdx));
     const unsigned numRadiancesFilled = processGPUOcclusionResults(pbrTls, numRays, rays, isOccluded, results);
 
     MNRY_ASSERT(numRadiancesFilled <= numRays);

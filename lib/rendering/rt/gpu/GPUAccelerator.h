@@ -121,6 +121,7 @@ namespace rt {
 class OptixGPUAccelerator;
 #elif MOONRAY_USE_METAL
 class MetalGPUAccelerator;
+class EmbreeAccelerator;
 #endif
 
 class GPUAccelerator
@@ -168,9 +169,19 @@ public:
                                    const uint32_t numRays,
                                    const size_t stride) const;
 
+    uint32_t cpuRayCount(uint32_t queueIdx) const;
     size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize();
+#if MOONRAY_USE_METAL
+    // False requests a fresh accelerator when worker count or policy changes.
+    bool refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error);
+    void setOcclusionPeer(const EmbreeAccelerator* peer);
+#endif
 
     void* instanceIdToInstancePtr(unsigned int instanceId) const;
 

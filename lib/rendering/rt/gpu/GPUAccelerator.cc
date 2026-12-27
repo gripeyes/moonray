@@ -81,6 +81,25 @@ GPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx, uint32_t numRa
     return mImpl->getBundledOcclRaysBufUMA(queueIdx, numRays, stride);
 }
 
+#if MOONRAY_USE_METAL
+bool
+GPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error)
+{
+    return mImpl->refresh(allowUnsupportedFeatures, numCPUThreads, layer, geometrySets,
+                          g2s, warnings, error);
+}
+
+void
+GPUAccelerator::setOcclusionPeer(const EmbreeAccelerator* peer)
+{
+    mImpl->setOcclusionPeer(peer);
+}
+#endif
+
 bool
 GPUAccelerator::occluded(const uint32_t queueIdx,
                          const uint32_t numRays,
@@ -217,3 +236,15 @@ GPUAccelerator::instanceIdToInstancePtr(unsigned int instanceId) const
 } // namespace moonray
 
 #endif // not MOONRAY_USE_OPTIX || MOONRAY_USE_METAL
+
+
+uint32_t
+moonray::rt::GPUAccelerator::cpuRayCount(uint32_t queueIdx) const
+{
+#if MOONRAY_USE_METAL
+    return mImpl->cpuRayCount(queueIdx);
+#else
+    (void)queueIdx;
+    return 0;
+#endif
+}

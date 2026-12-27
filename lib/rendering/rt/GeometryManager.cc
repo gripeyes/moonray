@@ -1,6 +1,7 @@
 // Copyright 2023-2024 DreamWorks Animation LLC and Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+#include <scene_rdl2/render/util/GetEnv.h>
 #include <moonray/rendering/geom/prim/NamedPrimitive.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 
@@ -1590,7 +1591,7 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
                                            const uint32_t numCPUThreads,
                                            const scene_rdl2::rdl2::Layer* layer)
 {
-    mGPUAccelerator.reset();
+
 
     scene_rdl2::rdl2::SceneContext::GeometrySetVector geometrySets;
     geometrySets = mSceneContext->getAllGeometrySets();
@@ -1605,15 +1606,18 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
 
     std::vector<std::string> warningMsgs;
     std::string errorMsg;
-    mGPUAccelerator.reset(
-        new GPUAccelerator(allowUnsupportedFeatures,
-                           numCPUThreads,
-                           layer,
-                           geometrySets,
-                           &g2s,
-                           warningMsgs,
-                           &errorMsg));
-
+    bool reused = false;
+#if MOONRAY_USE_METAL
+    if (mGPUAccelerator && scene_rdl2::util::getenv<std::string>("MOONRAY_METAL_UPDATE") == "1") {
+        reused = mGPUAccelerator->refresh(allowUnsupportedFeatures, numCPUThreads, layer,
+                                          geometrySets, &g2s, warningMsgs, &errorMsg);
+    }
+#endif
+    if (!reused) {
+        mGPUAccelerator.reset();
+        mGPUAccelerator.reset(new GPUAccelerator(allowUnsupportedFeatures, numCPUThreads,
+                                                 layer, geometrySets, &g2s, warningMsgs, &errorMsg));
+    }
     buildGPUBVHTimer.stop();
 
     if (!errorMsg.empty()) {
@@ -1628,6 +1632,12 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
         mOptions.stats.logString("GPU warning: " + msg);
     }
 
+#if MOONRAY_USE_METAL
+    // Both accelerators reference this scene generation. The CPU peer outlives the GPU.
+    if (scene_rdl2::util::getenv<std::string>("MOONRAY_METAL_OVERLAP") == "1") {
+        mGPUAccelerator->setOcclusionPeer(mEmbreeAccelerator.get());
+    }
+#endif
     mOptions.stats.logString("GPU setup finished.  Using GPU: " +
         mGPUAccelerator->getGPUDeviceName());
 }

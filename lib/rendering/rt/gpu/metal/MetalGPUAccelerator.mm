@@ -3,6 +3,9 @@
 
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include <moonray/rendering/rt/EmbreeAccelerator.h>
+#include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
+#include <chrono>
 
 #include <moonray/rendering/geom/PolygonMesh.h>
 #include <moonray/rendering/geom/PrimitiveVisitor.h>
@@ -64,20 +67,14 @@ public:
         mParentGroup(parentGroup),
         mSharedGroups(groups) {}
 
-    virtual void visitCurves(geom::Curves& c) override
+    virtual void visitCurves(geom::Curves&) override
     {
-        if (mFailed) {
-            return;
+        // Native ribbons and round segments disagree with Embree even for
+        // static linear strands. Reject the whole BVH, including instances.
+        if (!mFailed) {
+            mFailed = true;
+            mWhyFailed = "Metal curve shadows differ from Embree. Rendering curves on CPU.";
         }
-
-        geom::internal::Primitive* pImpl =
-            geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&c);
-        MNRY_ASSERT_REQUIRE(pImpl != nullptr);
-        MNRY_ASSERT_REQUIRE(pImpl->getType() == geom::internal::Primitive::CURVES);
-        const auto pCurves = static_cast<geom::internal::Curves*>(pImpl);
-
-        createRoundCurves(*pCurves, c.getCurvesType(), c.getCurvesSubType());
-
     }
 
     virtual void visitPoints(geom::Points& p) override
@@ -1095,6 +1092,14 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
     }
 
     mEncoderStates.resize(numCPUThreads);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        const char* request = std::getenv("MOONRAY_METAL4");
+        mUseMetal4 = (!request || std::string(request) == "1") &&
+                     [mContext supportsFamily:MTLGPUFamilyMetal4];
+        if (mUseMetal4) scene_rdl2::logging::Logger::info("GPU: Metal 4 shadow dispatch");
+    }
+#endif
 
     const std::string moonrayRootPath = scene_rdl2::util::getenv<std::string>("REZ_MOONRAY_ROOT");
     const std::string metalLibPath = moonrayRootPath + "/shaders/default.metallib";
@@ -1111,7 +1116,8 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
     scene_rdl2::logging::Logger::info("GPU: Creating traversables");
 
     std::string buildErrorMsg;
-    if (!build(layer, geometrySets, g2s, warningMsgs, &buildErrorMsg)) {
+    if (!build(layer, geometrySets, g2s, warningMsgs, &buildErrorMsg) ||
+        !finishStructure(&buildErrorMsg)) {
         *errorMsg = "GPU: Accel creation failed: " + buildErrorMsg;
         return;
     }
@@ -1161,6 +1167,7 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
 
 MetalGPUAccelerator::~MetalGPUAccelerator()
 {
+    if (mUpdate.joinable()) mUpdate.join();
     scene_rdl2::logging::Logger::info("GPU: Freeing accelerator");
 
     for (auto& encoderState : mEncoderStates) {
@@ -1169,6 +1176,11 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
             encoderState.cpuBuffer = nil;
         }
         discardEncoder(encoderState);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) {
+            releaseMetal4(encoderState);
+        }
+#endif
         if (encoderState.mQueue) {
             [encoderState.mQueue release];
             encoderState.mQueue = nil;
@@ -1176,11 +1188,7 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
     }
     mEncoderStates.clear();
 
-    for (const auto& groupEntry : mSharedGroups) {
-        delete groupEntry.second;
-    }
-    delete mRootGroup;
-
+    releaseScene();
     [mIntersectFuncTable release];
     [mRayGenPSO release];
 
@@ -1193,6 +1201,73 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
         [mContext release];
         mContext = nil;
     }
+}
+
+void
+MetalGPUAccelerator::releaseScene()
+{
+    for (const auto& groupEntry : mSharedGroups) {
+        delete groupEntry.second;
+    }
+    delete mRootGroup;
+
+    mRootGroup = nullptr;
+    mSharedGroups.clear();
+    mBottomLevelAS.clear();
+    mUsedIndirectResources.clear();
+    mHitGroupRecordBuf.free();
+}
+
+bool
+MetalGPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error)
+{
+    if (numCPUThreads != mEncoderStates.size() || allowUnsupportedFeatures != mAllowUnsupportedFeatures) {
+        return false;
+    }
+    // Render prep owns the queues exclusively. Never retain client geometry,
+    // a layer pointer or a caller-owned error string in the background task.
+    if (mUpdate.joinable()) mUpdate.join();
+    mReady.store(false);
+    @autoreleasepool {
+        for (auto& slot : mEncoderStates) {
+            discardEncoder(slot);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+            if (@available(macOS 26.0, *)) {
+                releaseMetal4(slot);
+            }
+#endif
+        }
+        releaseScene();
+        const auto oldMotion = mHasMotionBlur;
+        mHasMotionBlur = GPU_MOTION_NONE;
+        if (!build(layer, geometrySets, g2s, warnings, error)) return true;
+        if (mHasMotionBlur != oldMotion) {
+            [mIntersectFuncTable release];
+            mIntersectFuncTable = nil;
+            [mRayGenPSO release];
+            mRayGenPSO = nil;
+            if (!createPipeline(error)) return true;
+        }
+        mUpdate = std::thread([this] {
+            @autoreleasepool {
+                std::string reason;
+                try {
+                    if (finishStructure(&reason) && createShaderBindingTable(&reason)) {
+                        mReady.store(true, std::memory_order_release);
+                        return;
+                    }
+                } catch (const std::exception& e) {
+                    reason = e.what();
+                }
+                scene_rdl2::logging::Logger::error("GPU: update failed, using CPU: ", reason);
+            }
+        });
+    }
+    return true;
 }
 
 std::string
@@ -1343,7 +1418,13 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
 
-    // now build the root group and referenced/instanced groups
+    return true;
+}
+
+bool
+MetalGPUAccelerator::finishStructure(std::string* errorMsg)
+{
+    // Geometry has already been copied into this generation's primitive groups.
     id<MTLCommandQueue> queue = [mContext newCommandQueue];
     const bool built = mRootGroup->build(mContext, queue, mHasMotionBlur, &mBottomLevelAS, errorMsg);
     [queue release];
@@ -1437,6 +1518,7 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
     id<MTLCommandBuffer> commandBuffer = [mEncoderStates[queueIdx].mQueue commandBuffer];
     id<MTLComputeCommandEncoder> encoder =
         [commandBuffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+    if (!encoder) return;
 
     // Setup the parameters
     [encoder setComputePipelineState:mRayGenPSO];
@@ -1472,6 +1554,21 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
     mEncoderStates[queueIdx].encoder = [encoder retain];
 }
 
+size_t
+MetalGPUAccelerator::getCPUMemoryUsed() const
+{
+    // Shared dispatch storage only. Driver allocations and BVHs are separate.
+    size_t bytes = 0;
+    for (const auto& buf : mRaysBuf) bytes += buf.sizeInBytes();
+    for (const auto& buf : mIsOccludedBuf) bytes += buf.sizeInBytes();
+    for (const auto& buf : mParamsBuf) bytes += buf.sizeInBytes();
+    for (const auto& state : mEncoderStates) {
+        // RenderContext already counts the bundled UMA queue.
+        if (state.hits) bytes += mRaysBufSize / 2;
+    }
+    return bytes;
+}
+
 void*
 MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
                                               const uint32_t numRays,
@@ -1488,9 +1585,14 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
                                                 options:MTLResourceStorageModeShared];
     }
     
+    if (!state.cpuBuffer.contents) {
+        scene_rdl2::logging::Logger::error("Metal shared buffer unavailable. Using CPU for this worker.");
+        return nullptr;
+    }
     [mEncoderStates[queueIdx].cpuBuffer setLabel:[NSString stringWithFormat:@"CPU Occl Ray  [%u]", queueIdx]];
     
-    return [mEncoderStates[queueIdx].cpuBuffer contents];
+    if (mPeer && !state.hits) state.hits.reset(new unsigned char[mRaysBufSize / 2]);
+    return [state.cpuBuffer contents];
 }
 
 void
@@ -1499,6 +1601,145 @@ MetalGPUAccelerator::intersect(const uint32_t queueIdx,
                                const GPURay* rays) const
 {
     // not yet implemented
+}
+
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+void
+MetalGPUAccelerator::releaseMetal4(CommandEncodingState& slot)
+{
+    [slot.queue4 release];
+    [slot.allocator release];
+    [slot.commands release];
+    [slot.arguments release];
+    [slot.residency release];
+    slot.queue4 = nil;
+    slot.allocator = nil;
+    slot.commands = nil;
+    slot.arguments = nil;
+    slot.residency = nil;
+}
+
+bool
+MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
+{
+    auto& slot = mEncoderStates[index];
+    if (!slot.queue4) {
+        slot.queue4 = [mContext newMTL4CommandQueue];
+        slot.allocator = [mContext newCommandAllocator];
+        slot.commands = [mContext newCommandBuffer];
+        auto* desc = [[MTL4ArgumentTableDescriptor alloc] init];
+        desc.maxBufferBindCount = 5;
+        slot.arguments = [mContext newArgumentTableWithDescriptor:desc error:nullptr];
+        [desc release];
+        auto* resources = [[MTLResidencySetDescriptor alloc] init];
+        slot.residency = [mContext newResidencySetWithDescriptor:resources error:nullptr];
+        [resources release];
+        if (!slot.queue4 || !slot.allocator || !slot.commands || !slot.arguments || !slot.residency) {
+            releaseMetal4(slot);
+            scene_rdl2::logging::Logger::error("GPU: Metal 4 queue initialization failed");
+            return false;
+        }
+        for (auto object : mBottomLevelAS) [slot.residency addAllocation:object];
+        for (auto object : mUsedIndirectResources) [slot.residency addAllocation:object];
+        [slot.residency addAllocation:mRootGroup->mTopLevelIAS];
+        [slot.residency addAllocation:mIntersectFuncTable];
+        [slot.residency addAllocation:mHitGroupRecordBuf.deviceptr()];
+        [slot.residency addAllocation:mParamsBuf[index].deviceptr()];
+        [slot.residency addAllocation:mRaysBuf[index].deviceptr()];
+        [slot.residency addAllocation:mIsOccludedBuf[index].deviceptr()];
+        [slot.queue4 addResidencySet:slot.residency];
+    }
+    if (![slot.residency containsAllocation:slot.cpuBuffer]) {
+        [slot.residency addAllocation:slot.cpuBuffer];
+        [slot.residency commit];
+    }
+    // Only the owning render worker can reuse this allocator after completion.
+    [slot.allocator reset];
+    [slot.commands beginCommandBufferWithAllocator:slot.allocator];
+    auto encoder = [slot.commands computeCommandEncoder];
+    if (!encoder) {
+        [slot.commands endCommandBuffer];
+        return false;
+    }
+    [slot.arguments setAddress:[mParamsBuf[index].deviceptr() gpuAddress] atIndex:0];
+    [slot.arguments setResource:[mRootGroup->mTopLevelIAS gpuResourceID] atBufferIndex:1];
+    [slot.arguments setResource:[mIntersectFuncTable gpuResourceID] atBufferIndex:2];
+    [slot.arguments setAddress:[mHitGroupRecordBuf.deviceptr() gpuAddress] atIndex:3];
+    [slot.arguments setAddress:0 atIndex:4];
+    [encoder setComputePipelineState:mRayGenPSO];
+    [encoder setArgumentTable:slot.arguments];
+    [encoder dispatchThreadgroups:MTLSizeMake((count + 127) / 128, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [encoder endEncoding];
+    [slot.commands endCommandBuffer];
+
+    __block bool success = false;
+    auto done = dispatch_semaphore_create(0);
+    auto* options = [[MTL4CommitOptions alloc] init];
+    if (!options || !done) {
+        [options release];
+        if (done) dispatch_release(done);
+        return false;
+    }
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        success = feedback.error == nil;
+        if (!success) {
+            scene_rdl2::logging::Logger::error("GPU: Metal 4 dispatch failed: ",
+                [[feedback.error localizedDescription] UTF8String]);
+        }
+        dispatch_semaphore_signal(done);
+    }];
+    [slot.queue4 commit:&slot.commands count:1 options:options];
+    [options release];
+    traceTail(index);
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    dispatch_release(done);
+    return success;
+}
+#endif
+
+static double
+monotonicSeconds()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Trace a disjoint suffix on the submitting worker while Metal consumes the
+// prefix. Only read the immutable inputs. Publish the suffix after completion.
+void
+MetalGPUAccelerator::traceTail(uint32_t index) const
+{
+    auto& slot = mEncoderStates[index];
+    if (!slot.tail) return;
+    const auto& params = *mParamsBuf[index].cpu_ptr();
+    const auto* input = static_cast<const char*>([slot.cpuBuffer contents]);
+    const auto* extra = mRaysBuf[index].cpu_ptr();
+    slot.submitted = monotonicSeconds();
+    for (uint32_t j = 0; j < slot.tail; ++j) {
+        const auto i = params.mNumRays + j;
+        const auto* f = reinterpret_cast<const float*>(input + i * params.mCPURayStride);
+        mcrt_common::Ray ray({f[0], f[1], f[2]}, {f[3], f[4], f[5]}, f[6], f[7], f[8],
+                             0, scene_rdl2::rdl2::SHADOW);
+        ray.ext.instance0OrLight = reinterpret_cast<void*>(extra[i].mLightId);
+        ray.ext.shadowReceiverId = extra[i].mShadowReceiverId;
+        ray.ext.volumeInstanceState = 0;
+        slot.hits[j] = mPeer->occluded(ray);
+    }
+    slot.traced = monotonicSeconds();
+}
+
+void
+MetalGPUAccelerator::finishTail(uint32_t index) const
+{
+    auto& slot = mEncoderStates[index];
+    if (!slot.tail) return;
+    const double cpu = slot.traced - slot.submitted;
+    const double elapsed = monotonicSeconds() - slot.submitted;
+    // Increase the CPU share only while the host still has idle time.
+    const float step = cpu < 0.90 * elapsed ? 0.025f : -0.025f;
+    slot.cpuShare = std::clamp(slot.cpuShare + step, 0.05f, 0.5f);
+    memcpy(mIsOccludedBuf[index].cpu_ptr() + mParamsBuf[index].cpu_ptr()->mNumRays,
+           slot.hits.get(), slot.tail);
 }
 
 bool
@@ -1511,10 +1752,12 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // std::cout << "occluded(): " << numRays << std::endl;
 
     MNRY_ASSERT_REQUIRE(queueIdx < mEncoderStates.size());
-    MNRY_ASSERT_REQUIRE(numRays <= mRaysBufSize);
+    if (numRays > mRaysBufSize) return false;
     // Ensure getBundledOcclRaysBufUMA was called to allocate the cpuRays pointer for this queue
     MNRY_ASSERT_REQUIRE(cpuRays == [mEncoderStates[queueIdx].cpuBuffer contents]);
 
+    mEncoderStates[queueIdx].tail = 0;
+    if (!mReady.load(std::memory_order_acquire)) return false;
     if (!mRootGroup->mTopLevelIAS) {
         // nothing casts a shadow
         memset(mIsOccludedBuf[queueIdx].cpu_ptr(), 0, numRays);
@@ -1528,18 +1771,35 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     MetalGPUParams &params(*mParamsBuf[queueIdx].cpu_ptr());
     params.mCPURays = [mEncoderStates[queueIdx].cpuBuffer gpuAddress];
     params.mCPURayStride = cpuRayStride;
-    params.mNumRays = numRays;
+    auto& slot = mEncoderStates[queueIdx];
+    slot.tail = mPeer && slot.hits && numRays >= 4096 ? uint32_t(slot.cpuShare * numRays) : 0;
+    params.mNumRays = numRays - slot.tail;
     params.mRaysBuf = mRaysBuf[queueIdx].ptr();
     params.mIsOccludedBuf = mIsOccludedBuf[queueIdx].ptr();
 
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        if (mUseMetal4) {
+            const bool ok = dispatchMetal4(queueIdx, params.mNumRays);
+            if (ok) finishTail(queueIdx);
+            return ok;
+        }
+    }
+#endif
     if (!mEncoderStates[queueIdx].encoder) {
         prepareEncoder(queueIdx);
+    }
+
+    if (!slot.encoder) {
+        discardEncoder(slot);
+        scene_rdl2::logging::Logger::error("Metal encoder unavailable. Using CPU for this batch.");
+        return false;
     }
 
     // Dispatch the kernel
     const int executionWidth = 128;
     MTLSize threadsPerThreadgroup = MTLSizeMake(executionWidth, 1, 1);
-    MTLSize threadgroupsPerDispatch = MTLSizeMake((numRays + executionWidth - 1) / executionWidth, 1, 1);
+    MTLSize threadgroupsPerDispatch = MTLSizeMake((params.mNumRays + executionWidth - 1) / executionWidth, 1, 1);
     [mEncoderStates[queueIdx].encoder dispatchThreadgroups:threadgroupsPerDispatch
                                     threadsPerThreadgroup:threadsPerThreadgroup];
 
@@ -1553,6 +1813,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     prepareEncoder(queueIdx);
 
     // Now block until the GPU is done
+    traceTail(queueIdx);
     [commandBuffer waitUntilCompleted];
     const bool succeeded = commandBuffer.status == MTLCommandBufferStatusCompleted;
     if (!succeeded) {
@@ -1560,6 +1821,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
             commandBuffer.error ? [[commandBuffer.error localizedDescription] UTF8String] : "unknown error");
     }
     [commandBuffer release];
+    if (succeeded) finishTail(queueIdx);
     return succeeded;
 
     } // @autoreleasepool

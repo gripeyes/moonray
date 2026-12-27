@@ -83,6 +83,10 @@ public:
             mBuffer = [mDevice newBufferWithLength:sizeInBytes()
                                            options:MTLResourceStorageModeShared];
             mPtr = static_cast<T*>([mBuffer contents]);
+            if (!mPtr) {
+                free();
+                return 1;
+            }
         }
         return cudaSuccess;
     }

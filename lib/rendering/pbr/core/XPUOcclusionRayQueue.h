@@ -94,6 +94,9 @@ public:
         MNRY_ASSERT(mGPUQueueHandler);
 
         // Create a queue for each CPU thread
+#ifdef __APPLE__
+        mHostOnly.resize(mNumCPUThreads, false);
+#endif
         mCPUThreadQueueEntries.resize(mNumCPUThreads);
         mCPUThreadQueueNumQueued.resize(mNumCPUThreads);
 
@@ -103,9 +106,13 @@ public:
             //  of allocating one ourselves.
             mCPUThreadQueueEntries[i] = (BundledOcclRay*)gpuAccel->getBundledOcclRaysBufUMA(
                                             i, mCPUThreadQueueSize, sizeof(BundledOcclRay));
-#else
-            mCPUThreadQueueEntries[i] = scene_rdl2::util::alignedMallocArray<BundledOcclRay>(mCPUThreadQueueSize, CACHE_LINE_SIZE);
+            if (mCPUThreadQueueEntries[i]) {
+                mCPUThreadQueueNumQueued[i] = 0;
+                continue;
+            }
+            mHostOnly[i] = true;
 #endif
+            mCPUThreadQueueEntries[i] = scene_rdl2::util::alignedMallocArray<BundledOcclRay>(mCPUThreadQueueSize, CACHE_LINE_SIZE);
             mCPUThreadQueueNumQueued[i] = 0;
         }
 
@@ -117,10 +124,9 @@ public:
         for (size_t i = 0; i < mNumCPUThreads; i++) {
             MNRY_ASSERT(mCPUThreadQueueNumQueued[i] == 0);
 #ifdef __APPLE__
-            // Nothing to do - the GPUAccelerator will destroy the UMA buffer
-#else
-            scene_rdl2::util::alignedFree(mCPUThreadQueueEntries[i]);
+            if (!mHostOnly[i]) continue; // Metal owns the shared buffers.
 #endif
+            scene_rdl2::util::alignedFree(mCPUThreadQueueEntries[i]);
         }
     }
 
@@ -236,7 +242,7 @@ protected:
         MNRY_ASSERT(numRays);
 
 #ifdef __APPLE__
-        constexpr int maxThreads = 64;
+        const int maxThreads = mHostOnly[tls->mThreadIdx] ? 0 : 64;
 #else
         // Epirically-determined maximum number of threads that can be waiting on the GPU.
         // Might want to make this configurable.
@@ -312,6 +318,9 @@ protected:
         --tls->mHandlerStackDepth;
     }
 
+#ifdef __APPLE__
+    std::vector<bool>            mHostOnly;
+#endif
     unsigned                     mNumCPUThreads;
     unsigned                     mCPUThreadQueueSize;
     std::vector<BundledOcclRay*> mCPUThreadQueueEntries;
