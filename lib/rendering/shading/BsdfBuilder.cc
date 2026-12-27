@@ -667,6 +667,8 @@ public:
         if (component.pigmentEta() > 0.f) {
             flat->setPigmentCoat(component.pigmentEta(), component.pigmentCoverage(),
                                  component.pigmentThickness(), component.pigmentColor());
+        } else if (component.getUsePorous() && !component.mLayerResponse) {
+            flat->setPorous();
         }
 
         if (mPreventLightCulling) {

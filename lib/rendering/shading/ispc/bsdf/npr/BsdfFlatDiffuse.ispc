@@ -50,6 +50,17 @@ pigmentColor(const varying FlatDiffuseBsdfLobe * uniform flat, float mu, float z
                       pigmentResponse(coat.blue, a.b, coat.coverage, v, l, integrated));
 }
 
+void
+FlatDiffuseBsdfLobe_setPorous(varying FlatDiffuseBsdfLobe * uniform lobe)
+{
+    lobe->mUseEon = false;
+    lobe->mUsePorous = true;
+    vmfInit(lobe->mPorous, lobe->mOrenNayar.mRoughness);
+    lobe->mPorousR = vmfColor(lobe->mPorous, lobe->mOrenNayar.mAlbedo.r);
+    lobe->mPorousG = vmfColor(lobe->mPorous, lobe->mOrenNayar.mAlbedo.g);
+    lobe->mPorousB = vmfColor(lobe->mPorous, lobe->mOrenNayar.mAlbedo.b);
+}
+
 varying Color
 FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
                          const varying BsdfSlice &slice,
@@ -78,6 +89,18 @@ FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
         if (mu <= 0.f || z <= 0.f) return sBlack;
         return pigmentColor(flatDiffuse, mu, z, false) * BsdfLobe_computeScaleAndFresnel(lobe, mu) *
                BsdfSlice_computeShadowTerminatorFix(&slice, n, wi) * (slice.mIncludeCosineTerm ? z : 1.f) * sOneOverPi;
+    }
+    if (flatDiffuse->mUsePorous) {
+        const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
+        const float mu = dot(n, slice.mWo), z = dot(n, wi);
+        if (pdf != NULL) *pdf = vmfPdf(flatDiffuse->mPorous, z);
+        if (mu <= 0.f || z <= 0.f) return sBlack;
+        const VmfValue v = vmfEval(flatDiffuse->mPorous, vmfSide(flatDiffuse->mPorous, mu),
+                                   vmfSide(flatDiffuse->mPorous, z), dot(slice.mWo - mu * n, wi - z * n));
+        const Color f = Color_ctor(vmfTint(v, flatDiffuse->mPorousR), vmfTint(v, flatDiffuse->mPorousG),
+                                   vmfTint(v, flatDiffuse->mPorousB));
+        return f * BsdfLobe_computeScaleAndFresnel(lobe, mu) *
+               BsdfSlice_computeShadowTerminatorFix(&slice, n, wi) * (slice.mIncludeCosineTerm ? z : 1.f);
     }
     if (flatDiffuse->mUseEon) {
         const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
@@ -169,7 +192,11 @@ FlatDiffuseBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
     const varying FlatDiffuseBsdfLobe * uniform flatDiffuse =
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
 
-    if (flatDiffuse->mUseEon) {
+    if (flatDiffuse->mUsePorous) {
+        Vec3f local;
+        vmfSample(flatDiffuse->mPorous, r1, r2, local.x, local.y, local.z);
+        wi = localToGlobal(flatDiffuse->mOrenNayar.mFrame, local);
+    } else if (flatDiffuse->mUseEon) {
         const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
         const float mu = dot(n, slice.mWo);
         const Vec3f t = cross(n, slice.mWo);
@@ -192,6 +219,14 @@ FlatDiffuseBsdfLobe_albedo(const varying BsdfLobe * uniform lobe,
         const float mu = dot(getN(flat->mOrenNayar.mFrame), slice.mWo);
         if (mu <= 0.f) return sBlack;
         return BsdfLobe_computeScaleAndFresnel(lobe, mu) * pigmentColor(flat, mu, mu, true);
+    }
+    if (flat->mUsePorous) {
+        const float mu = dot(getN(flat->mOrenNayar.mFrame), slice.mWo);
+        if (mu <= 0.f) return sBlack;
+        const VmfSide side = vmfSide(flat->mPorous, mu);
+        return BsdfLobe_computeScaleAndFresnel(lobe, mu) *
+               Color_ctor(vmfReflectance(side, flat->mPorousR), vmfReflectance(side, flat->mPorousG),
+                          vmfReflectance(side, flat->mPorousB));
     }
     if (flat->mUseEon) {
         const float mu = dot(getN(flat->mOrenNayar.mFrame), slice.mWo);

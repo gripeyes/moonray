@@ -266,6 +266,8 @@ public:
 
     void setUseEon(bool enabled) { mUseEon = enabled; }
     bool getUseEon() const { return mUseEon; }
+    void setUsePorous(bool enabled) { mUsePorous = enabled; }
+    bool getUsePorous() const { return mUsePorous; }
 
     finline float getTerminatorShift()    const { return mTerminatorShift; }
     finline float getFlatness()           const { return mFlatness; }
@@ -276,6 +278,7 @@ private:
     float mFlatness;
     float mFlatnessFalloff;
     bool mUseEon = false;
+    bool mUsePorous = false;
 
     // Optional smooth coat inputs. Zero eta selects ordinary diffuse.
     float mPigmentEta = 0.f;

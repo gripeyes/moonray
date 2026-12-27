@@ -740,6 +740,7 @@ FlatDiffuseBRDF_init(
     me.mFlatness        = flatness;
     me.mLayerResponse = 0;
     me.mUseEon = false;
+    me.mUsePorous = false;
     me.mPigmentEta = 0.f;
     me.mFlatnessFalloff = flatnessFalloff;
 }
