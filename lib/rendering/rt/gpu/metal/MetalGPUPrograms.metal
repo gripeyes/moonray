@@ -309,6 +309,11 @@ void raygen(constant MetalGPUParams &params,
         hit.mNgY = ng.y;
         hit.mNgZ = ng.z;
         hit.mPrimID = mesh.mQuad ? tri / 2 : tri;
+        // An instance transform introduces another rounding step. Near a
+        // shared edge this can select another primitive or the other half
+        // of a non-planar quad. Reserve an invalid primID for exact retry.
+        const float edge = min(min(uv.x, uv.y), 1.f - uv.x - uv.y);
+        if (instanceCount > 1 && edge < 0.002f) hit.mPrimID = ~0u;
         hit.mEmbreeGeomID = mesh.mGeomID;
         hit.mEmbreeUserData = mesh.mUserData;
     }

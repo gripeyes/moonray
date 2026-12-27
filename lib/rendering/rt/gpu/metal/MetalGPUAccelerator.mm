@@ -1760,6 +1760,16 @@ MetalGPUAccelerator::intersect(uint32_t index, uint32_t count, const GPURegularR
             l2r *= xform.isStatic() ? xform.getStaticXform() : xform.eval(rays[i].mTime);
         }
         auto& hit = hits[i];
+        // A grazing ray magnifies local-coordinate error along the
+        // surface. Limit that amplification to five on instanced hits.
+        using scene_rdl2::math::Vec3f;
+        const Vec3f n(hit.mNgX, hit.mNgY, hit.mNgZ);
+        const Vec3f dir(rays[i].mDirX, rays[i].mDirY, rays[i].mDirZ);
+        const auto local = transformVector(l2r.inverse(), dir);
+        const float cosineNumerator = dot(n, local);
+        if (!(cosineNumerator * cosineNumerator > .04f * dot(n,n) * dot(local,local))) {
+            hit.mPrimID = ~0u;
+        }
         hit.mInstance0IdOrLight = instanceIDs[0];
         hit.mInstance1Id = instanceIDs[1];
         hit.mInstance2Id = instanceIDs[2];

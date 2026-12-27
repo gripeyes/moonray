@@ -183,6 +183,13 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
 
         for (unsigned i = 0; i < numEntries; ++i) {
             RayState *rs = rayStates[i];
+#ifdef __APPLE__
+            // Retry uncertain instanced hits before modifying the original ray.
+            if (isects[i].mEmbreeGeomID != ~0u && isects[i].mPrimID == ~0u) {
+                fs.mEmbreeAccel->intersect(rs->mRay);
+                continue;
+            }
+#endif
             RayState rsCPU = *rs; // copy for validation below
 
             MNRY_ASSERT(isRayStateValid(pbrTls, rs));
