@@ -17,8 +17,8 @@ void xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                          const rt::GPURay *gpuRays,
                          std::atomic<int>& threadsUsingGPU);
 
-// Unlocks the mutex when we're done with the GPU
-void xpuOcclusionQueryBundleHandler(mcrt_common::ThreadLocalState *tls,
+// Returns false if the CPU handler must process the batch.
+bool xpuOcclusionQueryBundleHandler(mcrt_common::ThreadLocalState *tls,
                                     unsigned numRays,
                                     BundledOcclRay *rays,
                                     const rt::GPURay *gpuRays,

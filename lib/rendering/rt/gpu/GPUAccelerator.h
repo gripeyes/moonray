@@ -152,7 +152,8 @@ public:
     // output intersect results are placed in here
     GPURayIsect* getOutputIsectBuf(const uint32_t queueIdx) const;
 
-    void occluded(const uint32_t queueIdx,
+    // False leaves the entire batch with the caller for CPU tracing.
+    bool occluded(const uint32_t queueIdx,
                   const uint32_t numRays,
                   const GPURay* rays,
                   const void* bundledOcclRaysUMA,

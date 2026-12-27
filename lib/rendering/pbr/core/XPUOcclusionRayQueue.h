@@ -11,6 +11,8 @@
 
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 
+#include <algorithm>
+
 // warning #1684: conversion from pointer to
 // same-sized integral type (potential portability problem)
 // needed for reinterpret_cast<intptr_t>(light)
@@ -67,8 +69,8 @@ public:
                                BundledOcclRay **entryData,
                                void *userData);
 
-    // The GPU handler that calls the GPU
-    typedef void (*GPUHandler)(mcrt_common::ThreadLocalState *tls,
+    // Returns false if the CPU handler must process the batch.
+    typedef bool (*GPUHandler)(mcrt_common::ThreadLocalState *tls,
                                unsigned numEntries,
                                BundledOcclRay *entryData,
                                const rt::GPURay *gpuRays,
@@ -144,6 +146,24 @@ public:
 
         EXCL_ACCUMULATOR_PROFILE(tls, EXCL_ACCUM_QUEUE_LOGIC);
 
+#ifdef __APPLE__
+        const int threadIdx = tls->mThreadIdx;
+        unsigned &numQueued = mCPUThreadQueueNumQueued[threadIdx];
+        BundledOcclRay *const queueEntries = mCPUThreadQueueEntries[threadIdx];
+
+        // Metal reads from the queue's UMA buffer even for a full incoming batch.
+        while (numEntries) {
+            const unsigned numToQueue = std::min(numEntries, mCPUThreadQueueSize - numQueued);
+            memcpy(queueEntries + numQueued, entries, numToQueue * sizeof(BundledOcclRay));
+            numQueued += numToQueue;
+            entries += numToQueue;
+            numEntries -= numToQueue;
+
+            if (numQueued == mCPUThreadQueueSize) {
+                flush(tls, &tls->mArena);
+            }
+        }
+#else
         while (numEntries >= mCPUThreadQueueSize) {
             // The number of rays that have been submitted exceeds or equals the
             // CPU thread queue size.  Process them in batches of mCPUThreadQueueSize.
@@ -179,6 +199,7 @@ public:
         mCPUThreadQueueNumQueued[threadIdx] = numEntries;
 
         MNRY_ASSERT(mCPUThreadQueueNumQueued[threadIdx] <= mCPUThreadQueueSize);
+#endif
     }
 
     // Explicit flush of the CPU queues per thread.
@@ -227,13 +248,9 @@ protected:
             // can go ahead.
 
             pbr::TLState *pbrTls = tls->mPbrTls.get();
-            scene_rdl2::alloc::Arena *arena = &tls->mArena;
-
-            const FrameState &fs = *pbrTls->mFs;
-            rt::GPUAccelerator *accel = const_cast<rt::GPUAccelerator*>(fs.mGPUAccel);
-
 #ifdef __APPLE__
-            rt::GPURay* gpuRays = accel->getGPURaysBufUMA(pbrTls->mThreadIdx);
+            const rt::GPUAccelerator *accel = pbrTls->mFs->mGPUAccel;
+            rt::GPURay* gpuRays = accel->getGPURaysBufUMA(tls->mThreadIdx);
 
             for (size_t i = 0; i < numRays; ++i) {
                 const BundledOcclRay &occlRay = rays[i];
@@ -247,6 +264,7 @@ protected:
                 gpuRays[i].mLightId = reinterpret_cast<intptr_t>(light);
             }
 #else
+            scene_rdl2::alloc::Arena *arena = &tls->mArena;
             rt::GPURay* gpuRays = arena->allocArray<rt::GPURay>(numRays, CACHE_LINE_SIZE);
 
             for (size_t i = 0; i < numRays; ++i) {
@@ -272,31 +290,26 @@ protected:
 #endif
 
             ++tls->mHandlerStackDepth;
-            (*mGPUQueueHandler)(tls,
-                                numRays,
-                                rays,
-                                gpuRays,
-                                mNumThreadsUsingGPU);
+            const bool handled = (*mGPUQueueHandler)(tls, numRays, rays, gpuRays, mNumThreadsUsingGPU);
             MNRY_ASSERT(tls->mHandlerStackDepth > 0);
             --tls->mHandlerStackDepth;
-
-        } else {
-            // There's too many threads using the GPU, and we would need to wait
-            // too long.  Process these rays on the CPU instead.
-
-            // We need an array of pointers to entries, not of the entries themselves.
-            scene_rdl2::alloc::Arena *arena = &tls->mArena;
-            SCOPED_MEM(arena);
-            BundledOcclRay** entries = arena->allocArray<BundledOcclRay*>(numRays, CACHE_LINE_SIZE);
-            for (int i = 0; i < numRays; i++) {
-                entries[i] = const_cast<BundledOcclRay*>(rays + i);
+            if (handled) {
+                return;
             }
-
-            ++tls->mHandlerStackDepth;
-            (*mCPUThreadQueueHandler)(tls, numRays, entries, mHandlerData);
-            MNRY_ASSERT(tls->mHandlerStackDepth > 0);
-            --tls->mHandlerStackDepth;
         }
+
+        // The CPU handler needs an array of pointers to the original entries.
+        scene_rdl2::alloc::Arena *arena = &tls->mArena;
+        SCOPED_MEM(arena);
+        BundledOcclRay** entries = arena->allocArray<BundledOcclRay*>(numRays, CACHE_LINE_SIZE);
+        for (unsigned i = 0; i < numRays; ++i) {
+            entries[i] = rays + i;
+        }
+
+        ++tls->mHandlerStackDepth;
+        (*mCPUThreadQueueHandler)(tls, numRays, entries, mHandlerData);
+        MNRY_ASSERT(tls->mHandlerStackDepth > 0);
+        --tls->mHandlerStackDepth;
     }
 
     unsigned                     mNumCPUThreads;

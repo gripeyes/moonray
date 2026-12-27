@@ -81,14 +81,19 @@ GPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx, uint32_t numRa
     return mImpl->getBundledOcclRaysBufUMA(queueIdx, numRays, stride);
 }
 
-void
+bool
 GPUAccelerator::occluded(const uint32_t queueIdx,
                          const uint32_t numRays,
                          const GPURay* rays,
                          const void* bundledOcclRaysUMA,
                          size_t bundledOcclRayStride) const
 {
+#ifdef MOONRAY_USE_METAL
+    return mImpl->occluded(queueIdx, numRays, rays, bundledOcclRaysUMA, bundledOcclRayStride);
+#else
     mImpl->occluded(queueIdx, numRays, rays, bundledOcclRaysUMA, bundledOcclRayStride);
+    return true;
+#endif
 }
 
 unsigned char*
@@ -174,13 +179,14 @@ GPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t /* queueIdx */,
     return nullptr;
 }
 
-void
+bool
 GPUAccelerator::occluded(const uint32_t /* queueIdx */,
                          const uint32_t /* numRays */,
                          const GPURay* /* rays */,
                          const void* /* bundledOcclRaysUMA */,
                          const size_t /* bundledOcclRayStride */) const
 {
+    return false;
 }
 
 unsigned char*
