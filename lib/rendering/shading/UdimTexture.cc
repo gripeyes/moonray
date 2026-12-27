@@ -209,10 +209,11 @@ public:
         mIspc.mFatalColor.r = fatalColor.r;
         mIspc.mFatalColor.g = fatalColor.g;
         mIspc.mFatalColor.b = fatalColor.b;
-        mIspc.mOcioProcessor = 0;
+        mIspc.mOcioProcessors = nullptr;
         mIspc.mApplyGamma = false;
         mIspc.mIs8bit = false;
-        mOcioProcessor.reset();
+        mOcioProcessors.clear();
+        mProcessorPtrs.clear();
 
         std::vector<std::string> udimFilenames;
         if (!getUdimFilenames(filename, udimFilenames)) {
@@ -254,6 +255,8 @@ public:
         mErrorUdimMissingTexture.clear();
         mErrorUdimMissingTexture.resize(mNumTextures);
 
+        mOcioProcessors.resize(mNumTextures);
+        mProcessorPtrs.resize(mNumTextures);
         bool applyGamma = true;
         if (prepareUdimTextureHandles(filename,
                                       udimPos,
@@ -277,25 +280,30 @@ public:
         }
         texture_color_management::ProcessorResult processor =
             texture_color_management::createTextureProcessor(filename, mSourceColorSpace);
-        mOcioProcessor = processor.mProcessor;
+        if (mSourceColorSpace != "scene_linear") {
+            std::fill(mOcioProcessors.begin(), mOcioProcessors.end(), processor.mProcessor);
+        }
+        for (size_t i = 0; i < mOcioProcessors.size(); ++i) {
+            mProcessorPtrs[i] = reinterpret_cast<intptr_t>(mOcioProcessors[i].get());
+        }
         mIspc.mApplyGamma = processor.mUseLegacyFallback && applyGamma;
         mIspc.mIs8bit = mIs8bit;
-        if (processor.mUseLegacyFallback && !mWarnedLegacyFallback) {
+        if (processor.mUseLegacyFallback && !mWarnedLegacyFallback &&
+            processor.mDiagnostic.find("method=explicit:unresolved") == std::string::npos) {
             scene_rdl2::logging::Logger::warn(
                 "UdimTexture OCIO: using deprecated gamma fallback once for this texture; ",
                 processor.mDiagnostic);
             mWarnedLegacyFallback = true;
         }
         if (!processor.mUseLegacyFallback && !processor.mDiagnostic.empty()) {
-            if (processor.mDiagnostic.find("method=explicit:unresolved") != std::string::npos ||
-                processor.mDiagnostic.find("method=failed") != std::string::npos ||
+            if (processor.mDiagnostic.find("method=failed") != std::string::npos ||
                 processor.mDiagnostic.find("OCIO config load failed") != std::string::npos ||
                 processor.mDiagnostic.find("no render/working color space") != std::string::npos ||
                 processor.mDiagnostic.find("targetMethod=role:default") != std::string::npos) {
                 scene_rdl2::logging::Logger::warn("UdimTexture OCIO: ", processor.mDiagnostic);
             }
         }
-        mIspc.mOcioProcessor = reinterpret_cast<intptr_t>(mOcioProcessor.get());
+        mIspc.mOcioProcessors = mProcessorPtrs.data();
 
         tbb::mutex errorMutex;
 
@@ -385,7 +393,7 @@ public:
                 tmp[1] = tmp[1] > 0.0f ? powf(tmp[1], 2.2f) : 0.0f;
                 tmp[2] = tmp[2] > 0.0f ? powf(tmp[2], 2.2f) : 0.0f;
             }
-            texture_color_management::applyProcessor(mIspc.mOcioProcessor, tmp);
+            texture_color_management::applyProcessor(mIspc.mOcioProcessors[udim], tmp);
             result[0] = tmp[0];
             result[1] = tmp[1];
             result[2] = tmp[2];
@@ -414,11 +422,12 @@ public:
             textureSampler->unregisterMapForInvalidation(mShader);
         }
 
-        mIspc.mOcioProcessor = 0;
+        mIspc.mOcioProcessors = nullptr;
         mIspc.mApplyGamma = false;
         mIspc.mIs8bit = false;
         mIspc.mIsValid = false;
-        mOcioProcessor.reset();
+        mOcioProcessors.clear();
+        mProcessorPtrs.clear();
     }
 
     bool
@@ -544,6 +553,11 @@ private:
 #       endif
         textureSystem->get_imagespec(ufilename, 0, spec);
         mIs8bit = (spec.format == OIIO::TypeDesc::UINT8);
+        if (mSourceColorSpace == "scene_linear") {
+            mOcioProcessors[idx] = texture_color_management::createTextureProcessor(
+                udimFileName, mSourceColorSpace,
+                texture_color_management::bakedColorSpace(spec)).mProcessor;
+        }
         mWidths[idx] = spec.width;
         mHeights[idx] = spec.height;
         applyGamma = applyGamma && getApplyGamma(gammaMode, spec.nchannels);
@@ -613,7 +627,8 @@ private:
     std::vector<texture::TextureHandle*> mTextureHandles;
     texture::TextureOptions mTextureOpt[QualityCount];
     std::vector<std::unique_ptr<texture::TextureOptions>> mTextureOptions;
-    OCIO::ConstCPUProcessorRcPtr mOcioProcessor;
+    std::vector<OCIO::ConstCPUProcessorRcPtr> mOcioProcessors;
+    std::vector<int64_t> mProcessorPtrs;
     std::string mSourceColorSpace;
     std::vector<int> mTextureHandleIndices;
     int mNumTextures;
@@ -795,7 +810,7 @@ void CPP_oiioUdimTexture(const ispc::UDIM_TEXTURE_Data *tx,
             result[1] = result[1] > 0.0f ? powf(result[1], 2.2f) : 0.0f;
             result[2] = result[2] > 0.0f ? powf(result[2], 2.2f) : 0.0f;
         }
-        texture_color_management::applyProcessor(tx->mOcioProcessor, result);
+        texture_color_management::applyProcessor(tx->mOcioProcessors[udim], result);
     } else {
         scene_rdl2::rdl2::Shader::getLogEventRegistry().log(shader, tx->mErrorSampleFail);
         result[0] = result[1] = result[2] = result[3] = 0.f;
