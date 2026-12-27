@@ -2946,7 +2946,7 @@ RenderContext::buildFrameState(FrameState *fs, double frameStartTime, const bool
     // Adaptive sampling mode takes priority over pixel samples maps if both are active.
     // This means to use the pixel sample maps functionality, adaptive sampling must be
     // set to off.
-    // Adaptive sampling isn't currently supported in vector or xpu mode.
+    // Both scalar and vector rendering use the adaptive limits below.
     fs->mSamplingMode = samplingMode;
     fs->mOriginalSamplesPerPixel = numSamplesPerPixel;
 
