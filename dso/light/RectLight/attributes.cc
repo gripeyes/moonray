@@ -15,6 +15,9 @@ RDL2_DSO_ATTR_DECLARE
     rdl2::AttributeKey<rdl2::Float>     attrSpread;
     rdl2::AttributeKey<rdl2::Int>       attrSidedness;
     DECLARE_ATTR_KEYS_CLEAR_RADIUS
+    rdl2::AttributeKey<rdl2::Bool> attrUseShaping;
+    rdl2::AttributeKey<rdl2::Float> attrEmissionFocus;
+    rdl2::AttributeKey<rdl2::Float> attrConeSoftness;
 
 RDL2_DSO_ATTR_DEFINE(rdl2::Light)
 
@@ -37,7 +40,19 @@ RDL2_DSO_ATTR_DEFINE(rdl2::Light)
     sceneClass.setMetadata(attrHeight, rdl2::SceneClass::sComment,
         "The height of the rectangle, i.e. the size measured in the light's local y-direction.");
 
+    attrUseShaping = sceneClass.declareAttribute<rdl2::Bool>("use_shaping", false);
+    sceneClass.setMetadata(attrUseShaping, rdl2::SceneClass::sComment,
+        "Use circular cone and emission focus instead of the square spread filter. Spread sets the half angle from 0 to 90 degrees.");
+    attrEmissionFocus = sceneClass.declareAttribute<rdl2::Float>("emission_focus", 0.0f);
+    sceneClass.setMetadata(attrEmissionFocus, rdl2::SceneClass::sComment,
+        "Higher values focus the light along its normal. Zero keeps a broad beam.");
+    attrConeSoftness = sceneClass.declareAttribute<rdl2::Float>("cone_softness", 0.0f);
+    sceneClass.setMetadata(attrConeSoftness, rdl2::SceneClass::sComment,
+        "Fraction of the cone softened at its edge, from zero to one.");
+    sceneClass.setMetadata(attrConeSoftness, "max", "1.0");
+
     attrSpread = sceneClass.declareAttribute<rdl2::Float>("spread", 1.0f);
+    sceneClass.setMetadata(attrSpread, "max", "1.0");
     sceneClass.setMetadata(attrSpread, rdl2::SceneClass::sComment,
         "The directionality of light emission. "
         "1 is completely diffuse hemisphere. 0 is parallel to normal of light.");
@@ -57,6 +72,9 @@ RDL2_DSO_ATTR_DEFINE(rdl2::Light)
     sceneClass.setGroup("Properties", attrApplySceneScale);
     sceneClass.setGroup("Properties", attrWidth);
     sceneClass.setGroup("Properties", attrHeight);
+    sceneClass.setGroup("Properties", attrUseShaping);
+    sceneClass.setGroup("Properties", attrEmissionFocus);
+    sceneClass.setGroup("Properties", attrConeSoftness);
     sceneClass.setGroup("Properties", attrSpread);
     SET_ATTR_GRP_CLEAR_RADIUS
     

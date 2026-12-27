@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+#include "AreaShaping.hh"
 #include "Light.isph"
 #include <moonray/rendering/pbr/core/RayState.isph>
 #include <moonray/rendering/pbr/core/Util.isph>
@@ -333,7 +334,11 @@ RectLight_eval(const uniform Light * uniform li, uniform ShadingTLState * unifor
 
     Color radiance = light->mRadiance;
 
-    if (light->mSpread < 1.f) {
+    if (light->mEmissionFocus >= 0.f) {
+        const Vec3f d = LocalParamLight_xformVectorRender2LocalRot(lpl, wi, time);
+        radiance = radiance * areaEmissionWeight(d.x, d.y, d.z, light->mEmissionFocus,
+                                                  light->mConeAngle, light->mConeSoftness);
+    } else if (light->mSpread < 1.f) {
         // modify radiance as if it were physically blocked by an eggcrate light filter.
         Vec3f localWi = LocalParamLight_xformVectorRender2LocalRot(lpl, wi, time);
         radiance = radiance * max(1.f - abs(localWi.x / (localWi.z * light->mTanSpreadTheta)), 0.f) * 
