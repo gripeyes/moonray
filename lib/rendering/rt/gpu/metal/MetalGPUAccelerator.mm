@@ -1472,6 +1472,18 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
     mEncoderStates[queueIdx].encoder = [encoder retain];
 }
 
+size_t
+MetalGPUAccelerator::getCPUMemoryUsed() const
+{
+    // Shared dispatch storage only. Driver allocations and BVHs are separate.
+    size_t bytes = 0;
+    for (const auto& buf : mRaysBuf) bytes += buf.sizeInBytes();
+    for (const auto& buf : mIsOccludedBuf) bytes += buf.sizeInBytes();
+    for (const auto& buf : mParamsBuf) bytes += buf.sizeInBytes();
+    for (const auto& state : mEncoderStates) bytes += [state.cpuBuffer length];
+    return bytes;
+}
+
 void*
 MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
                                               const uint32_t numRays,
@@ -1511,7 +1523,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // std::cout << "occluded(): " << numRays << std::endl;
 
     MNRY_ASSERT_REQUIRE(queueIdx < mEncoderStates.size());
-    MNRY_ASSERT_REQUIRE(numRays <= mRaysBufSize);
+    if (numRays > mRaysBufSize) return false;
     // Ensure getBundledOcclRaysBufUMA was called to allocate the cpuRays pointer for this queue
     MNRY_ASSERT_REQUIRE(cpuRays == [mEncoderStates[queueIdx].cpuBuffer contents]);
 

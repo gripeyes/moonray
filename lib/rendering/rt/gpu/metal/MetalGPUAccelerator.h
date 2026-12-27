@@ -64,7 +64,7 @@ public:
                   const void* bundledOcclRaysUMA,
                   const size_t bundledOcclRayStride) const;
 
-    size_t getCPUMemoryUsed() const { return 0; }
+    size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize() { return mRaysBufSize; }
 
@@ -119,7 +119,7 @@ private:
     // Buffers needed to pass rays to the GPU and read back intersection results.
     // The rays buffer size is the same as the ray queue size in RenderDriver::createXPUQueue()
     // and was determined empirically through performance testing.
-    static const unsigned int mRaysBufSize = 262144;
+    static const unsigned int mRaysBufSize = 32768;
 
     mutable std::vector<MetalGPUBuffer<GPURay>> mRaysBuf;
     mutable std::vector<MetalGPUBuffer<unsigned char>> mIsOccludedBuf;
