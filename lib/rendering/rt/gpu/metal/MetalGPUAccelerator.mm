@@ -1785,6 +1785,12 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
         prepareEncoder(queueIdx);
     }
 
+    if (!slot.encoder) {
+        discardEncoder(slot);
+        scene_rdl2::logging::Logger::error("Metal encoder unavailable. Using CPU for this batch.");
+        return false;
+    }
+
     // Dispatch the kernel
     const int executionWidth = 128;
     MTLSize threadsPerThreadgroup = MTLSizeMake(executionWidth, 1, 1);

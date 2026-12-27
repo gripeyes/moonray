@@ -206,6 +206,15 @@ createMetalAccel(id<MTLDevice> context,
     id<MTLCommandBuffer> accelCommands = [queue commandBuffer];
     id<MTLAccelerationStructureCommandEncoder> accelEnc =
         [accelCommands accelerationStructureCommandEncoder];
+    if (!accel_uncompressed || !scratchBuf || !sizeBuf || !accelEnc) {
+        [accelEnc endEncoding];
+        [scratchBuf release];
+        [tempBufferToFree release];
+        [sizeBuf release];
+        [accel_uncompressed release];
+        *errorMsg = "Metal acceleration structure allocation or encoding failed";
+        return false;
+    }
     [accelEnc buildAccelerationStructure:accel_uncompressed
                               descriptor:input
                            scratchBuffer:scratchBuf
@@ -238,6 +247,13 @@ createMetalAccel(id<MTLDevice> context,
                 [accelCommands accelerationStructureCommandEncoder];
             id<MTLAccelerationStructure> accel = [context
                                                   newAccelerationStructureWithSize:compressed_size];
+            if (!accelEnc || !accel) {
+                [accelEnc endEncoding];
+                [accel release];
+                [accel_uncompressed release];
+                structuresBuilding--;
+                return;
+            }
             [accel setLabel:[NSString stringWithFormat:@"%@ - Compressed", aLabel]];
             [accelEnc copyAndCompactAccelerationStructure:accel_uncompressed
                                   toAccelerationStructure:accel];

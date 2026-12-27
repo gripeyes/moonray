@@ -77,6 +77,12 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
     mIsBuilt = true;
 
     std::atomic<int> structuresBuilding(0);
+    // Even on an early return, callbacks must finish before their output
+    // slots or this stack counter go away.
+    struct DrainBuilds {
+        std::atomic<int>& pending;
+        ~DrainBuilds() { while (pending != 0) usleep(1); }
+    } drain{structuresBuilding};
     int userID = mAccelStructBaseID;
 
     mUserInstanceIDs.clear();
@@ -232,6 +238,13 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
             motionKeys = (MTLPackedFloat4x3*)motionKeysBuf.contents;
         }
         
+        if (!instanceBuf.contents || ((motionBlurFlags & GPU_MOTION_INSTANCES) && !motionKeys)) {
+            [instanceBuf release];
+            [motionKeysBuf release];
+            *errorMsg = "Metal instance buffer allocation failed";
+            return false;
+        }
+
         int accelIndex = 0;
         uint32_t motionKeyIndex = 0;
         
@@ -314,6 +327,8 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
                             &mTopLevelIAS,
                             instanceBuf,
                             errorMsg)) {
+            [blas release];
+            [motionKeysBuf release];
             return false;
         }
         [blas release];
