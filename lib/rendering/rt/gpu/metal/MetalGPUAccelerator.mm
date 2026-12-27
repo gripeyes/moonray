@@ -585,6 +585,10 @@ MetalGPUBVHBuilder::createPoints(const geom::internal::Points& geomPoints)
     MetalGPUPoints* gpuPoints = new MetalGPUPoints(mContext);
     mParentGroup->mCustomPrimitives.push_back(gpuPoints);
 
+    gpuPoints->mVisibility = resolveVisibilityMask(geomPoints);
+    gpuPoints->mGeomID = geomPoints.mEmbreeGeomID;
+    gpuPoints->mUserData = reinterpret_cast<intptr_t>(geomPoints.mEmbreeUserData);
+    gpuPoints->mVolume = geomPoints.hasVolumeAssignment(mLayer);
     gpuPoints->mInputFlags = 0;
     gpuPoints->mIsSingleSided = false;
     gpuPoints->mIsNormalReversed = false;
@@ -1416,13 +1420,17 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     // A shadow-only group cannot answer closest-hit queries. Reject the
     // entire scene when any primitive needs an unsupported Embree filter.
     mSupportsRegular = !mRootGroup->mHasVdb && mSharedGroups.empty() && mRootGroup->mInstances.empty() &&
-        mRootGroup->mCustomPrimitives.empty() && mRootGroup->mTriMeshesMB.empty() &&
-        !mRootGroup->mTriMeshes.empty() && warningMsgs.empty();
+        mRootGroup->mTriMeshesMB.empty() && warningMsgs.empty();
+    for (const auto* prim : mRootGroup->mCustomPrimitives) {
+        const auto* points = dynamic_cast<const MetalGPUPoints*>(prim);
+        if (!points || points->mMotionSamplesCount != 1 || points->mVolume ||
+            !points->mUserData) mSupportsRegular = false;
+    }
     for (const auto* mesh : mRootGroup->mTriMeshes) {
         if (mesh->mVolume || !mesh->mUserData) mSupportsRegular = false;
     }
     if (!mSupportsRegular) {
-        scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal currently requires static surface meshes.");
+        scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal currently requires static surface meshes or points.");
     }
     mHasMotionBlur = GPU_MOTION_NONE;
     unsigned int baseID = 0;

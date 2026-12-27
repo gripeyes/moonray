@@ -181,7 +181,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
                     instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
                 }
             }
-            if (prims[i]->mVisibleShadow || &accels == &mTrianglesGAS) {
+            if (prims[i]->mVisibleShadow || prims[i]->mUserData) {
                 mUserInstanceIDs.push_back(instance);
             }
         }
@@ -474,6 +474,9 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mIsSingleSided = prim->mIsSingleSided;
         rec.mData.mIsNormalReversed = prim->mIsNormalReversed;
         rec.mData.mVisibleShadow = prim->mVisibleShadow;
+        rec.mData.mGeomID = prim->mGeomID;
+        rec.mData.mUserData = prim->mUserData;
+        rec.mData.mVisibility = prim->mVisibility;
         rec.mData.mAssignmentIds = prim->mAssignmentIds.ptr();
         rec.mData.mNumShadowLinkLights = prim->mShadowLinkLights.count();
         rec.mData.mShadowLinkLights = prim->mShadowLinkLights.ptr();

@@ -65,7 +65,7 @@ struct PerRayData
 {
     int mShadowReceiverId;        // used for shadow linking (input)
     uint64_t mLightId;  // used for shadow linking (input)
-    bool mDidHitGeom;             // did ray hit geometry? (output)
+    float3 pointNormal;
     bool regular;
     uint mask;
 };
@@ -225,6 +225,16 @@ void raygen(constant MetalGPUParams &params,
         hit.mPrimID = mesh.mQuad ? tri / 2 : tri;
         hit.mEmbreeGeomID = mesh.mGeomID;
         hit.mEmbreeUserData = mesh.mUserData;
+    }
+    if (intersection.type == intersection_type::bounding_box) {
+        const device auto& points = static_cast<const device HitGroupData*>(hgData)[intersection.user_instance_id[0]];
+        hit.mTFar = intersection.distance;
+        hit.mPrimID = intersection.primitive_id;
+        hit.mEmbreeGeomID = points.mGeomID;
+        hit.mEmbreeUserData = points.mUserData;
+        hit.mNgX = prd.pointNormal.x;
+        hit.mNgY = prd.pointNormal.y;
+        hit.mNgZ = prd.pointNormal.z;
     }
     reinterpret_cast<device GPURayIsect*>(params.mIsOccludedBuf)[idx] = hit;
 }
@@ -529,7 +539,7 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
                    const float time)
 {
     BoundingBoxIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = true;
     result.accept = false;
     // See: lib/rendering/geom/prim/Points.cc::intersectFunc()
 
@@ -574,10 +584,12 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
     const float Q = sqrtf(D);
     const float3 dxdxv = cross(rayDir, dxv);
     float3 Ng = (dxdxv - Q * rayDir) / d2;
-    const float t = length(v + Ng);
+    const float t = length(v + Ng) * (prd.regular ? rsqrt(d2) : 1.f);
     if (rayTmin < t && t < rayTmax) {
         result.distance = t;
         result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
+        result.continue_search = prd.regular || !result.accept;
+        if (result.accept && prd.regular) prd.pointNormal = Ng / r;
     }
     
     return result;
