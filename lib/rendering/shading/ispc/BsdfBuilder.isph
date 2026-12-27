@@ -389,6 +389,10 @@ void BsdfBuilder_setEarlyTermination(varying BsdfBuilder& builder);
 // and materials so they can behave properly with respect to reflections
 // and refractions .
 void BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying Color& fraction);
+
+// Each lane selects its own shading arena table. The layout and lifetime match the scalar setter.
+void BsdfBuilder_setFilmResponse(varying BsdfBuilder& builder, varying intptr_t address);
+
 void BsdfBuilder_setThinGeo(varying BsdfBuilder& builder);
 
 // Signal to the integrator that no light culling should be performed on

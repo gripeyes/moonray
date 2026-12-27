@@ -8,6 +8,9 @@
 
 //----------------------------------------------------------------------------
 
+#define FRESNEL_FILM_INTERVALS 64
+#define FRESNEL_FILM_AVERAGE_OFFSET (3 * (FRESNEL_FILM_INTERVALS + 1))
+
 #define SCHLICK_FRESNEL_MEMBERS                         \
     HVD_MEMBER(HVD_NAMESPACE(scene_rdl2::math, Color), mSpec);      \
     HVD_MEMBER(float, mFactor);                         \

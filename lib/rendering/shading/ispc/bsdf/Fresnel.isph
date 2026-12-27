@@ -381,11 +381,36 @@ OneMinusRoughSchlickFresnel_init(varying OneMinusRoughSchlickFresnel * uniform f
     fresnel->mSpecRoughness = specRoughness * specRoughness;
 }
 
+inline varying Color
+evalFilmResponse(const varying intptr_t address, const varying float cosTheta)
+{
+    const uniform float* varying table = (const uniform float* varying)address;
+    const varying float mu = clamp(abs(cosTheta), 0.0f, 1.0f);
+    // Eight quadratic intervals below mu=1/32 resolve metal edge colour.
+    const varying float position = mu < .03125f ? sqrt(2048.f*mu)
+                                              : 8.f + (mu-.03125f)*(1792.f/31.f);
+    const varying int lower = min((int)position, FRESNEL_FILM_INTERVALS - 1);
+    const varying float fraction = lower < 8 ? (2048.f*mu-lower*lower)/(2*lower+1)
+                                            : position-lower;
+    const uniform float* varying sample = table + 3 * lower;
+    return lerp(Color_ctor(sample[0], sample[1], sample[2]),
+                Color_ctor(sample[3], sample[4], sample[5]), fraction);
+}
+
+inline varying Color
+filmAverageReflectance(const varying intptr_t address)
+{
+    const uniform float* varying table = (const uniform float* varying)address;
+    const uniform float* varying average = table + FRESNEL_FILM_AVERAGE_OFFSET;
+    return Color_ctor(average[0], average[1], average[2]);
+}
+
 /// @class DielectricFresnel Fresnel.isph <rendering/shading/bsdf/Fresnel.isph>
 /// A dielectric fresnel reflectance object.
 struct DielectricFresnel
 {
     FRESNEL_BASE;
+    varying intptr_t mFilmResponse;
 };
 
 /// @brief DielectricFresnel Fresnel evaluation
@@ -395,6 +420,10 @@ DielectricFresnel_eval(const varying Fresnel * uniform fresnel,
 {
     const varying DielectricFresnel * uniform die =
         (const varying DielectricFresnel * uniform) fresnel;
+
+    if (die->mFilmResponse != 0) {
+        return evalFilmResponse(die->mFilmResponse, hDotWi) * die->mWeight;
+    }
 
     // Make sure we don't nan out down below
     hDotWi = max(hDotWi, -1.0f);
@@ -493,7 +522,8 @@ inline void
 DielectricFresnel_init(varying DielectricFresnel * uniform fresnel,
                        const varying float etaI = 1.0f,
                        const varying float etaT = 1.0f,
-                       const varying float weight = 1.0f)
+                       const varying float weight = 1.0f,
+                       const varying intptr_t filmResponse = 0)
 {
     Fresnel_init((varying Fresnel * uniform) fresnel,
                  FRESNEL_TYPE_DIELECTRIC_FRESNEL,
@@ -505,6 +535,7 @@ DielectricFresnel_init(varying DielectricFresnel * uniform fresnel,
                  weight,
                  etaI,
                  etaT);
+    fresnel->mFilmResponse = filmResponse;
 }
 
 /// @class LayeredDielectricFresnel Fresnel.isph <rendering/shading/ispc/bsdf/Fresnel.isph>
@@ -512,6 +543,8 @@ DielectricFresnel_init(varying DielectricFresnel * uniform fresnel,
 struct LayeredDielectricFresnel
 {
     FRESNEL_BASE;
+    // This type also converts through DielectricFresnel on the scalar side.
+    varying intptr_t mFilmResponse;
     LAYERED_DIELECTRIC_FRESNEL_MEMBERS;
 };
 
@@ -567,6 +600,8 @@ LayeredDielectricFresnel_init(varying LayeredDielectricFresnel * uniform fresnel
                  etaI,
                  etaT);
 
+    fresnel->mFilmResponse = 0;
+
     // Layers vary in between [0.5, 1.5]
     // See Table 2
     fresnel->mNumLayers = lerp(0.5f, 1.5f, layerThickness);
@@ -577,6 +612,7 @@ struct ConductorFresnel
 {
     FRESNEL_BASE;
     CONDUCTOR_FRESNEL_MEMBERS;
+    varying intptr_t mFilmResponse;
 };
 
 /// @class ConductorFresnel Fresnel.isph <rendering/shading/ispc/bsdf/Fresnel.isph>
@@ -587,6 +623,10 @@ ConductorFresnel_eval(const varying Fresnel * uniform fresnel,
 {
     const varying ConductorFresnel * uniform cond =
         (const varying ConductorFresnel * uniform) fresnel;
+
+    if (cond->mFilmResponse != 0) {
+        return evalFilmResponse(cond->mFilmResponse, hDotWi) * cond->mWeight;
+    }
 
     const float hDotWiSqrd = hDotWi * hDotWi;
     const Color factor = cond->mEta * cond->mEta + cond->mAbsorption * cond->mAbsorption;
@@ -674,7 +714,8 @@ inline void
 ConductorFresnel_init(varying ConductorFresnel * uniform fresnel,
                       const varying Color &eta,
                       const varying Color &absorption,
-                      const varying float weight = 1.0f)
+                      const varying float weight = 1.0f,
+                      const varying intptr_t filmResponse = 0)
 {
     Fresnel_init((varying Fresnel * uniform) fresnel, FRESNEL_TYPE_CONDUCTOR_FRESNEL,
                  FRESNEL_PROPERTY_COLOR,
@@ -685,6 +726,7 @@ ConductorFresnel_init(varying ConductorFresnel * uniform fresnel,
                  weight);
     fresnel->mEta = eta;
     fresnel->mAbsorption = absorption;
+    fresnel->mFilmResponse = filmResponse;
 }
 
 /// @class OneMinusFresnel Fresnel.isph <rendering/shading/bsdf/Fresnel.isph>

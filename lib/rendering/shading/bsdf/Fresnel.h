@@ -463,6 +463,29 @@ private:
 };
 
 
+inline scene_rdl2::math::Color
+evalFilmResponse(const float* table, float cosTheta)
+{
+    using namespace scene_rdl2::math;
+    const float mu = clamp(std::abs(cosTheta), 0.0f, 1.0f);
+    // Eight quadratic intervals below mu=1/32 resolve metal edge colour.
+    const float position = mu < .03125f ? std::sqrt(2048.f*mu)
+                                              : 8.f + (mu-.03125f)*(1792.f/31.f);
+    const int lower = min(static_cast<int>(position), FRESNEL_FILM_INTERVALS - 1);
+    const float fraction = lower < 8 ? (2048.f*mu-lower*lower)/(2*lower+1)
+                                            : position-lower;
+    const float* sample = table + 3 * lower;
+    return lerp(Color(sample[0], sample[1], sample[2]),
+                Color(sample[3], sample[4], sample[5]), fraction);
+}
+
+inline scene_rdl2::math::Color
+filmAverageReflectance(const float* table)
+{
+    const float* average = table + FRESNEL_FILM_AVERAGE_OFFSET;
+    return scene_rdl2::math::Color(average[0], average[1], average[2]);
+}
+
 ///
 /// @class DielectricFresnel Fresnel.h <shading/Fresnel.h>
 /// @brief A dielectric fresnel reflectance object.
@@ -470,18 +493,22 @@ private:
 class DielectricFresnel : public Fresnel
 {
 public:
-    DielectricFresnel(float etaI, float etaT) :
-        Fresnel(PROPERTY_COLOR), mEtaI(etaI), mEtaT(etaT)  {  }
+    DielectricFresnel(float etaI, float etaT, const float* filmResponse = nullptr) :
+        Fresnel(PROPERTY_COLOR), mEtaI(etaI), mEtaT(etaT), mFilmResponse(filmResponse)  {  }
 
     DielectricFresnel(scene_rdl2::alloc::Arena *arena, const DielectricFresnelv *fresnelv, int lane)
       : Fresnel(arena, (const Fresnelv *)fresnelv, lane)
     {
         mEtaI = fresnelv->mEtaI[lane];
         mEtaT = fresnelv->mEtaT[lane];
+        mFilmResponse = reinterpret_cast<const float*>(fresnelv->mFilmResponse[lane]);
     }
 
     finline scene_rdl2::math::Color eval(float hDotWi) const override
     {
+        if (mFilmResponse) {
+            return evalFilmResponse(mFilmResponse, hDotWi) * mWeight;
+        }
         return eval(hDotWi, mEtaI, mEtaT, mWeight);
     }
 
@@ -553,6 +580,7 @@ public:
     }
 private:
     DIELECTRIC_FRESNEL_MEMBERS;
+    const float* mFilmResponse;
 
 protected:
     // S Polarized
@@ -700,9 +728,10 @@ public:
 
     // Initialize Conductor Fresnel object using real and imaginary components
     // of a complex IOR
-    ConductorFresnel(const scene_rdl2::math::Color& eta, const scene_rdl2::math::Color& absorption) :
+    ConductorFresnel(const scene_rdl2::math::Color& eta, const scene_rdl2::math::Color& absorption,
+                     const float* filmResponse = nullptr) :
         Fresnel(PROPERTY_COLOR), mEta(eta),
-        mAbsorption(absorption) {}
+        mAbsorption(absorption), mFilmResponse(filmResponse) {}
 
     ConductorFresnel(scene_rdl2::alloc::Arena *arena, const ConductorFresnelv *fresnelv, int lane)
       : Fresnel(arena, (const Fresnelv *)fresnelv, lane)
@@ -713,10 +742,14 @@ public:
         mAbsorption.r = fresnelv->mAbsorption.r[lane];
         mAbsorption.g = fresnelv->mAbsorption.g[lane];
         mAbsorption.b = fresnelv->mAbsorption.b[lane];
+        mFilmResponse = reinterpret_cast<const float*>(fresnelv->mFilmResponse[lane]);
     }
 
     finline scene_rdl2::math::Color eval(float hDotWi) const override
     {
+        if (mFilmResponse) {
+            return evalFilmResponse(mFilmResponse, hDotWi) * mWeight;
+        }
         const float hDotWiSqrd = hDotWi * hDotWi;
         const scene_rdl2::math::Color factor = mEta * mEta + mAbsorption * mAbsorption;
         const scene_rdl2::math::Color tmp = factor * hDotWiSqrd;
@@ -772,6 +805,7 @@ public:
 
 private:
     CONDUCTOR_FRESNEL_MEMBERS;
+    const float* mFilmResponse;
 };
 
 

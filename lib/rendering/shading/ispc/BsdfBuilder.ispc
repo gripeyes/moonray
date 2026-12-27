@@ -65,6 +65,7 @@ struct BsdfBuilderImpl
     varying float mCurrentMediumIor;
     varying Color mCurrentTransmittance;
     varying float mWeightAccum;
+    varying intptr_t mFilmResponse;
 
     uniform bool mIsThinGeo;
     uniform bool mPreventLightCulling;
@@ -96,6 +97,7 @@ BsdfBuilderImpl_init(
     me.mCurrentMediumIor = 1.0f;
     me.mCurrentTransmittance = sWhite;
     me.mWeightAccum = 0.0f;
+    me.mFilmResponse = 0;
 
     me.mIsThinGeo = false;
     me.mPreventLightCulling = false;
@@ -132,7 +134,7 @@ createFresnel(varying BsdfBuilderImpl& me,
         // Eventually we should compute *relative* IOR, using mCurrentMediumIor
         varying ConductorFresnel * uniform fresnel = (varying ConductorFresnel * uniform)
             Arena_alloc(me.mTls->mArena, sizeof(varying ConductorFresnel));
-        ConductorFresnel_init(fresnel, eta, k, weight);
+        ConductorFresnel_init(fresnel, eta, k, weight, me.mFilmResponse);
 
         return (varying Fresnel * uniform) fresnel;
     } else {
@@ -141,7 +143,7 @@ createFresnel(varying BsdfBuilderImpl& me,
 
         varying DielectricFresnel * uniform fresnel = (varying DielectricFresnel * uniform)
             Arena_alloc(me.mTls->mArena, sizeof(varying DielectricFresnel));
-        DielectricFresnel_init(fresnel, ior.mIncident, ior.mTransmitted, weight);
+        DielectricFresnel_init(fresnel, ior.mIncident, ior.mTransmitted, weight, me.mFilmResponse);
 
         return (varying Fresnel * uniform) fresnel;
     }
@@ -871,6 +873,10 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
         Intersection_adaptNormal(asAnIntersection(*(me.mState)), brdf.mN);
 
     varying BsdfLobe * uniform lobe;
+    Color favg = brdf.mFavg;
+    if (brdf.mIsConductor && me.mFilmResponse != 0) {
+        favg = filmAverageReflectance(me.mFilmResponse);
+    }
     Color favgInv = sBlack;
     if (brdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_BECKMANN) {
         varying CookTorranceBsdfLobe * uniform beckmann = (varying CookTorranceBsdfLobe * uniform)
@@ -878,7 +884,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
         CookTorranceBsdfLobe_init(beckmann,
                                   adaptedNormal,
                                   brdf.mRoughness,
-                                  brdf.mFavg, favgInv);
+                                  favg, favgInv);
         lobe = (varying BsdfLobe * uniform) beckmann;
     } else {    // MICROFACET_DISTRIBUTION_GGX
         varying GGXCookTorranceBsdfLobe * uniform ggx = (varying GGXCookTorranceBsdfLobe * uniform)
@@ -886,7 +892,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
         GGXCookTorranceBsdfLobe_init(ggx,
                                      adaptedNormal,
                                      brdf.mRoughness,
-                                     brdf.mFavg, favgInv);
+                                     favg, favgInv);
         lobe = (varying BsdfLobe * uniform) ggx;
     }
 
@@ -921,7 +927,8 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
                                   adaptedNormal,
                                   brdf.mRoughness,
                                   fresnel,
-                                  brdf.mDirectionalAlbedo && (me.mIsThinGeo || isEntering(*me.mState)) &&
+                                  me.mFilmResponse == 0 && brdf.mDirectionalAlbedo &&
+                                  (me.mIsThinGeo || isEntering(*me.mState)) &&
                                   brdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_GGX &&
                                   !hasIridescence(brdf.mIridescence) &&
                                   getMediumIor(*me.mState) == 1.f
@@ -1362,7 +1369,8 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                                   adaptedNormal,
                                   bsdf.mTransmissionRoughness,
                                   fresnel,
-                                  bsdf.mDirectionalAlbedo && (me.mIsThinGeo || isEntering(*me.mState)) &&
+                                  me.mFilmResponse == 0 && bsdf.mDirectionalAlbedo &&
+                                  (me.mIsThinGeo || isEntering(*me.mState)) &&
                                   transWeight == 0.f &&
                                   bsdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_GGX &&
                                   !hasIridescence(bsdf.mIridescence) &&
@@ -2751,6 +2759,13 @@ BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying C
 {
     varying BsdfBuilderImpl& me = *builder.mImpl;
     me.mCurrentTransmittance = me.mCurrentTransmittance * fraction;
+}
+
+void
+BsdfBuilder_setFilmResponse(varying BsdfBuilder& builder, varying intptr_t address)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mFilmResponse = address;
 }
 
 void
