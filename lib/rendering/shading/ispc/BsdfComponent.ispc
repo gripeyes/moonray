@@ -273,6 +273,7 @@ MicrofacetIsotropicBRDF_init(
         const uniform MicrofacetGeometric microfacetGeometric,
         const varying Iridescence * uniform iridescence)
 {
+    me.mDirectionalAlbedo = false;
     me.mN                       = N;
     me.mEta                     = Color_ctor(eta);
     me.mK                       = sBlack;
@@ -299,6 +300,7 @@ MicrofacetIsotropicBRDF_init(
         const uniform MicrofacetGeometric microfacetGeometric,
         const varying Iridescence * uniform iridescence)
 {
+    me.mDirectionalAlbedo = false;
     me.mN                       = N;
     me.mEta                     = eta;
     me.mK                       = k;
@@ -321,6 +323,7 @@ MicrofacetIsotropicBRDF_init(
         const uniform MicrofacetGeometric microfacetGeometric,
         const varying Iridescence * uniform iridescence)
 {
+    me.mDirectionalAlbedo = false;
     varying ShaderComplexIor ior =
         ShaderComplexIor_createComplexIorFromColor(reflectivity, edgeTint);
 
@@ -507,6 +510,7 @@ MicrofacetIsotropicBSDF_init(
         const varying float transmissionWeight,
         const varying Iridescence * const uniform iridescence)
 {
+    me.mDirectionalAlbedo = false;
     me.mN                        = N;
     me.mEta                      = eta;
     me.mRoughness                = roughness;
@@ -538,6 +542,7 @@ MicrofacetIsotropicBSDF_init(
         const varying float transmissionWeight,
         const varying Iridescence * const uniform iridescence)
 {
+    me.mDirectionalAlbedo = false;
     me.mN                        = N;
     me.mEta                      = eta;
     me.mRoughness                = roughness;
@@ -570,6 +575,7 @@ MicrofacetIsotropicBSDF_init(
         const varying float transmissionWeight,
         const varying Iridescence * const uniform iridescence)
 {
+    me.mDirectionalAlbedo = false;
     me.mN                        = N;
     me.mEta                      = eta;
     me.mRoughness                = roughness;

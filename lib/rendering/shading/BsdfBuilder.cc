@@ -1151,7 +1151,13 @@ public:
                         mTls->mArena,
                         adaptedNormal,
                         component.getRoughness(),
-                        fresnel);
+                        fresnel,
+                        component.usesDirectionalAlbedo() && (mIsThinGeo || mState.isEntering()) &&
+                        component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_GGX &&
+                        (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
+                        mState.getMediumIor() == 1.f
+                            ? component.getEta().r : 0.f,
+                        dot(adaptedNormal, mState.getWo()), component.getRoughness());
 
                 stageAttenuator(atten);
             }
@@ -1340,7 +1346,15 @@ public:
                         mTls->mArena,
                         adaptedNormal,
                         component.getTransmissionRoughness(),
-                        fresnel);
+                        fresnel,
+                        component.usesDirectionalAlbedo() && (mIsThinGeo || mState.isEntering()) &&
+                        transWeight == 0.f &&
+                        component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_GGX &&
+                        (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
+                        mState.getMediumIor() == 1.f &&
+                        component.getEta() == component.getRefractionEta()
+                            ? component.getEta() : 0.f,
+                        dot(adaptedNormal, mState.getWo()), component.getRoughness());
 
                 stageAttenuator(atten);
             }

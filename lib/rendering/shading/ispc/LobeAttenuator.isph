@@ -55,7 +55,8 @@ void SimpleAttenuator_init(
         uniform Arena * uniform arena,
         const varying Vec3f& N,
         const varying float roughness,
-        const varying Fresnel * uniform fresnel);
+        const varying Fresnel * uniform fresnel,
+        varying float eta = 0.f, varying float mu = 0.f, varying float reflectionRoughness = 0.f);
 
 // For lobes following hair lobes that have Fresnel behavior
 typedef LobeAttenuator HairAttenuator;

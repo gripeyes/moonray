@@ -272,6 +272,12 @@ public:
         mInterpolator = fresnelv->mInterpolator[lane];
     }
 
+    void setDirectionalTransmission(float t)
+    {
+        mOneMinusFresnelAt0 = scene_rdl2::math::Color(t);
+        mInterpolator = 1.f;
+    }
+
     /// This approximation works well when passing nDotWo instead of hDotWi
     finline scene_rdl2::math::Color eval(float nDotWo) const override
     {

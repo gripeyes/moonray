@@ -134,7 +134,7 @@ Moonray_link_options(${component})
 include(GNUInstallDirs)
 
 # Shared C++ and ISPC lobe math, also used by the public Fresnel interface.
-install(FILES bsdf/Eon.h bsdf/LtcSheen.h
+install(FILES bsdf/Eon.h bsdf/LtcSheen.h bsdf/GgxLayer.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${installIncludeDir}/bsdf)
 
 # install the target

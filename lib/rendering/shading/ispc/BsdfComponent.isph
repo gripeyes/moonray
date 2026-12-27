@@ -737,6 +737,7 @@ struct MicrofacetAnisotropicBRDF
 
 struct MicrofacetIsotropicBRDF
 {
+    varying bool mDirectionalAlbedo;
     varying Vec3f   mN;
     varying Color   mEta;
     varying Color   mK;
@@ -795,6 +796,7 @@ struct MicrofacetAnisotropicBSDF
 
 struct MicrofacetIsotropicBSDF
 {
+    varying bool mDirectionalAlbedo;
     varying Vec3f   mN;
     varying float   mEta;
     varying float   mRoughness;

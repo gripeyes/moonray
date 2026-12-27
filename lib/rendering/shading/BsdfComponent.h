@@ -492,6 +492,13 @@ private:
 class MicrofacetIsotropicBRDF : public BsdfComponent
 {
 public:
+    void useDirectionalAlbedo(bool enabled) { mDirectionalAlbedo = enabled; }
+    bool usesDirectionalAlbedo() const { return mDirectionalAlbedo; }
+
+private:
+    bool mDirectionalAlbedo = false;
+
+public:
     // dielectric ctor
     MicrofacetIsotropicBRDF(
             const scene_rdl2::math::Vec3f& N,
@@ -810,6 +817,13 @@ private:
 // Fresnel behavior.
 class MicrofacetIsotropicBSDF : public BsdfComponent
 {
+public:
+    void useDirectionalAlbedo(bool enabled) { mDirectionalAlbedo = enabled; }
+    bool usesDirectionalAlbedo() const { return mDirectionalAlbedo; }
+
+private:
+    bool mDirectionalAlbedo = false;
+
 public:
     MicrofacetIsotropicBSDF(const scene_rdl2::math::Vec3f& N,
                             float eta,

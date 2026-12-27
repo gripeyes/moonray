@@ -163,6 +163,13 @@ applyFresnelBehavior(varying BsdfBuilderImpl& me,
 
     return fresnel;
 }
+static inline varying bool
+hasIridescence(const varying Iridescence * const uniform layer)
+{
+    if (!layer) { return false; }
+    return !isZero(layer->mStrength);
+}
+
 
 varying BsdfLobe * uniform
 handleIridescence(varying BsdfBuilderImpl& me,
@@ -913,7 +920,13 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
                                   me.mTls->mArena,
                                   adaptedNormal,
                                   brdf.mRoughness,
-                                  fresnel);
+                                  fresnel,
+                                  brdf.mDirectionalAlbedo && (me.mIsThinGeo || isEntering(*me.mState)) &&
+                                  brdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_GGX &&
+                                  !hasIridescence(brdf.mIridescence) &&
+                                  getMediumIor(*me.mState) == 1.f
+                                      ? brdf.mEta.r : 0.f,
+                                  dot(adaptedNormal, getWo(*me.mState)), brdf.mRoughness);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
         }
@@ -1348,7 +1361,15 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                                   me.mTls->mArena,
                                   adaptedNormal,
                                   bsdf.mTransmissionRoughness,
-                                  fresnel);
+                                  fresnel,
+                                  bsdf.mDirectionalAlbedo && (me.mIsThinGeo || isEntering(*me.mState)) &&
+                                  transWeight == 0.f &&
+                                  bsdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_GGX &&
+                                  !hasIridescence(bsdf.mIridescence) &&
+                                  getMediumIor(*me.mState) == 1.f &&
+                                  bsdf.mEta == bsdf.mRefractionEta
+                                      ? bsdf.mEta : 0.f,
+                                  dot(adaptedNormal, getWo(*me.mState)), bsdf.mRoughness);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
         }
