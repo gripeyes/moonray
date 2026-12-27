@@ -39,7 +39,7 @@ iesLookup(IES_TABLE data, float x, float y, float z)
     IES_TABLE cd = ha + nh;
     const float pi = 3.14159265359f;
     const float deg = 180.f / pi;
-    float theta = acos(z < -1.f ? -1.f : (z > 1.f ? 1.f : z));
+    float theta = atan2(sqrt(x*x+y*y), z);
     if (data[3] != 0.f && data[3] != 1.f) {
         float t = data[3] > 0.f ? theta / data[3] : pi + (theta - pi) / (-data[3]);
         if (t < 0.f || t > pi) return 0.f;

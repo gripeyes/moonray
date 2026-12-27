@@ -119,27 +119,8 @@ Light::updateVisibilityFlags()
                 profile.load(file, scale, normalize);
                 constexpr int width = 256, height = 256;
                 auto dist = std::make_unique<Distribution2D>(width, height);
-                double sum = 0.;
-                float peak = 0.f;
-                for (int j = 0; j < height; ++j) {
-                    const float z = 1.f - 2.f * (j + .5f) / height;
-                    const float r = std::sqrt(1.f - z*z);
-                    for (int i = 0; i < width; ++i) {
-                        const float phi = sTwoPi * (i + .5f) / width;
-                        const float w = profile.evaluate(r * std::cos(phi), r * std::sin(phi), z);
-                        dist->setWeight(i,j,w);
-                        peak = std::max(peak,w);
-                        sum += w;
-                    }
-                }
-                // A narrow peak can fall between cells. Geometry always has support.
-                if (sum > 0.) {
-                    dist->tabulateCdf();
-                    mIesDensity = peak * (double(width*height) / (4.*M_PI * sum));
-                    mIesDistribution = dist.release();
-                } else {
-                    mIesDensity = 0.f;
-                }
+                mIesDensity = profile.tabulate(*dist, width, height);
+                if (mIesDensity > 0.f) mIesDistribution = dist.release();
                 mIesNormalized = normalize;
                 mIesPath = new std::string(file);
                 mIesData = new float[profile.data().size()];
