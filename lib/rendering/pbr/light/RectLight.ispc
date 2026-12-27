@@ -187,21 +187,21 @@ RectLight_intersect(const uniform Light * uniform li,
     }
 
     if (light->mSpread < 1.f) {
-        // Reject if interseciton point is outside of spread
-        Vec3f absLocalWi = abs(localWi);
-        if (max(absLocalWi.x, absLocalWi.y) > absLocalWi.z * light->mTanSpreadTheta) {
-            return false;
-        }
-
-        // compute pdf
-        // get half side length of square spread region
-        float spreadLength = localP.z * light->mTanSpreadTheta;
+        const float spreadLength = abs(localP.z) * light->mTanSpreadTheta;
+        const bool insideSpread = max(abs(localWi.x), abs(localWi.y)) <=
+                                  abs(localWi.z) * light->mTanSpreadTheta;
         Vec2f center;
         float width, height;
-        RectLight_getOverlapBounds(light, Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height);
-        // store pdf if not rejected
-        isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
-                           LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+        if (insideSpread && RectLight_getOverlapBounds(light, Vec2f_ctor(localP.x, localP.y), spreadLength,
+                                                      center, width, height)) {
+            isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
+                               LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+        } else if (light->mEmissionFocus >= 0.f) {
+            // Keep the geometric hit for shaped lights, even outside the proposal.
+            isect.pdf = 0.f;
+        } else {
+            return false;
+        }
     }
 
     // Fill in isect members.
@@ -265,12 +265,12 @@ RectLight_sample(const uniform Light * uniform li,
     } else if (light->mSpread < 1.f) {
         // Uniformly sample the rectangular region of overlap between the spread region and the RectLight.
         
-        // get p in local space
-        Vec3f localP = LocalParamLight_xformPointRender2Local(lpl, p, time);
-
-        // transform unit circle to the spread region in the light's local space
-        float spreadLength = distance * light->mTanSpreadTheta;
-        float localSpreadLength = LocalParamLight_xformRender2LocalScale(lpl, spreadLength, time);
+        const bool shaped = light->mEmissionFocus >= 0.f;
+        const Vec3f localP = shaped ?
+            LocalParamLight_xformVectorRender2Local(lpl, p - Light_getPosition(li, time), time) :
+            LocalParamLight_xformPointRender2Local(lpl, p, time);
+        const float localSpreadLength = shaped ? abs(localP.z) * light->mTanSpreadTheta :
+            LocalParamLight_xformRender2LocalScale(lpl, distance * light->mTanSpreadTheta, time);
 
         Vec2f center;
         float width, height;
@@ -391,7 +391,7 @@ RectLight_eval(const uniform Light * uniform li, uniform ShadingTLState * unifor
 uniform float RectLight_getThetaO(const uniform Light * uniform li)
 {
     const uniform RectLight * uniform light = (const uniform RectLight * uniform)li;
-    return sPi * 0.5f * light->mSpread; 
+    return sPi * 0.5f * (light->mEmissionFocus >= 0.f ? 1.f : light->mSpread);
 }
 uniform float RectLight_getThetaE(const uniform Light * uniform li) { return sPi * 0.5f; }
 

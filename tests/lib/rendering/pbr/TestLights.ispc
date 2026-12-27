@@ -314,3 +314,47 @@ testLightIntersection(const uniform Light * uniform light,
 
 //----------------------------------------------------------------------------
 
+
+//----------------------------------------------------------------------------
+
+export uniform bool
+testAreaLightSpreadPdf(const uniform Light * uniform light, const uniform Vec3f &point,
+        uniform float expectedAreaPdf, uniform bool checkDarkHit)
+{
+    Vec3f p = point;
+    Vec3f cullingNormal;
+    setInvalidCullingNormal(&cullingNormal);
+    const Vec3f r = Vec3f_ctor(0.75f, 0.65f, 0.f);
+    Vec3f wi;
+    LightIntersection sampled, intersected;
+    if (!all(Light_sample(light, p, cullingNormal, 0.f, r, wi, sampled, 0.f))) {
+        return false;
+    }
+    if (!all(Light_intersect(light, p, cullingNormal, wi, 0.f, sMaxValue, intersected))) {
+        return false;
+    }
+
+    const LightFilterRandomValues filterR = {Vec2f_ctor(0.f), Vec3f_ctor(0.f)};
+    float samplePdf, intersectPdf;
+    Light_eval(light, nullptr, wi, p, filterR, 0.f, sampled,
+               false, nullptr, nullptr, 0.f, nullptr, &samplePdf);
+    Light_eval(light, nullptr, wi, p, filterR, 0.f, intersected,
+               false, nullptr, nullptr, 0.f, nullptr, &intersectPdf);
+
+    const float expectedPdf = expectedAreaPdf * areaToSolidAngleScale(wi, sampled.N, sampled.distance);
+    if (!all(isEqual(samplePdf, expectedPdf, 1.e-4f) &&
+             isEqual(intersectPdf, expectedPdf, 1.e-4f))) {
+        return false;
+    }
+
+    if (checkDarkHit) {
+        const Vec3f outsideWi = normalize(Vec3f_ctor(0.75f, 0.f, 0.f) - p);
+        if (!all(Light_intersect(light, p, cullingNormal, outsideWi, 0.f, sMaxValue, intersected))) {
+            return false;
+        }
+        const Color dark = Light_eval(light, nullptr, outsideWi, p, filterR, 0.f, intersected,
+                                     false, nullptr, nullptr, 0.f, nullptr, &intersectPdf);
+        return all(isBlack(dark) && intersectPdf == 0.f);
+    }
+    return true;
+}

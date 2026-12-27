@@ -53,6 +53,7 @@ class TestLights : public CppUnit::TestFixture
     CPPUNIT_TEST(testDiskLightPDF);
     CPPUNIT_TEST(testDiskLightCanIlluminate);
     CPPUNIT_TEST(testDiskLightIntersection);
+    CPPUNIT_TEST(testAreaLightSpreadPdf);
 
     CPPUNIT_TEST(testSphereLightRadiance);
     CPPUNIT_TEST(testSphereLightPDF);
@@ -97,6 +98,7 @@ public:
     void testDiskLightRadiance()        { runTestOnMultiplePoints("Radiance", testLightRadiance, mDiskLightTesters, false); }
     void testDiskLightPDF()             { runTestOnMultiplePoints("Pdf", testLightPDF, mDiskLightTesters, false); }
     void testDiskLightCanIlluminate()   { runTestOnMultiplePoints("CanIlluminate", testLightCanIlluminate, mDiskLightTesters, true); }
+    void testAreaLightSpreadPdf();
     void testDiskLightIntersection()    { runTestOnMultiplePoints("Intersection", testLightIntersection, mDiskLightTesters, true); }
 
     void testSphereLightRadiance()      { runTestOnMultiplePoints("Radiance", testLightRadiance, mSphereLightTesters, false); }
