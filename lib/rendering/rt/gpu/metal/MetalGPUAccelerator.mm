@@ -195,6 +195,14 @@ public:
             // has been correctly constructed so that all the instances
             // reference it can start accessing it
             mSharedGroups[ref] = group;
+            for (const auto& msg : builder.warningMsgs()) {
+                logWarningMsg(msg);
+            }
+            if (builder.hasFailed()) {
+                mFailed = true;
+                mWhyFailed = builder.whyFailed();
+                return;
+            }
         }
         // wait for the first visited instance to construct the shared scene
         SharedGroupMap::const_iterator it = mSharedGroups.find(ref);
@@ -434,6 +442,20 @@ MetalGPUBVHBuilder::createRoundCurves(const geom::internal::Curves& geomCurves,
     if (geomCurves.getMotionSamplesCount() > 2) {
         mFailed = true;
         mWhyFailed = "Round curves with more than 2 motion samples are currently unsupported in XPU mode";
+        return;
+    }
+
+    if (curvesSubType == geom::Curves::SubType::NORMAL_ORIENTED) {
+        mFailed = true;
+        mWhyFailed = "Normal oriented curves are currently unsupported in XPU mode";
+        return;
+    }
+
+    if (curvesSubType == geom::Curves::SubType::ROUND && curvesType != geom::Curves::Type::LINEAR) {
+        // Metal doesn't report a hit for a ray that starts inside a round curve, Embree does. Shadow rays
+        // start there because of the shadow ray epsilon, so light would leak through the strands.
+        mFailed = true;
+        mWhyFailed = "Round bezier and bspline curves are currently unsupported in XPU mode";
         return;
     }
 
@@ -1024,6 +1046,11 @@ MetalGPUBVHBuilder::getShadowLinkingReceivers(const geom::internal::NamedPrimiti
             continue;
         }
 
+        if (linking->getIsComplemented() && linking->getReceivers().empty()) {
+            // No receiver gets a shadow from this caster. An entry that matches no receiver says so.
+            receivers.push_back({casterId, std::numeric_limits<int>::min(), true});
+        }
+
         for (const auto& receiverId : linking->getReceivers()) {
             ShadowLinkReceiver rcv;
             rcv.mCasterId = casterId;
@@ -1057,6 +1084,7 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
     mDebugBuf(mContext)
 {
     // The constructor fully initializes the GPU.  We are ready to trace rays afterwards.
+    @autoreleasepool {
 
     scene_rdl2::logging::Logger::info("GPU: Creating accelerator");
 
@@ -1080,45 +1108,17 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
         return;
     }
 
-    scene_rdl2::logging::Logger::info("GPU: Creating intersection functions");
-
-    if (!createIntersectionFunctions(errorMsg)) {
-        return;
-    }
-
-    scene_rdl2::logging::Logger::info("GPU: Creating pipeline");
-
-    const char* groupNames[] = {
-        "__raygen__base",
-        "__raygen__im",
-        "__raygen__pm",
-        "__raygen__im_pm",
-    };
-    static_assert(sizeof(groupNames) / sizeof(groupNames[0]) == PSO_NUM_GROUPS);
-    for (int group = 0; group < PSO_NUM_GROUPS; group++) {
-        PSOGroup &pso = mPSOs[group];
-        if (!createMetalRaygenKernel(mContext,
-                                     mModule,
-                                     pso.linkedFunctions,
-                                     groupNames[group],
-                                     &pso.rayGenPSO,
-                                     errorMsg)) {
-            return;
-        }
-
-        if (!createIntersectionFunctionTables(pso.linkedFunctions,
-                                              pso.rayGenPSO,
-                                              &pso.intersectFuncTable,
-                                              errorMsg)) {
-            return;
-        }
-    }
-
     scene_rdl2::logging::Logger::info("GPU: Creating traversables");
 
     std::string buildErrorMsg;
     if (!build(layer, geometrySets, g2s, warningMsgs, &buildErrorMsg)) {
         *errorMsg = "GPU: Accel creation failed: " + buildErrorMsg;
+        return;
+    }
+
+    scene_rdl2::logging::Logger::info("GPU: Creating pipeline");
+
+    if (!createPipeline(errorMsg)) {
         return;
     }
 
@@ -1156,6 +1156,7 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
     }
 
     scene_rdl2::logging::Logger::info("GPU: Setup complete");
+    } // @autoreleasepool
 }
 
 MetalGPUAccelerator::~MetalGPUAccelerator()
@@ -1167,10 +1168,7 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
             [encoderState.cpuBuffer release];
             encoderState.cpuBuffer = nil;
         }
-        if (encoderState.encoder) {
-            [encoderState.encoder endEncoding];
-            encoderState.encoder = nil;
-        }
+        discardEncoder(encoderState);
         if (encoderState.mQueue) {
             [encoderState.mQueue release];
             encoderState.mQueue = nil;
@@ -1182,6 +1180,9 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
         delete groupEntry.second;
     }
     delete mRootGroup;
+
+    [mIntersectFuncTable release];
+    [mRayGenPSO release];
 
     if (mModule != nullptr) {
         [mModule release];
@@ -1233,15 +1234,17 @@ buildGPUBVHBottomUp(bool allowUnsupportedFeatures,
             continue;
         }
         scene_rdl2::rdl2::Geometry* referencedGeometry = ref->asA<scene_rdl2::rdl2::Geometry>();
-        buildGPUBVHBottomUp(allowUnsupportedFeatures,
-                            context,
-                            layer,
-                            referencedGeometry,
-                            rootGroup,
-                            groups,
-                            visitedGeometry,
-                            warningMsgs,
-                            errorMsg);
+        if (!buildGPUBVHBottomUp(allowUnsupportedFeatures,
+                                 context,
+                                 layer,
+                                 referencedGeometry,
+                                 rootGroup,
+                                 groups,
+                                 visitedGeometry,
+                                 warningMsgs,
+                                 errorMsg)) {
+            return false;
+        }
     }
 
     // We disable parallelism here to solve the non-deterministic
@@ -1259,6 +1262,13 @@ buildGPUBVHBottomUp(bool allowUnsupportedFeatures,
             // has been correctly constructed so that all the instances
             // reference it can start accessing it
             groups[ref] = group;
+            warningMsgs.insert(warningMsgs.end(),
+                               builder.warningMsgs().begin(),
+                               builder.warningMsgs().end());
+            if (builder.hasFailed()) {
+                *errorMsg = builder.whyFailed();
+                return false;
+            }
         }
     } else {
         MetalGPUPrimitiveGroup *aGroup = rootGroup;
@@ -1335,60 +1345,42 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
 
     // now build the root group and referenced/instanced groups
     id<MTLCommandQueue> queue = [mContext newCommandQueue];
-    if (!mRootGroup->build(mContext, queue, mHasMotionBlur, &mBottomLevelAS, errorMsg)) {
-        [queue release];
-        return false;
-    }
+    const bool built = mRootGroup->build(mContext, queue, mHasMotionBlur, &mBottomLevelAS, errorMsg);
     [queue release];
 
-    return true;
+    return built;
 }
 
 bool
-MetalGPUAccelerator::createIntersectionFunctions(std::string* errorMsg)
+MetalGPUAccelerator::createPipeline(std::string* errorMsg)
 {
-    const char* functionNames[] = {
-        "__intersection__triangle",
-        "__intersection__box",
-        "__intersection__points",
-        "__intersection__sphere"
-    };
-    const char* group_ext[] = {
-        "",
-        "_im",
-        "_pm",
-        "_im_pm"
-    };
-    const int numFunctions = sizeof(functionNames) / sizeof(functionNames[0]);
-
-    static_assert(sizeof(group_ext) / sizeof(group_ext[0]) == PSO_NUM_GROUPS);
-
+    // The program variants, in the order of the GPU_MOTION_* flags.
     // See MetalGPUPrograms.metal for the implementations of the programs.
-    MTLFunctionDescriptor *desc = [MTLIntersectionFunctionDescriptor functionDescriptor];
-    for (int group = 0; group < PSO_NUM_GROUPS; group++) {
-        mPSOs[group].linkedFunctions = [NSMutableArray arrayWithCapacity:numFunctions];
+    static const char* const variants[] = { "", "_im", "_pm", "_im_pm" };
+    const std::string variant = variants[mHasMotionBlur];
 
-        for (int i = 0; i < numFunctions; i++) {
-            std::string full_name = std::string(functionNames[i]) + group_ext[group];
-            const char *name = full_name.c_str();
-            NSError *error = NULL;
+    NSMutableArray* linkedFunctions = [NSMutableArray array];
+    for (const char* name : { "triangle", "box", "points", "sphere" }) {
+        const std::string fullName = "__intersection__" + std::string(name) + variant;
+        MTLFunctionDescriptor *desc = [MTLIntersectionFunctionDescriptor functionDescriptor];
+        desc.name = @(fullName.c_str());
 
-            desc.name = [@(name) copy];
-            id<MTLFunction> function = [mModule newFunctionWithDescriptor:desc error:&error];
-
-            if (function == nil) {
-                NSString *err = [error localizedDescription];
-                std::string errors = [err UTF8String];
-
-                *errorMsg = "Error fetching intersection function \"" + std::string(name) + ": " + errors;
-                return false;
-            }
-
-            function.label = [@(name) copy];
-            [mPSOs[group].linkedFunctions addObject:function];
+        NSError *error = nil;
+        id<MTLFunction> function = [mModule newFunctionWithDescriptor:desc error:&error];
+        if (function == nil) {
+            *errorMsg = "Error fetching intersection function \"" + fullName + "\": " +
+                (error ? [[error localizedDescription] UTF8String] : "not found");
+            return false;
         }
+        function.label = desc.name;
+        [linkedFunctions addObject:function];
+        [function release];
     }
-    return true;
+
+    const std::string raygenName = "__raygen__" + (variant.empty() ? std::string("base") : variant.substr(1));
+    return createMetalRaygenKernel(mContext, mModule, linkedFunctions, raygenName.c_str(),
+                                   &mRayGenPSO, errorMsg) &&
+           createIntersectionFunctionTables(linkedFunctions, mRayGenPSO, &mIntersectFuncTable, errorMsg);
 }
 
 bool
@@ -1414,17 +1406,30 @@ MetalGPUAccelerator::createShaderBindingTable(std::string* errorMsg)
         }
         
         [mHitGroupRecordBuf.deviceptr() setLabel:@"HitGroupRec Buffer"];
+
+        // Buffer bindings to intersect functions
+        [mIntersectFuncTable setBuffer:mHitGroupRecordBuf.deviceptr()
+                                offset:0
+                               atIndex:0];
     }
 
     return true;
 }
 
 void
+MetalGPUAccelerator::discardEncoder(CommandEncodingState& state)
+{
+    [state.encoder endEncoding];
+    [state.encoder release];
+    state.encoder = nil;
+    [state.commandBuffer release];
+    state.commandBuffer = nil;
+}
+
+void
 MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
 {
     MNRY_ASSERT_REQUIRE(queueIdx < mEncoderStates.size());
-
-    int psoIdx = mHasMotionBlur;
 
     if (!mEncoderStates[queueIdx].mQueue) {
         mEncoderStates[queueIdx].mQueue = [mContext newCommandQueue];
@@ -1434,13 +1439,13 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
         [commandBuffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
 
     // Setup the parameters
-    [encoder setComputePipelineState:mPSOs[psoIdx].rayGenPSO];
+    [encoder setComputePipelineState:mRayGenPSO];
     [encoder setBuffer:mParamsBuf[queueIdx].deviceptr()
                 offset:0
                atIndex:0];
     [encoder setAccelerationStructure:mRootGroup->mTopLevelIAS
                         atBufferIndex:1];
-    [encoder setIntersectionFunctionTable:mPSOs[psoIdx].intersectFuncTable
+    [encoder setIntersectionFunctionTable:mIntersectFuncTable
                             atBufferIndex:2];
     [encoder setBuffer:mHitGroupRecordBuf.deviceptr()
                 offset:0
@@ -1448,11 +1453,6 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
     [encoder setBuffer:mDebugBuf.deviceptr()
                 offset:0
                atIndex:4];
-
-    // Buffer bindings to intersect functions
-    [mPSOs[psoIdx].intersectFuncTable setBuffer:mHitGroupRecordBuf.deviceptr()
-                                         offset:0
-                                        atIndex:0];
 
     // Mark all the resources that are used
     [encoder useResource:mRaysBuf[queueIdx].deviceptr()
@@ -1468,8 +1468,8 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
                     count:mUsedIndirectResources.size()
                     usage:MTLResourceUsageRead];
 
-    mEncoderStates[queueIdx].commandBuffer = commandBuffer;
-    mEncoderStates[queueIdx].encoder = encoder;
+    mEncoderStates[queueIdx].commandBuffer = [commandBuffer retain];
+    mEncoderStates[queueIdx].encoder = [encoder retain];
 }
 
 void*
@@ -1479,10 +1479,13 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
 {
     MNRY_ASSERT_REQUIRE(queueIdx < mEncoderStates.size());
 
-    if (!mEncoderStates[queueIdx].cpuBuffer) {
-        mEncoderStates[queueIdx].cpuBuffer =
-            [mContext newBufferWithLength:numRays * stride
-                                  options:MTLResourceStorageModeShared];
+    CommandEncodingState& state = mEncoderStates[queueIdx];
+    if (!state.cpuBuffer || [state.cpuBuffer length] < numRays * stride) {
+        // a prepared encoder refers to the old buffer
+        discardEncoder(state);
+        [state.cpuBuffer release];
+        state.cpuBuffer = [mContext newBufferWithLength:numRays * stride
+                                                options:MTLResourceStorageModeShared];
     }
     
     [mEncoderStates[queueIdx].cpuBuffer setLabel:[NSString stringWithFormat:@"CPU Occl Ray  [%u]", queueIdx]];
@@ -1498,7 +1501,7 @@ MetalGPUAccelerator::intersect(const uint32_t queueIdx,
     // not yet implemented
 }
 
-void
+bool
 MetalGPUAccelerator::occluded(const uint32_t queueIdx,
                               const uint32_t numRays,
                               const GPURay* rays,
@@ -1511,6 +1514,15 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     MNRY_ASSERT_REQUIRE(numRays <= mRaysBufSize);
     // Ensure getBundledOcclRaysBufUMA was called to allocate the cpuRays pointer for this queue
     MNRY_ASSERT_REQUIRE(cpuRays == [mEncoderStates[queueIdx].cpuBuffer contents]);
+
+    if (!mRootGroup->mTopLevelIAS) {
+        // nothing casts a shadow
+        memset(mIsOccludedBuf[queueIdx].cpu_ptr(), 0, numRays);
+        return true;
+    }
+
+    // CPU threads don't have an autorelease pool of their own
+    @autoreleasepool {
 
     // Setup the global GPU parameters
     MetalGPUParams &params(*mParamsBuf[queueIdx].cpu_ptr());
@@ -1532,8 +1544,8 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
                                     threadsPerThreadgroup:threadsPerThreadgroup];
 
     // Commit the GPU work
-    id<MTLCommandBuffer> commandBuffer = mEncoderStates[queueIdx].commandBuffer;
-    [mEncoderStates[queueIdx].encoder endEncoding];
+    id<MTLCommandBuffer> commandBuffer = [mEncoderStates[queueIdx].commandBuffer retain];
+    discardEncoder(mEncoderStates[queueIdx]);
     [commandBuffer commit];
 
     // Before waiting for the GPU to complete, use the time to set up the next
@@ -1542,6 +1554,15 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
 
     // Now block until the GPU is done
     [commandBuffer waitUntilCompleted];
+    const bool succeeded = commandBuffer.status == MTLCommandBufferStatusCompleted;
+    if (!succeeded) {
+        scene_rdl2::logging::Logger::error("GPU: Occlusion query failed: ",
+            commandBuffer.error ? [[commandBuffer.error localizedDescription] UTF8String] : "unknown error");
+    }
+    [commandBuffer release];
+    return succeeded;
+
+    } // @autoreleasepool
 }
 
 void*

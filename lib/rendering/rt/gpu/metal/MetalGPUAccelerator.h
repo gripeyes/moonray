@@ -57,7 +57,8 @@ public:
                                    const uint32_t numRays,
                                    const size_t stride) const;
 
-    void occluded(const uint32_t queueIdx,
+    // Returns false if the GPU failed. The output isn't valid then.
+    bool occluded(const uint32_t queueIdx,
                   const uint32_t numRays,
                   const GPURay* rays,
                   const void* bundledOcclRaysUMA,
@@ -76,7 +77,7 @@ private:
                std::vector<std::string>& warningMsgs,
                std::string* errorMsg);
 
-    bool createIntersectionFunctions(std::string* errorMsg);
+    bool createPipeline(std::string* errorMsg);
 
     bool createShaderBindingTable(std::string* errorMsg);
     
@@ -92,19 +93,8 @@ private:
     // one .metalLib source file so there is only one module.
     id<MTLLibrary> mModule;
     
-    enum {
-        PSO_BASE,
-        PSO_MOTION_BLUR_INSTANCING,
-        PSO_MOTION_BLUR_PRIMITIVES,
-        PSO_MOTION_BLUR_INSTANCING_PRIMITIVES,
-        PSO_NUM_GROUPS,
-    };
-    struct PSOGroup {
-        id<MTLComputePipelineState> rayGenPSO = nil;
-        id<MTLIntersectionFunctionTable> intersectFuncTable = nil;
-        NSMutableArray* linkedFunctions = nil;
-    };
-    PSOGroup mPSOs[PSO_NUM_GROUPS];
+    id<MTLComputePipelineState> mRayGenPSO = nil;
+    id<MTLIntersectionFunctionTable> mIntersectFuncTable = nil;
 
     // Geometry is contained in primitive groups.  The root group is the root (non-shared/instanced)
     // geometry.  The shared groups are the same as the shared "scenes" in the CPU-side
@@ -147,6 +137,8 @@ private:
         id<MTLComputeCommandEncoder> encoder = nil;
         id<MTLBuffer> cpuBuffer = nil;
     };
+
+    static void discardEncoder(CommandEncodingState& state);
     
     // This is stores a GPU state for each CPU thread, allowning a lockless and
     // fully parallel 

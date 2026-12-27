@@ -21,7 +21,6 @@
 // code.
 
 #define MAX_LOGSTRING_SIZE 2048
-#define metal_printf printf
 
 namespace moonray {
 namespace rt {
@@ -30,16 +29,16 @@ id<MTLDevice>
 createMetalContext()
 {
     id<MTLDevice> device = nil;
-    int numDevices = 0;
     if (@available(macos 13.0, *)) {
         NSArray<id<MTLDevice>> *allDevices = MTLCopyAllDevices();
         for (id<MTLDevice> d in allDevices) {
             const char *device_name = [d.name UTF8String];
             if (strstr(device_name, "Apple")) {
-                device = d;
-                numDevices++;
+                [device release];
+                device = [d retain];
             }
         }
+        [allDevices release];
     }
 
     return device;
@@ -120,10 +119,10 @@ createMetalRaygenKernel(id<MTLDevice> device,
                                                             error:&error];
 
     if (function == nil) {
-        NSString *api_err = [error localizedDescription];
-        std::string err_str = [api_err UTF8String];
-        metal_printf("Error getting function \"%s\": %s", functionName, err_str.c_str());
-        return;
+        [entryPointName release];
+        *errorMsg = "Error getting function \"" + std::string(functionName) + "\": " +
+            (error ? [[error localizedDescription] UTF8String] : "not found");
+        return false;
     }
 
     function.label = [entryPointName copy];
@@ -134,7 +133,7 @@ createMetalRaygenKernel(id<MTLDevice> device,
     MTLComputePipelineDescriptor *computePipelineStateDescriptor =
         [[MTLComputePipelineDescriptor alloc] init];
     
-    computePipelineStateDescriptor.linkedFunctions = [[MTLLinkedFunctions alloc] init];
+    computePipelineStateDescriptor.linkedFunctions = [MTLLinkedFunctions linkedFunctions];
     computePipelineStateDescriptor.linkedFunctions.functions = linkedFunctions;
     computePipelineStateDescriptor.threadGroupSizeIsMultipleOfThreadExecutionWidth = true;
     computePipelineStateDescriptor.computeFunction = function;
@@ -144,11 +143,11 @@ createMetalRaygenKernel(id<MTLDevice> device,
                                               reflection:nullptr
                                                    error:&error];
     if (*pso == nil) {
-        NSString *api_err = [error localizedDescription];
-        std::string err_str = [api_err UTF8String];
-        metal_printf("Error creating pso \"%s\": %s", functionName, err_str.c_str());
+        *errorMsg = "Error creating pipeline \"" + std::string(functionName) + "\": " +
+            (error ? [[error localizedDescription] UTF8String] : "unknown");
     }
     
+    [function release];
     [computePipelineStateDescriptor release];
     computePipelineStateDescriptor = nil;
     return *pso != nil;
@@ -166,7 +165,8 @@ createIntersectionFunctionTables(NSArray* linkedFunctions,
     ift_desc.functionCount = linkedFunctions.count;
     *intersectFuncTable = [pso newIntersectionFunctionTableWithDescriptor:ift_desc];
     if (*intersectFuncTable == nil) {
-        metal_printf("Error creating intersection function table");
+        [ift_desc release];
+        *errorMsg = "Error creating intersection function table";
         return false;
     }
     
@@ -218,6 +218,15 @@ createMetalAccel(id<MTLDevice> context,
     [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
         /* free temp resources */
         [scratchBuf release];
+        [tempBufferToFree release];
+
+        if (command_buffer.status == MTLCommandBufferStatusError) {
+            // leave the handle nil, the caller checks it
+            [sizeBuf release];
+            [accel_uncompressed release];
+            structuresBuilding--;
+            return;
+        }
         
         /* Compact the accel structure */
         uint64_t compressed_size = *(uint64_t*)sizeBuf.contents;
@@ -235,8 +244,11 @@ createMetalAccel(id<MTLDevice> context,
             [accelEnc endEncoding];
 
             [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
-                uint64_t allocated_size = [accel allocatedSize];
-                *accelHandle = accel;
+                if (command_buffer.status == MTLCommandBufferStatusError) {
+                    [accel release];
+                } else {
+                    *accelHandle = accel;
+                }
                 [accel_uncompressed release];
                 structuresBuilding--;
             }];
@@ -349,44 +361,82 @@ createRoundCurvesGAS(id<MTLDevice> context,
                      std::vector<id<MTLAccelerationStructure>>& accels,
                      std::string* errorMsg)
 {
-    bool enableMotionBlur = false;
-
     accels.reserve(roundCurves.size());
     int accelIndex = 0;
 
     for (const auto& shape : roundCurves) {
         
         scene_rdl2::logging::Logger::info("GPU: Creating AccelStruct for GPUCurve: ", shape->mName.c_str());
+
+        const bool enableMotionBlur = shape->mMotionSamplesCount > 1;
+        const NSUInteger segmentControlPointCount = shape->mType == MTLCurveBasisLinear ? 2 : 4;
+        // Embree's round linear curves are swept spheres, the other types are open
+        const MTLCurveEndCaps endCaps =
+            shape->mType == MTLCurveBasisLinear && shape->mSubType == MTLCurveTypeRound ?
+            MTLCurveEndCapsSphere : MTLCurveEndCapsNone;
         
         MTLAccelerationStructureGeometryDescriptor *geomDesc;
 
-        MTLAccelerationStructureCurveGeometryDescriptor  *geomDescNoMotion =
+        if (enableMotionBlur) {
+            NSMutableArray<MTLMotionKeyframeData*> *controlPoints = [NSMutableArray arrayWithCapacity:2];
+            NSMutableArray<MTLMotionKeyframeData*> *radii = [NSMutableArray arrayWithCapacity:2];
+            for (int i = 0; i < 2; i++) {
+                MTLMotionKeyframeData *controlPointFrame = [MTLMotionKeyframeData data];
+                controlPointFrame.buffer = shape->mVertices.deviceptr();
+                controlPointFrame.offset = shape->mVerticesPtrs[i];
+                [controlPoints addObject:controlPointFrame];
+                MTLMotionKeyframeData *radiusFrame = [MTLMotionKeyframeData data];
+                radiusFrame.buffer = shape->mWidths.deviceptr();
+                radiusFrame.offset = shape->mWidthsPtrs[i];
+                [radii addObject:radiusFrame];
+            }
+
+            MTLAccelerationStructureMotionCurveGeometryDescriptor *geomDescMotion =
+                [MTLAccelerationStructureMotionCurveGeometryDescriptor descriptor];
+            geomDescMotion.curveType = shape->mSubType;
+            geomDescMotion.curveBasis = shape->mType;
+            geomDescMotion.curveEndCaps = endCaps;
+            geomDescMotion.controlPointBuffers = controlPoints;
+            geomDescMotion.controlPointCount = shape->mNumControlPoints;
+            geomDescMotion.controlPointStride = sizeof(float3);
+            geomDescMotion.controlPointFormat = MTLAttributeFormatFloat3;
+            geomDescMotion.segmentCount = shape->mIndices.count();
+            geomDescMotion.segmentControlPointCount = segmentControlPointCount;
+            geomDescMotion.indexBuffer = shape->mIndices.deviceptr();
+            geomDescMotion.indexType = MTLIndexTypeUInt32;
+            geomDescMotion.radiusBuffers = radii;
+            geomDescMotion.radiusStride = sizeof(float);
+            geomDesc = geomDescMotion;
+        } else {
+            MTLAccelerationStructureCurveGeometryDescriptor *geomDescNoMotion =
                 [MTLAccelerationStructureCurveGeometryDescriptor descriptor];
-
-        geomDescNoMotion.curveType = shape->mSubType;
-        geomDescNoMotion.curveBasis = shape->mType;
-
-        geomDescNoMotion.controlPointBuffer = shape->mVertices.deviceptr();
-        geomDescNoMotion.controlPointCount = shape->mNumControlPoints;
-        geomDescNoMotion.controlPointStride = sizeof(float3);
-        geomDescNoMotion.controlPointFormat = MTLAttributeFormatFloat3;
-        geomDescNoMotion.controlPointBufferOffset = 0;
-
-        geomDescNoMotion.segmentCount = static_cast<unsigned int>(shape->mIndices.count());
-        geomDescNoMotion.segmentControlPointCount = 4;
-
-        geomDescNoMotion.indexBuffer = shape->mIndices.deviceptr();
-        geomDescNoMotion.indexType = MTLIndexTypeUInt32;
-        geomDescNoMotion.indexBufferOffset = 0;
-        
-        geomDescNoMotion.radiusBuffer = shape->mWidths.deviceptr();
-        geomDescNoMotion.radiusStride = sizeof(*shape->mWidths.ptr());
-
-        geomDesc = geomDescNoMotion;
+            geomDescNoMotion.curveType = shape->mSubType;
+            geomDescNoMotion.curveBasis = shape->mType;
+            geomDescNoMotion.curveEndCaps = endCaps;
+            geomDescNoMotion.controlPointBuffer = shape->mVertices.deviceptr();
+            geomDescNoMotion.controlPointCount = shape->mNumControlPoints;
+            geomDescNoMotion.controlPointStride = sizeof(float3);
+            geomDescNoMotion.controlPointFormat = MTLAttributeFormatFloat3;
+            geomDescNoMotion.segmentCount = shape->mIndices.count();
+            geomDescNoMotion.segmentControlPointCount = segmentControlPointCount;
+            geomDescNoMotion.indexBuffer = shape->mIndices.deviceptr();
+            geomDescNoMotion.indexType = MTLIndexTypeUInt32;
+            geomDescNoMotion.radiusBuffer = shape->mWidths.deviceptr();
+            geomDescNoMotion.radiusStride = sizeof(float);
+            geomDesc = geomDescNoMotion;
+        }
 
         MTLPrimitiveAccelerationStructureDescriptor *accelDesc =
             [MTLPrimitiveAccelerationStructureDescriptor descriptor];
         accelDesc.geometryDescriptors = @[geomDesc];
+
+        if (enableMotionBlur) {
+            accelDesc.motionStartTime = 0.0f;
+            accelDesc.motionEndTime = 1.0f;
+            accelDesc.motionStartBorderMode = MTLMotionBorderModeClamp;
+            accelDesc.motionEndBorderMode = MTLMotionBorderModeClamp;
+            accelDesc.motionKeyframeCount = 2;
+        }
 
         accels.push_back(nil);
         
@@ -404,12 +454,8 @@ createRoundCurvesGAS(id<MTLDevice> context,
 
     }
 
-
-
-
     return true;
 }
-
 
 bool
 createCustomPrimitivesGAS(id<MTLDevice> context,
@@ -422,40 +468,26 @@ createCustomPrimitivesGAS(id<MTLDevice> context,
     accels.reserve(primitives.size());
     int accelIndex = 0;
 
-    std::vector<std::vector<OptixAabb>> aabbs;
-    aabbs.reserve(primitives.size());
-    int numAabbs = 0;
-    for (const auto& primitive : primitives) {
-        std::vector<OptixAabb> prim_aabbs;
-        primitive->getPrimitiveAabbs(&prim_aabbs);
-        numAabbs += prim_aabbs.size();
-        aabbs.push_back(prim_aabbs);
-    }
-    
-    /* GPU buffer */
-    id<MTLBuffer> aabbsBuf = [context
-        newBufferWithLength:numAabbs * sizeof(MTLAxisAlignedBoundingBox)
-                    options:MTLResourceStorageModeShared];
-    [aabbsBuf setLabel:@"Axis Aligned Bounding Box Buffer"];
-
     // OptixAabb should be the same size and layout as MTLAxisAlignedBoundingBox
     static_assert(sizeof(MTLAxisAlignedBoundingBox) == sizeof(OptixAabb));
-    OptixAabb *aabb_data = (OptixAabb*)[aabbsBuf contents];
 
-    MTLAccelerationStructureBoundingBoxGeometryDescriptor *geomDesc =
-        [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
-        
-    int aabbIndex = 0;
-    size_t bufferOffset = 0;
     for (const auto& primitive : primitives) {
+        std::vector<OptixAabb> aabbs;
+        primitive->getPrimitiveAabbs(&aabbs);
+
+        // released by createMetalAccel() when the build has finished
+        id<MTLBuffer> aabbsBuf = [context newBufferWithBytes:aabbs.data()
+                                                      length:aabbs.size() * sizeof(OptixAabb)
+                                                     options:MTLResourceStorageModeShared];
+        [aabbsBuf setLabel:@"Axis Aligned Bounding Box Buffer"];
+
+        MTLAccelerationStructureBoundingBoxGeometryDescriptor *geomDesc =
+            [MTLAccelerationStructureBoundingBoxGeometryDescriptor descriptor];
         geomDesc.boundingBoxBuffer = aabbsBuf;
-        geomDesc.boundingBoxBufferOffset = bufferOffset;
-        geomDesc.boundingBoxCount = aabbs[aabbIndex].size();
+        geomDesc.boundingBoxBufferOffset = 0;
+        geomDesc.boundingBoxCount = aabbs.size();
         geomDesc.boundingBoxStride = sizeof(OptixAabb);
         geomDesc.intersectionFunctionTableOffset = primitive->getFuncTableOffset();
-
-        memcpy(aabb_data + aabbIndex, aabbs[aabbIndex].data(),
-               geomDesc.boundingBoxCount * geomDesc.boundingBoxStride);
         
         MTLPrimitiveAccelerationStructureDescriptor *accelDesc =
             [MTLPrimitiveAccelerationStructureDescriptor descriptor];
@@ -473,9 +505,6 @@ createCustomPrimitivesGAS(id<MTLDevice> context,
                               errorMsg)) {
             return false;
         }
-
-        bufferOffset += geomDesc.boundingBoxCount * geomDesc.boundingBoxStride;
-        aabbIndex++;
     }
     
     return true;

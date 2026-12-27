@@ -27,6 +27,14 @@ MetalGPUPrimitiveGroup::~MetalGPUPrimitiveGroup()
     for (auto& prim : mInstances) {
         delete prim;
     }
+
+    for (auto* accels : {&mTrianglesGAS, &mTrianglesMBGAS, &mRoundCurvesGAS, &mRoundCurvesMBGAS,
+                         &mCustomPrimitivesGAS}) {
+        for (id<MTLAccelerationStructure> accel : *accels) {
+            [accel release];
+        }
+    }
+    [mTopLevelIAS release];
 }
 
 void
@@ -130,7 +138,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
 
     if (!mInstances.empty()) {
         for (size_t i = 0; i < mInstances.size(); i++) {
-            if (!mInstances[i]->build(device, queue, bottomLevelAS, structuresBuilding, errorMsg)) {
+            if (!mInstances[i]->build(device, queue, motionBlurFlags, bottomLevelAS, structuresBuilding, errorMsg)) {
                 return false;
             }
         }
@@ -141,110 +149,61 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
         usleep(1);
     }
 
+    for (const auto* accels : {&mTrianglesGAS, &mTrianglesMBGAS, &mRoundCurvesGAS, &mRoundCurvesMBGAS,
+                               &mCustomPrimitivesGAS}) {
+        for (id<MTLAccelerationStructure> accel : *accels) {
+            if (accel == nil) {
+                *errorMsg = "Unable to build an acceleration structure";
+                return false;
+            }
+        }
+    }
+
     if (!mCustomPrimitives.empty()) {
         for (auto& prim : mCustomPrimitives) {
             prim->freeHostMemory();
         }
     }
     
-    int meshIdx = 0;
-    for (auto& triMesh : mTriMeshes) {
-        AccelData instance(mTrianglesGAS[meshIdx++], userID++);
-        if (!triMesh->mIsSingleSided) {
-            instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
+    // Only primitives that can't reject a hit may skip the any hit test.
+    const auto addPrimitives = [&](const auto& prims, const std::vector<id<MTLAccelerationStructure>>& accels) {
+        for (size_t i = 0; i < prims.size(); i++) {
+            AccelData instance(accels[i], userID++);
+            if (!prims[i]->mIsSingleSided) {
+                instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
+                if (!prims[i]->mShadowLinkLights.count() && !prims[i]->mShadowLinkReceivers.count()) {
+                    instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
+                }
+            }
+            if (prims[i]->mVisibleShadow) {
+                mUserInstanceIDs.push_back(instance);
+            }
         }
-        if (!triMesh->mShadowLinkLights.count()) {
-            instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
-        }
-        if (triMesh->mVisibleShadow) {
-            mUserInstanceIDs.push_back(instance);
-        }
-    }
-    
-    int meshMBIdx = 0;
-    for (auto& triMesh : mTriMeshesMB) {
-        AccelData instance(mTrianglesMBGAS[meshMBIdx++], userID++);
-        if (!triMesh->mIsSingleSided) {
-            instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
-        }
-        if (!triMesh->mShadowLinkLights.count()) {
-            instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
-        }
-        if (triMesh->mVisibleShadow) {
-            mUserInstanceIDs.push_back(instance);
-        }
-    }
-    
-    int shapeIdx = 0;
-    for (auto& shape : mRoundCurves) {
-        AccelData instance(mRoundCurvesGAS[shapeIdx++], userID++);
-        if (!shape->mIsSingleSided) {
-            instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
-        }
-        if (!shape->mShadowLinkLights.count()) {
-            instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
-        }
-        if (shape->mVisibleShadow) {
-            mUserInstanceIDs.push_back(instance);
-        }
-    }
-    
-    int shapeMBIdx = 0;
-    for (auto& shape : mRoundCurvesMB) {
-        AccelData instance(mTrianglesMBGAS[shapeMBIdx++], userID++);
-        if (!shape->mIsSingleSided) {
-            instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
-        }
-        if (!shape->mShadowLinkLights.count()) {
-            instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
-        }
-        if (shape->mVisibleShadow) {
-            mUserInstanceIDs.push_back(instance);
-        }
-    }
+    };
+    addPrimitives(mTriMeshes, mTrianglesGAS);
+    addPrimitives(mTriMeshesMB, mTrianglesMBGAS);
+    addPrimitives(mRoundCurves, mRoundCurvesGAS);
+    addPrimitives(mRoundCurvesMB, mRoundCurvesMBGAS);
+    addPrimitives(mCustomPrimitives, mCustomPrimitivesGAS);
 
-    int primIdx = 0;
-    for (auto& prim : mCustomPrimitives) {
-        AccelData instance(mCustomPrimitivesGAS[primIdx++], userID++);
-        if (!prim->mIsSingleSided) {
-            instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
+    for (const auto& inst : mInstances) {
+        if (!inst->mGroup->mTopLevelIAS) {
+            // nothing in the referenced group casts a shadow
+            continue;
         }
-        if (!prim->mShadowLinkLights.count()) {
-            instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
-        }
-        if (prim->mVisibleShadow) {
-            mUserInstanceIDs.push_back(instance);
-        }
-    }
-
-    int numTotalMotionKeys = mUserInstanceIDs.size();
-    for (size_t i = 0; i < mInstances.size(); i++) {
-        if (mInstances[i]->mGroup->mTopLevelIAS) {
-            AccelData instance(mInstances[i]->mGroup->mTopLevelIAS, userID++);
-            mInstances[i]->mXforms[0].toOptixTransform((float*)&instance.xForm);
-            mUserInstanceIDs.push_back(instance);
+        AccelData instance(inst->mGroup->mTopLevelIAS, userID++);
+        if (inst->mHasMotionBlur) {
+            instance.motionKeys = inst->mXforms;
+            instance.numMotionKeys = MetalGPUInstance::sNumMotionKeys;
         } else {
-            size_t head = mUserInstanceIDs.size();
-            
-            mUserInstanceIDs.insert(mUserInstanceIDs.end(),
-                                    mInstances[i]->mGroup->mUserInstanceIDs.begin(),
-                                    mInstances[i]->mGroup->mUserInstanceIDs.end());
-            if (!mInstances[i]->mHasMotionBlur) {
-                // The instance's xform is specified on the Metal Instance and the child
-                // node is the top level IAS node in the referenced group.
-                for(; head < mUserInstanceIDs.size(); head++) {
-                    mInstances[i]->mXforms[0].toOptixTransform((float*)&mUserInstanceIDs[head].xForm);
-                    numTotalMotionKeys++;
-                }
-            }
-            else {
-                for(; head < mUserInstanceIDs.size(); head++) {
-                    mUserInstanceIDs[head].motionKeys = mInstances[i]->mXforms;
-                    mUserInstanceIDs[head].numMotionKeys = mInstances[i]->sNumMotionKeys;
-                    numTotalMotionKeys+=mInstances[i]->sNumMotionKeys;
-                }
-            }
+            inst->mXforms[0].toOptixTransform((float*)&instance.xForm);
         }
+        mUserInstanceIDs.push_back(instance);
+    }
+
+    size_t numTotalMotionKeys = 0;
+    for (const auto& inst : mUserInstanceIDs) {
+        numTotalMotionKeys += inst.numMotionKeys;
     }
 
     if (bottomLevelAS && mUserInstanceIDs.size()) {
@@ -276,7 +235,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
         int accelIndex = 0;
         uint32_t motionKeyIndex = 0;
         
-        bottomLevelAS->reserve(mUserInstanceIDs.size());
+        bottomLevelAS->reserve(bottomLevelAS->size() + mUserInstanceIDs.size());
         for (auto& inst : mUserInstanceIDs) {
             int currIndex = accelIndex++;
             bottomLevelAS->push_back(inst.as);
@@ -299,7 +258,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
                 desc.intersectionFunctionTableOffset = 0;
                 desc.motionTransformsCount = inst.numMotionKeys;
                 
-                if (desc.motionTransformsCount == 1) {
+                if (!inst.motionKeys) {
                     motionKeys[motionKeyIndex] = inst.xForm;
                 }
                 else {
@@ -357,16 +316,18 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
                             errorMsg)) {
             return false;
         }
+        [blas release];
             
-        // Wait for all the BLAS to complete building
+        // Wait for the IAS to complete building (this also releases instanceBuf)
         while(structuresBuilding != 0) {
             usleep(1);
         }
 
-        [instanceBuf release];
-        
-        if (motionKeysBuf) {
-            [motionKeysBuf release];
+        [motionKeysBuf release];
+
+        if (mTopLevelIAS == nil) {
+            *errorMsg = "Unable to build an instance acceleration structure";
+            return false;
         }
 
     }
