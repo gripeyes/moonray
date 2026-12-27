@@ -1184,11 +1184,7 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
         discardEncoder(encoderState);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26.0, *)) {
-            [encoderState.queue4 release];
-            [encoderState.allocator release];
-            [encoderState.commands release];
-            [encoderState.arguments release];
-            [encoderState.residency release];
+            releaseMetal4(encoderState);
         }
 #endif
         if (encoderState.mQueue) {
@@ -1247,16 +1243,7 @@ MetalGPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThrea
             discardEncoder(slot);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
             if (@available(macOS 26.0, *)) {
-                [slot.queue4 release];
-                [slot.allocator release];
-                [slot.commands release];
-                [slot.arguments release];
-                [slot.residency release];
-                slot.queue4 = nil;
-                slot.allocator = nil;
-                slot.commands = nil;
-                slot.arguments = nil;
-                slot.residency = nil;
+                releaseMetal4(slot);
             }
 #endif
         }
@@ -1581,7 +1568,7 @@ MetalGPUAccelerator::getCPUMemoryUsed() const
     for (const auto& buf : mIsOccludedBuf) bytes += buf.sizeInBytes();
     for (const auto& buf : mParamsBuf) bytes += buf.sizeInBytes();
     for (const auto& state : mEncoderStates) {
-        bytes += [state.cpuBuffer length];
+        // RenderContext already counts the bundled UMA queue.
         if (state.hits) bytes += mRaysBufSize / 2;
     }
     return bytes;
@@ -1618,6 +1605,21 @@ MetalGPUAccelerator::intersect(const uint32_t queueIdx,
 }
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+void
+MetalGPUAccelerator::releaseMetal4(CommandEncodingState& slot)
+{
+    [slot.queue4 release];
+    [slot.allocator release];
+    [slot.commands release];
+    [slot.arguments release];
+    [slot.residency release];
+    slot.queue4 = nil;
+    slot.allocator = nil;
+    slot.commands = nil;
+    slot.arguments = nil;
+    slot.residency = nil;
+}
+
 bool
 MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
 {
@@ -1633,6 +1635,11 @@ MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
         auto* resources = [[MTLResidencySetDescriptor alloc] init];
         slot.residency = [mContext newResidencySetWithDescriptor:resources error:nullptr];
         [resources release];
+        if (!slot.queue4 || !slot.allocator || !slot.commands || !slot.arguments || !slot.residency) {
+            releaseMetal4(slot);
+            scene_rdl2::logging::Logger::error("GPU: Metal 4 queue initialization failed");
+            return false;
+        }
         for (auto object : mBottomLevelAS) [slot.residency addAllocation:object];
         for (auto object : mUsedIndirectResources) [slot.residency addAllocation:object];
         [slot.residency addAllocation:mRootGroup->mTopLevelIAS];
@@ -1642,10 +1649,6 @@ MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
         [slot.residency addAllocation:mRaysBuf[index].deviceptr()];
         [slot.residency addAllocation:mIsOccludedBuf[index].deviceptr()];
         [slot.queue4 addResidencySet:slot.residency];
-    }
-    if (!slot.queue4 || !slot.allocator || !slot.commands || !slot.arguments || !slot.residency) {
-        scene_rdl2::logging::Logger::error("GPU: Metal 4 queue initialization failed");
-        return false;
     }
     if (![slot.residency containsAllocation:slot.cpuBuffer]) {
         [slot.residency addAllocation:slot.cpuBuffer];
@@ -1674,6 +1677,11 @@ MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
     __block bool success = false;
     auto done = dispatch_semaphore_create(0);
     auto* options = [[MTL4CommitOptions alloc] init];
+    if (!options || !done) {
+        [options release];
+        if (done) dispatch_release(done);
+        return false;
+    }
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
         success = feedback.error == nil;
         if (!success) {
@@ -1749,6 +1757,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // Ensure getBundledOcclRaysBufUMA was called to allocate the cpuRays pointer for this queue
     MNRY_ASSERT_REQUIRE(cpuRays == [mEncoderStates[queueIdx].cpuBuffer contents]);
 
+    mEncoderStates[queueIdx].tail = 0;
     if (!mReady.load(std::memory_order_acquire)) return false;
     if (!mRootGroup->mTopLevelIAS) {
         // nothing casts a shadow

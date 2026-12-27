@@ -236,3 +236,15 @@ GPUAccelerator::instanceIdToInstancePtr(unsigned int instanceId) const
 } // namespace moonray
 
 #endif // not MOONRAY_USE_OPTIX || MOONRAY_USE_METAL
+
+
+uint32_t
+moonray::rt::GPUAccelerator::cpuRayCount(uint32_t queueIdx) const
+{
+#if MOONRAY_USE_METAL
+    return mImpl->cpuRayCount(queueIdx);
+#else
+    (void)queueIdx;
+    return 0;
+#endif
+}

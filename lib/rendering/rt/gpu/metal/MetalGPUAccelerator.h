@@ -74,6 +74,7 @@ public:
                  const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
                  std::vector<std::string>& warnings, std::string* error);
     void setOcclusionPeer(const EmbreeAccelerator* peer) { mPeer = peer; }
+    uint32_t cpuRayCount(uint32_t index) const { return mEncoderStates[index].tail; }
     size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize() { return mRaysBufSize; }
@@ -169,6 +170,7 @@ private:
     };
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    static void releaseMetal4(CommandEncodingState& slot) API_AVAILABLE(macos(26.0));
     bool mUseMetal4 = false;
     bool dispatchMetal4(uint32_t index, uint32_t count) const API_AVAILABLE(macos(26.0));
 #endif

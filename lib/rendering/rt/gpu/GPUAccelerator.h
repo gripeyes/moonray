@@ -169,6 +169,7 @@ public:
                                    const uint32_t numRays,
                                    const size_t stride) const;
 
+    uint32_t cpuRayCount(uint32_t queueIdx) const;
     size_t getCPUMemoryUsed() const;
 
     static uint32_t getRaysBufSize();
