@@ -42,29 +42,43 @@ if (MOONRAY_USE_METAL)
     # ----------------------------------------
     # compile Metal sources to air files
     set(metalLib ${component}_metal)
+    set(srcName gpu/metal/MetalGPUPrograms.metal)
 
-    add_library(${metalLib} STATIC)
+    if(CMAKE_GENERATOR STREQUAL "Xcode")
+        add_library(${metalLib} STATIC)
 
-    set(srcName gpu/Metal/MetalGPUPrograms.metal)
+        target_sources(${metalLib}
+            PRIVATE
+                ${srcName}
+        )
+        set_source_files_properties(${srcName}
+            PROPERTIES
+                LANGUAGE METAL
+                COMPILE_FLAGS "
+                    -std=metal3.1
+                    -ffast-math
+                    -gline-tables-only
+                    -frecord-sources"
+        )
 
-    target_sources(${metalLib}
-        PRIVATE
-            ${srcName}
-    )
-    set_source_files_properties(${srcName} 
-        PROPERTIES 
-            LANGUAGE METAL
-            COMPILE_FLAGS "
-                -std=metal3.1
-                -ffast-math
-                -gline-tables-only
-                -frecord-sources"
-    )
+        set_target_properties(${metalLib}
+            PROPERTIES
+                LINKER_LANGUAGE METAL)
 
-    set_target_properties(${metalLib}
-        PROPERTIES
-            LINKER_LANGUAGE METAL)
-
+        set(metalLibFile $<TARGET_FILE_DIR:${metalLib}>/default.metallib)
+    else()
+        # CMake's METAL language needs Xcode. Other generators call the compiler.
+        set(metalLibFile ${CMAKE_CURRENT_BINARY_DIR}/default.metallib)
+        file(GLOB metalHeaders CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/metal/*.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/gpu/*.h)
+        add_custom_command(
+            OUTPUT ${metalLibFile}
+            COMMAND xcrun -sdk macosx metal -std=metal3.1 -ffast-math -gline-tables-only
+                    ${CMAKE_CURRENT_SOURCE_DIR}/${srcName} -o ${metalLibFile}
+            DEPENDS ${srcName} ${metalHeaders}
+            VERBATIM)
+        add_custom_target(${metalLib} ALL DEPENDS ${metalLibFile})
+    endif()
     add_dependencies(${component} ${metalLib})
 endif()
 
@@ -103,17 +117,17 @@ if (MOONRAY_USE_METAL)
     set_source_files_properties(gpu/GPUAccelerator.cc PROPERTIES COMPILE_FLAGS "-x objective-c++")
     target_sources(${component}
         PRIVATE
-            gpu/Metal/MetalGPUAccelerator.mm
-            gpu/Metal/MetalGPUInstance.mm
-            gpu/Metal/MetalGPUPrimitive.mm
-            gpu/Metal/MetalGPUPrimitiveGroup.mm
-            gpu/Metal/MetalGPUUtils.mm
+            gpu/metal/MetalGPUAccelerator.mm
+            gpu/metal/MetalGPUInstance.mm
+            gpu/metal/MetalGPUPrimitive.mm
+            gpu/metal/MetalGPUPrimitiveGroup.mm
+            gpu/metal/MetalGPUUtils.mm
 
-            gpu/Metal/MetalGPUAccelerator.h
-            gpu/Metal/MetalGPUInstance.h
-            gpu/Metal/MetalGPUPrimitive.h
-            gpu/Metal/MetalGPUPrimitiveGroup.h
-            gpu/Metal/MetalGPUUtils.h
+            gpu/metal/MetalGPUAccelerator.h
+            gpu/metal/MetalGPUInstance.h
+            gpu/metal/MetalGPUPrimitive.h
+            gpu/metal/MetalGPUPrimitiveGroup.h
+            gpu/metal/MetalGPUUtils.h
     )
 endif()
 
@@ -203,7 +217,7 @@ if(MOONRAY_USE_OPTIX)
 elseif(MOONRAY_USE_METAL)
     # install Metal lib files
     install(
-        FILES $<TARGET_FILE_DIR:${metalLib}>/default.metallib
+        FILES ${metalLibFile}
         DESTINATION shaders
     )
 endif()
