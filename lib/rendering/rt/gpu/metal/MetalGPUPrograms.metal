@@ -161,7 +161,6 @@ void raygen(constant MetalGPUParams &params,
         return;
     }
 
-    const moonray::rt::GPURay __gpu_device__ *ray = params.mRaysBuf + idx;
     const float __gpu_device__ *cpuRay =
         (const float __gpu_device__*)(params.mCPURays + (params.mCPURayStride * idx));
 
@@ -170,6 +169,7 @@ void raygen(constant MetalGPUParams &params,
     if (prd.regular) {
         prd.mask = reinterpret_cast<const device GPURegularRay*>(cpuRay)->mMask;
     } else {
+        const device auto* ray = params.mRaysBuf + idx;
         prd.mShadowReceiverId = ray->mShadowReceiverId;
         prd.mLightId = ray->mLightId;
     }
@@ -230,7 +230,7 @@ void raygen(constant MetalGPUParams &params,
 }
 
 kernel
-void __raygen__base(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v2__base(constant MetalGPUParams &params [[buffer(0)]],
                     acceleration_structure<instancing> accel [[buffer(1)]],
                     ift_type_base intersection_functions [[buffer(2)]],
                     const __gpu_device__ void* hgData [[buffer(3)]],
@@ -245,7 +245,7 @@ void __raygen__base(constant MetalGPUParams &params [[buffer(0)]],
 }
 
 kernel
-void __raygen__im(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v2__im(constant MetalGPUParams &params [[buffer(0)]],
                   acceleration_structure<instancing, instance_motion> accel [[buffer(1)]],
                   ift_type_im intersection_functions [[buffer(2)]],
                   const __gpu_device__ void* hgData [[buffer(3)]],
@@ -260,7 +260,7 @@ void __raygen__im(constant MetalGPUParams &params [[buffer(0)]],
 }
 
 kernel
-void __raygen__pm(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v2__pm(constant MetalGPUParams &params [[buffer(0)]],
                   acceleration_structure<instancing, primitive_motion> accel [[buffer(1)]],
                   ift_type_pm intersection_functions [[buffer(2)]],
                   const __gpu_device__ void* hgData [[buffer(3)]],
@@ -275,7 +275,7 @@ void __raygen__pm(constant MetalGPUParams &params [[buffer(0)]],
 }
 
 kernel
-void __raygen__im_pm(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v2__im_pm(constant MetalGPUParams &params [[buffer(0)]],
                      acceleration_structure<instancing, instance_motion, primitive_motion> accel [[buffer(1)]],
                      ift_type_im_pm intersection_functions [[buffer(2)]],
                      const __gpu_device__ void* hgData [[buffer(3)]],
@@ -304,10 +304,8 @@ __intersection__triangle(const __gpu_device__ void* hgData [[buffer(0)]],
                          array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = prd.regular;
-
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-
+    result.continue_search = prd.regular || !result.accept;
     return result;
 }
 
@@ -320,10 +318,8 @@ __intersection__triangle_im(const __gpu_device__ void* hgData [[buffer(0)]],
                             array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = prd.regular;
-
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-    
+    result.continue_search = prd.regular || !result.accept;
     return result;
 }
 
@@ -337,10 +333,8 @@ __intersection__triangle_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                             array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = prd.regular;
-
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-    
+    result.continue_search = prd.regular || !result.accept;
     return result;
 }
 
@@ -353,8 +347,8 @@ __intersection__triangle_im_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                                array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = prd.regular;
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
+    result.continue_search = prd.regular || !result.accept;
     return result;
 }
 

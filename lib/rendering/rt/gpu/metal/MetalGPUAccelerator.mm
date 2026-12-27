@@ -227,6 +227,7 @@ public:
         const auto pVolume = static_cast<geom::internal::VdbVolume*>(pImpl);
 
         if (!pVolume->isEmpty()) {
+            mParentGroup->mHasVdb = true;
             // Volumes are only visible for regular rays intersected in Scene::intersectVolumes()
             // so we don't need to consider them because that calls scalar Embree intersect()
             // which isn't vectorized.
@@ -1414,7 +1415,7 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
 
     // A shadow-only group cannot answer closest-hit queries. Reject the
     // entire scene when any primitive needs an unsupported Embree filter.
-    mSupportsRegular = mSharedGroups.empty() && mRootGroup->mInstances.empty() &&
+    mSupportsRegular = !mRootGroup->mHasVdb && mSharedGroups.empty() && mRootGroup->mInstances.empty() &&
         mRootGroup->mCustomPrimitives.empty() && mRootGroup->mTriMeshesMB.empty() &&
         !mRootGroup->mTriMeshes.empty() && warningMsgs.empty();
     for (const auto* mesh : mRootGroup->mTriMeshes) {
@@ -1475,7 +1476,7 @@ MetalGPUAccelerator::createPipeline(std::string* errorMsg)
         [function release];
     }
 
-    const std::string raygenName = "__raygen__" + (variant.empty() ? std::string("base") : variant.substr(1));
+    const std::string raygenName = "__raygen_v2__" + (variant.empty() ? std::string("base") : variant.substr(1));
     return createMetalRaygenKernel(mContext, mModule, linkedFunctions, raygenName.c_str(),
                                    &mRayGenPSO, errorMsg) &&
            createIntersectionFunctionTables(linkedFunctions, mRayGenPSO, &mIntersectFuncTable, errorMsg);

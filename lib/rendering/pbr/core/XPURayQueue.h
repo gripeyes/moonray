@@ -195,7 +195,7 @@ protected:
             rt::GPUAccelerator *accel = const_cast<rt::GPUAccelerator*>(fs.mGPUAccel);
 
 #ifdef __APPLE__
-            auto* gpuRays = accel->regularRayBuffer(tls->mThreadIdx, numRays);
+            auto* gpuRays = fs.mSimulationMode ? nullptr : accel->regularRayBuffer(tls->mThreadIdx, numRays);
 #else
             auto* gpuRays = arena->allocArray<rt::GPURegularRay>(numRays, CACHE_LINE_SIZE);
 #endif
