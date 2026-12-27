@@ -1095,7 +1095,7 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
         const char* request = std::getenv("MOONRAY_METAL4");
-        mUseMetal4 = request && std::string(request) == "1" &&
+        mUseMetal4 = (!request || std::string(request) == "1") &&
                      [mContext supportsFamily:MTLGPUFamilyMetal4];
         if (mUseMetal4) scene_rdl2::logging::Logger::info("GPU: Metal 4 shadow dispatch");
     }
