@@ -15,6 +15,12 @@
 #include <moonray/rendering/pbr/core/PbrTLState.h>
 #include <moonray/rendering/pbr/core/RayState.h>
 #include <moonray/rendering/pbr/core/Scene.h>
+#include <moonray/rendering/pbr/core/VolumePhase.h>
+#include <scene_rdl2/scene/rdl2/SceneContext.h>
+#include <scene_rdl2/scene/rdl2/SceneVariables.h>
+#include "WalkMedium.h"
+#include "WalkExit.h"
+#include <optional>
 #include <moonray/rendering/pbr/core/Util.h>
 #include <moonray/rendering/pbr/light/Light.h>
 #include <moonray/rendering/pbr/light/LightSet.h>
@@ -1204,39 +1210,6 @@ calculateOneSamplePDF(float NdotDir, const scene_rdl2::math::Vec3f& wo, const sc
     return oneSamplePdf;
 }
 
-// Finds where a random walk segment leaves the subsurface object.
-//
-// When resolving self intersections, surfaces of the object may overlap or be nested. shellDepth counts how
-// many of them enclose the walk, so that only the outermost surface is an exit: a point on an inner surface is
-// still buried in the object, where no light reaches it. Facing is measured against the surface the walk started
-// from, which makes the result independent of the winding of the mesh.
-bool
-intersectSubsurfaceExit(const Scene& scene, mcrt_common::ThreadLocalState* tls, Ray& ray, Intersection& isect,
-        int lobeType, bool resolveSelfIntersections, bool startIsEntering, float rayEpsilon, int& shellDepth)
-{
-    // guard against degenerate geometry
-    constexpr int maxCrossings = 64;
-    const float tfar = ray.tfar;
-
-    for (int i = 0; i < maxCrossings; ++i) {
-        if (!scene.intersectRay(tls, ray, isect, lobeType) || isect.getMaterial() == nullptr) {
-            return false;
-        }
-        if (!resolveSelfIntersections) {
-            return true;
-        }
-        shellDepth += (isect.isEntering() == startIsEntering) ? 1 : -1;
-        if (shellDepth <= 0) {
-            return true;
-        }
-        // still inside, continue behind this surface
-        ray.tnear = ray.tfar + rayEpsilon;
-        ray.tfar = tfar;
-        ray.geomID = -1;
-    }
-    return false;
-}
-
 scene_rdl2::math::Color
 PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         const Bsdf& bsdf, Subpixel &sp, const PathVertex &pv,
@@ -1269,8 +1242,26 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
     EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_SSS_INTEGRATION);
     const Scene *scene = MNRY_VERIFY(pbrTls->mFs->mScene);
     // volume coefficient for scatter event sampling and transmittance
-    const scene_rdl2::math::Color albedo = volumeSubsurface.getAlbedo();
-    const scene_rdl2::math::Color sigmaT = volumeSubsurface.getSigmaT();
+    const int mode = volumeSubsurface.getWalkMode();
+    const bool controlled = mode != 0;
+    scene_rdl2::math::Color albedo = volumeSubsurface.getAlbedo();
+    scene_rdl2::math::Color sigmaT = volumeSubsurface.getSigmaT();
+    float g = 0.f;
+    float offsetLimit = sHitEpsilonStart;
+    if (controlled) {
+        const auto& vars = scene->getRdlSceneContext()->getSceneVariables();
+        const float meters = vars.get(scene_rdl2::rdl2::SceneVariables::sSceneScaleKey);
+        for (int c = 0; c < 3; ++c) {
+            const auto medium = makeWalkMedium(volumeSubsurface.getScatteringColor()[c],
+                                               volumeSubsurface.getScatteringRadius()[c],
+                                               meters, volumeSubsurface.getAnisotropy(), mode == 2);
+            sigmaT[c] = medium.extinction;
+            albedo[c] = medium.albedo;
+            g = medium.g;
+            offsetLimit = std::min(offsetLimit, .0001f / medium.extinction);
+        }
+    }
+    const VolumePhase phase(g);
     const scene_rdl2::math::Color sigmaS = sigmaT * albedo;
 
     // Dwivedi Sampling Params
@@ -1305,6 +1296,16 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
     // Otherise it darkens the SSS somewhat a bit when the specular factor of
     // the "top" lobe is in the 0.2 .. 0.7 range.
     const Fresnel* transmissionFresnel = nullptr;
+    // The top lobes already take their share on entry. Only redistribute
+    // escaping light over directions, preserving the cosine-weighted flux.
+    std::optional<DielectricFresnel> boundary;
+    std::optional<OneMinusRoughFresnel> escape;
+    if (controlled && volumeSubsurface.getExitIor() > 1.f && std::isfinite(volumeSubsurface.getExitRoughness())) {
+        boundary.emplace(1.f, std::min(2.5f, volumeSubsurface.getExitIor()));
+        escape.emplace(&*boundary, std::clamp(volumeSubsurface.getExitRoughness(), 0.f, 1.f));
+        transmissionFresnel = &*escape;
+        fresnel /= walkExitFlux(*escape);
+    }
 
     // Make sure we do all local sss sampling with input sequenceID, which will
     // get incremented in the process.
@@ -1358,6 +1359,12 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
             SequenceType::RussianRouletteBsdf,
             s, sssSampleID));
 #endif
+        if (controlled) {
+            // Consecutive bounces require independent conditional samples.
+            directionSamples.setUsePseudoRandom(true);
+            channelSamples.setUsePseudoRandom(true);
+            distanceSamples.setUsePseudoRandom(true);
+        }
         // setup initial path throughput
         scene_rdl2::math::Color pt = volumeSubsurface.getScale() * pv.pathThroughput *
                 fresnel / nSubsurfaceSample;
@@ -1416,7 +1423,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         // https://link.springer.com/content/pdf/10.1007%2F978-1-4842-4427-2_6.pdf has more insight on this
         // TODO: do the random walk in volumesubsurface space so we can reduce precision loss even further when camera is 
         // far away. this involves generating a BVH with just the volume subsurface at render prep time.   
-        const float walkEpsilon = scene_rdl2::math::min(rayEpsilon, sHitEpsilonStart);
+        const float walkEpsilon = scene_rdl2::math::min(rayEpsilon, offsetLimit);
         scene_rdl2::math::Vec3f org = isect.getP() - isect.getNg() * walkEpsilon;
         bool reachSurface = false;
         scene_rdl2::math::Vec3f pOut, nOut;
@@ -1424,7 +1431,9 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
 
         // ZERO Scatter Integrator
         // Direct Transmission Events using mZeroScatterSigmaT
-        constexpr size_t maxZeroScatterEvents = 1;
+        // Controlled media sample both ballistic and scattered paths from
+        // the same extinction. Do not add a second Beer term.
+        const size_t maxZeroScatterEvents = controlled ? 0 : 1;
         for (size_t nScatter = 0; nScatter < maxZeroScatterEvents; ++nScatter) {
             if (isBlack(pt)) {
                 break;
@@ -1555,7 +1564,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         // set a maximum scattering depth in case we go into
         // infinite random walk (due to bad geometry setup)
         // the hardcoded number is mentioned in Pixar's memo
-        constexpr size_t maxScatterEvents = 256;
+        const size_t maxScatterEvents = controlled ? 4096 : 256;
         bool hadScatterEvent = false;
         int shellDepth = 1;
         for (size_t nScatter = 0; nScatter < maxScatterEvents; ++nScatter) {
@@ -1570,7 +1579,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
             // Dwivedi Sampling, but in our tests (0.1f, 0.9f) seems to
             // work best after a couple of steps inside. Starting Dwivedi
             // at the first steps seems to result in much less saturated results
-            phaseSamplingWeight = (nScatter > 1) ? 0.1f : 1.0f;
+            phaseSamplingWeight = (!controlled && nScatter > 1) ? 0.1f : 1.0f;
 
             // sample the next scattering event based on path throughput and sigmaT
             // Sample between RGB
@@ -1587,11 +1596,16 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
             // Dwivedi Distance Sampling - take larger steps when going back
             // towards the normal
             // Ref "Improved Dwivedi Sampling" Eqn 13
-            scene_rdl2::math::Color sigmaTPrime = sigmaT*(1.0f - NdotDir / dwivediV0);
+            scene_rdl2::math::Color sigmaTPrime = controlled ? sigmaT : sigmaT*(1.0f - NdotDir / dwivediV0);
             scene_rdl2::math::Color pdfDistance, pdfDistanceDwivedi;
-            float tfar = sampleDistanceMultiScatter(sigmaT, sigmaTPrime,
-                channelSamplingWeights, chIndex, uDistance, NdotDir, dwivediV0,
-                choseDwivediSampling, tr, pdfDistance, pdfDistanceDwivedi);
+            float tfar;
+            if (controlled) {
+                tfar = walkFlight(uDistance, sigmaT[chIndex]);
+            } else {
+                tfar = sampleDistanceMultiScatter(sigmaT, sigmaTPrime,
+                    channelSamplingWeights, chIndex, uDistance, NdotDir, dwivediV0,
+                    choseDwivediSampling, tr, pdfDistance, pdfDistanceDwivedi);
+            }
 
             // setup random walk ray
             Ray sssRay(org, dir, 0.0f, tfar, time);
@@ -1606,7 +1620,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
             if (intersectSubsurfaceExit(*scene, pbrTls->mTopLevelTls, sssRay, isectOut, lobeType,
                     volumeSubsurface.resolveSelfIntersections(), isect.isEntering(), walkEpsilon, shellDepth)) {
                 // update throughput
-                if (hadScatterEvent == false) {
+                if (!controlled && !hadScatterEvent) {
                     // we've already accounted for zero scattering in the loop above.
                     // we should not count this sample because the sigmaT here is not
                     // calibrated for zeroScatter and will cause hue-shifts for thin geo.
@@ -1618,7 +1632,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                 reachSurface = true;
 
                 // transmittance per dwivedi sampling
-                scene_rdl2::math::Color trp = exp(-sigmaTPrime*sssRay.tfar);
+                scene_rdl2::math::Color trp = controlled ? tr : exp(-sigmaTPrime*sssRay.tfar);
 
                 // the pdf of tfar sample from the intersection point
                 // see pbrt3
@@ -1632,6 +1646,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                         pt[1] * normalization * (phaseSamplingWeight*tr[1] +(1.0f-phaseSamplingWeight)*trp[1])+
                         pt[2] * normalization * (phaseSamplingWeight*tr[2] +(1.0f-phaseSamplingWeight)*trp[2]);
 
+                if (controlled && !(pdfSurf > 0.f)) { reachSurface = false; pt = scene_rdl2::math::sBlack; break; }
                 pt *= tr / pdfSurf;
 
                 pOut = isectOut.getP();
@@ -1682,6 +1697,21 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                 hadScatterEvent = true;
                 org = sssRay.org + tfar * sssRay.dir;
 
+                if (controlled) {
+                    // Same channel mixture for distance sampling and evaluation.
+                    // HG is sampled exactly so the phase and its PDF cancel.
+                    tr = exp(-sigmaT * tfar);
+                    const auto density = sigmaT * tr;
+                    const float pdf = channelSamplingWeights.r * density.r +
+                                      channelSamplingWeights.g * density.g +
+                                      channelSamplingWeights.b * density.b;
+                    if (!(pdf > 0.f)) { pt = scene_rdl2::math::sBlack; break; }
+                    pt *= (density * albedo) / pdf;
+                    directionSamples.getSample(&uDir[0], pv.nonMirrorDepth);
+                    dir = phase.sample(-sssRay.dir, uDir[0], uDir[1]);
+                    continue;
+                }
+
                 pt *= tr*sigmaS;
                 pt *= scene_rdl2::math::sOneOverFourPi; // using isotropic phase function
                 // Sample scattering direction
@@ -1725,15 +1755,20 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         // zero-scattering
         // Reminder: we distinguish between zero and multi scatter to avoid
         // hue shifts
-        if (hadScatterEvent) {
+        if (controlled || hadScatterEvent) {
             // count the sample if multi-scatter
             samplesEvaluated += 1;
         }
 
+        // An open shell or a very long conservative walk can exhaust the
+        // safety budget. Keep only the residual throughput at the entry
+        // point. Never read an uninitialized exit or renormalize lost rays.
         if (!reachSurface) {
-            // the sample never reached the surface
-            continue;
+            if (!controlled || isBlack(pt)) continue;
+            pOut = isect.getP();
+            nOut = nIn;
         }
+        const auto& exitHit = reachSurface ? isectOut : isect;
 
         // used for subsurface material aovs
         ssAov += pt;
@@ -1747,7 +1782,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         lobeLocal.setLightSet(nullptr);  // for volumeSubsurface: no bssrdf and no bsdf lobe, can't do anything
         lobeLocal.setLabel(volumeSubsurface.getLabel()); // disambiguate LPE label when multiple bssrdfs/volumeSubsurfaces exist
         radiance += computeRadianceSubsurfaceSample(
-            pbrTls, bsdf, sp, pv, ray, isectOut.getdNdx(), isectOut.getdNdy(),
+            pbrTls, bsdf, sp, pv, ray, exitHit.getdNdx(), exitHit.getdNdy(),
             pt, transmissionFresnel, lightSet, lobeLocal, sliceLocal, pOut, nOut,
             nSubsurfaceSample, 1, s, doIndirect,  rayEpsilon, shadowRayEpsilon,
             sequenceID, sequenceID, true, aovs, isect, Rdl2LightSetList());
@@ -1757,7 +1792,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
     // Radiance tweak added by Priyamvad as part of his work for MOONRAY-2049.
     // However, this led to a bug, MOONRAY-3352, since he didn't do the corresponding thing for the aovs,
     // causing a mismatch. This is now fixed - details below.
-    if (samplesEvaluated > 0 && samplesEvaluated < nSubsurfaceSample) {
+    if (!controlled && samplesEvaluated > 0 && samplesEvaluated < nSubsurfaceSample) {
         // Only divide for the valid samples evaluated
         // Helps with geometry with holes in it, like eyeballs, where a
         // few samples can potentially not reach the surface.

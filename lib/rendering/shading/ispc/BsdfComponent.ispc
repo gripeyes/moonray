@@ -804,6 +804,11 @@ RandomWalkSubsurface_init(
         const uniform TraceSet * uniform traceSet,
         const uniform intptr_t evalNormalFn)
 {
+    me.mWalkScale = sWhite;
+    me.mWalkMode = 0;
+    me.mAnisotropy = 0.f;
+    me.mExitIor = 1.f;
+    me.mExitRoughness = 0.f;
     me.mN                           = N;
     me.mAlbedo                      = albedo;
     me.mRadius                      = radius;

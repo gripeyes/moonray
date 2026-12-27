@@ -813,8 +813,9 @@ public:
     {
         // Switch to Lambertian diffuse if max_subsurface_per_path has been reached
         if (!mState.isSubsurfaceAllowed()) {
-            LambertianBRDF diffuse(component.getN(),
-                                   component.getAlbedo());
+            const auto albedo = component.getWalkMode()
+                    ? component.getAlbedo() * component.getWalkScale() : component.getAlbedo();
+            LambertianBRDF diffuse(component.getN(), albedo);
             addComponent(diffuse,
                          weight,
                          combineBehavior,
@@ -831,8 +832,14 @@ public:
                                              component.getEvalNormalFn(),
                                              component.getN(),
                                              component.getResolveSelfIntersections());
+        if (component.getWalkMode()) {
+            bssrdf->setWalkInputs(component.getAlbedo(), component.getRadius());
+            bssrdf->setWalkControls(component.getWalkMode(), component.getAnisotropy(),
+                                    component.getExitIor(), component.getExitRoughness());
+        }
 
         scene_rdl2::math::Color scale(weight);
+        if (component.getWalkMode()) scale *= component.getWalkScale();
 
         if (isUnder(combineBehavior)) {
             // account for the non-dielectric lobes above

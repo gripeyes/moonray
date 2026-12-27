@@ -27,6 +27,25 @@ ISPC_UTIL_TYPEDEF_STRUCT(VolumeSubsurface, VolumeSubsurfacev);
 class VolumeSubsurface
 {
 public:
+    // 0 retains the original scene-unit mapping. 1 uses apparent albedo
+    // and diffusion length, 2 uses single-scatter albedo and mean free path.
+    void setWalkControls(int mode, float g, float ior, float roughness)
+    {
+        mWalkMode = mode;
+        mAnisotropy = g;
+        mExitIor = ior;
+        mExitRoughness = roughness;
+    }
+    void setWalkInputs(const scene_rdl2::math::Color& albedo, const scene_rdl2::math::Color& distanceMm)
+    {
+        mScatteringColor = albedo;
+        mScatteringRadius = distanceMm;
+    }
+    int getWalkMode() const { return mWalkMode; }
+    float getAnisotropy() const { return mAnisotropy; }
+    float getExitIor() const { return mExitIor; }
+    float getExitRoughness() const { return mExitRoughness; }
+
     enum Property {
         PROPERTY_NONE         = 0,
         PROPERTY_COLOR        = 1 << 0,
@@ -143,6 +162,10 @@ public:
     }
 
 private:
+    int mWalkMode = 0;
+    float mAnisotropy = 0.f;
+    float mExitIor = 1.f;
+    float mExitRoughness = 0.f;
     // user specified albedo color
     // (the multiple scattering integration result on semi-infinite slab case)
     scene_rdl2::math::Color mScatteringColor;

@@ -940,7 +940,12 @@ struct RandomWalkSubsurface
     varying Vec3f   mN;
     varying Color   mAlbedo;
     varying Color   mRadius;
-    varying float   mCreaseAttenuation;
+    varying float mCreaseAttenuation;
+    varying Color mWalkScale;
+    varying int mWalkMode;
+    varying float mAnisotropy;
+    varying float mExitIor;
+    varying float mExitRoughness;
     uniform bool    mResolveSelfIntersections;
     const uniform Material * uniform  mMaterial;
     const uniform TraceSet * uniform  mTraceSet;

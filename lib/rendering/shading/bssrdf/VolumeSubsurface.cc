@@ -149,6 +149,10 @@ VolumeSubsurface::VolumeSubsurface(scene_rdl2::alloc::Arena *arena,
         setTransmissionFresnel(createFresnel(arena, volumeSubsurfacev.mFresnel, lane));
     }
 
+    mWalkMode = volumeSubsurfacev.mWalkMode[lane];
+    mAnisotropy = volumeSubsurfacev.mAnisotropy[lane];
+    mExitIor = volumeSubsurfacev.mExitIor[lane];
+    mExitRoughness = volumeSubsurfacev.mExitRoughness[lane];
     mScatteringColor = colorvToColor(volumeSubsurfacev.mScatteringColor, lane);
     mScatteringRadius = colorvToColor(volumeSubsurfacev.mScatteringRadius, lane);
     mCreaseAttenuation = volumeSubsurfacev.mCreaseAttenuation[lane];
