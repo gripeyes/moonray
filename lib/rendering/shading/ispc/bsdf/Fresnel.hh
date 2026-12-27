@@ -32,7 +32,8 @@
     HVD_REAL_PTR(const Fresnel *, mTopFresnel)
 
 #define ONE_MINUS_VELVET_FRESNEL_MEMBERS                \
-    HVD_MEMBER(float, mRoughness)
+    HVD_MEMBER(float, mRoughness);                            \
+    HVD_MEMBER(int, mUseLtc)
 
 #define ONE_MINUS_ROUGH_FRESNEL_MEMBERS                             \
     HVD_REAL_PTR(const Fresnel *, mTopFresnel);                     \

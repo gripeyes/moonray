@@ -264,6 +264,9 @@ public:
 
     ~FlatDiffuseBRDF() override {}
 
+    void setUseEon(bool enabled) { mUseEon = enabled; }
+    bool getUseEon() const { return mUseEon; }
+
     finline float getTerminatorShift()    const { return mTerminatorShift; }
     finline float getFlatness()           const { return mFlatness; }
     finline float getFlatnessFalloff()    const { return mFlatnessFalloff; }
@@ -272,6 +275,7 @@ private:
     float mTerminatorShift;
     float mFlatness;
     float mFlatnessFalloff;
+    bool mUseEon = false;
 };
 
 // Represents a stand-alone mirror-smooth reflection,
@@ -1024,6 +1028,9 @@ public:
 
     ~VelvetBRDF() override {}
 
+    void setUseLtc(bool enabled) { mUseLtc = enabled; }
+    bool getUseLtc() const { return mUseLtc; }
+
     finline const scene_rdl2::math::Vec3f& getN()       const { return mN; };
     finline float              getRoughness()           const { return mRoughness; }
     finline const scene_rdl2::math::Color& getColor()   const { return mColor; }
@@ -1034,6 +1041,7 @@ private:
     float           mRoughness;
     scene_rdl2::math::Color     mColor;
     bool            mUseAbsorbingFibers;
+    bool mUseLtc = false;
 };
 
 class EyeCausticBRDF : public BsdfComponent

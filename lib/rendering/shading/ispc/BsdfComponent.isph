@@ -901,6 +901,7 @@ struct FlatDiffuseBRDF
     const varying Iridescence * uniform mIridescence;
     varying float mFlatness;
     varying float mFlatnessFalloff;
+    varying bool mUseEon;
 };
 
 struct OrenNayarBRDF
@@ -961,6 +962,7 @@ struct VelvetBRDF
     varying float   mRoughness;
     varying Color   mColor;
     varying bool    mUseAbsorbingFibers;
+    varying bool mUseLtc;
     const varying Iridescence * uniform mIridescence;
 };
 

@@ -174,7 +174,7 @@ public:
                                 c.b));
         }
         mOneMinusFresnel =
-            arena->allocWithArgs<OneMinusVelvetFresnel>(velvet.getRoughness());
+            arena->allocWithArgs<OneMinusVelvetFresnel>(velvet.getRoughness(), velvet.getUseLtc());
 
         mOneMinusFresnel->setWeight(weight);
     }

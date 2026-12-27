@@ -1743,6 +1743,8 @@ BsdfBuilder_addFlatDiffuseBRDF(
                              brdf.mFlatnessFalloff,
                              true); // true for reflection, false for transmission
 
+    ((varying FlatDiffuseBsdfLobe * uniform) lobe)->mUseEon = brdf.mUseEon;
+
     if (me.mPreventLightCulling) {
         // Force lobe to be "spherical" to prevent culling
         // when light sample is on backside
@@ -2107,6 +2109,12 @@ BsdfBuilder_addVelvetBRDF(
                               brdf.mN,
                               brdf.mRoughness,
                               brdf.mColor);
+
+    if (brdf.mUseLtc) {
+        varying FabricVelvetBsdfLobe * uniform velvet = (varying FabricVelvetBsdfLobe * uniform) lobe;
+        velvet->mUseLtc = true;
+        velvet->mRoughness = clamp(brdf.mRoughness, 0.f, 1.f);
+    }
 
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 

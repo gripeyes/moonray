@@ -6,6 +6,7 @@
 /// $Id$
 ///
 
+#include <moonray/rendering/shading/bsdf/LtcSheen.h>
 #include "BsdfFabric.h"
 #include "VelvetAlbedo.h"
 
@@ -58,6 +59,16 @@ FabricVelvetBsdfLobe::eval(const BsdfSlice &slice,
     const float cosThetaWo = scene_rdl2::math::dot(N, slice.getWo());
     if (cosThetaWo <= sEpsilon) return scene_rdl2::math::sBlack;
 
+    if (mUseLtc) {
+        const Vec3f t = cross(N, slice.getWo());
+        const Vec3f x = dot(t, t) > 1.e-12f ? normalize(cross(t, N)) : mFrame.getX();
+        float density;
+        const float f = ltcEval(cosThetaWo, cosThetaWi, dot(x, wi), mRoughness, density);
+        if (pdf) *pdf = density;
+        return computeScaleAndFresnel(cosThetaWo) * mColor * f *
+               (slice.getIncludeCosineTerm() ? cosThetaWi : 1.f);
+    }
+
     Vec3f H;
     if (!computeNormalizedHalfVector(slice.getWo(), wi, H)) {
         return sBlack;
@@ -94,6 +105,16 @@ FabricVelvetBsdfLobe::sample(const BsdfSlice &slice,
                        float &pdf) const
 {
     // cosine-weighted hemisphere sampling
+    if (mUseLtc) {
+        const Vec3f& n = mFrame.getN();
+        const float mu = dot(n, slice.getWo());
+        const Vec3f t = cross(n, slice.getWo());
+        const Vec3f x = dot(t, t) > 1.e-12f ? normalize(cross(t, n)) : mFrame.getX();
+        float u, v, w;
+        ltcSample(mu, mRoughness, r1, r2, u, v, w);
+        wi = u * x + v * cross(n, x) + w * n;
+        return eval(slice, wi, &pdf);
+    }
     wi = mFrame.localToGlobal(sampleLocalHemisphereCosine(r1, r2));
     return eval(slice, wi, &pdf);
 }
@@ -104,7 +125,7 @@ FabricVelvetBsdfLobe::albedo(const BsdfSlice &slice) const
 {
     float cosThetaWo = scene_rdl2::math::max(dot(mFrame.getN(), slice.getWo()), 0.0f);
     return (computeScaleAndFresnel(cosThetaWo) * mColor *
-            VelvetAlbedo::at(cosThetaWo, mRoughness));
+            (mUseLtc ? ltcAlbedo(cosThetaWo, mRoughness) : VelvetAlbedo::at(cosThetaWo, mRoughness)));
 }
 
 // no surface curvature required (similar to the hair lobe derivatives)

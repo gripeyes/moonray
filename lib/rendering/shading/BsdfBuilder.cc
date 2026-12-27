@@ -658,6 +658,8 @@ public:
                 component.getFlatnessFalloff(),
                 true); // true for reflection, false for transmission
 
+        static_cast<FlatDiffuseBsdfLobe*>(lobe)->setUseEon(component.getUseEon());
+
         if (mPreventLightCulling) {
             // Force lobe to be "spherical" to prevent culling
             // when light sample is on backside
@@ -2155,6 +2157,10 @@ public:
                     component.getN(),
                     component.getRoughness(),
                     component.getColor());
+
+        if (component.getUseLtc()) {
+            static_cast<FabricVelvetBsdfLobe*>(lobe)->setLtcRoughness(component.getRoughness());
+        }
 
         lobe = handleIridescence(lobe, component.getIridescence());
 

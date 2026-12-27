@@ -279,6 +279,7 @@ VelvetAttenuator_init(
     varying OneMinusVelvetFresnel * uniform fresnel = (varying OneMinusVelvetFresnel * uniform)
         Arena_alloc(arena, sizeof(varying OneMinusVelvetFresnel));
     OneMinusVelvetFresnel_init(fresnel, velvet.mRoughness, weight);
+    fresnel->mUseLtc = velvet.mUseLtc ? 1 : 0;
 
     LobeAttenuator_init((varying LobeAttenuator * uniform) me,
                         velvet.mN,

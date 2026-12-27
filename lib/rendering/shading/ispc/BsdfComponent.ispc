@@ -732,6 +732,7 @@ FlatDiffuseBRDF_init(
     me.mRoughness       = roughness;
     me.mTerminatorShift = terminatorShift;
     me.mFlatness        = flatness;
+    me.mUseEon = false;
     me.mFlatnessFalloff = flatnessFalloff;
 }
 
@@ -839,6 +840,7 @@ VelvetBRDF_init(
     me.mN                   = N;
     me.mRoughness           = roughness;
     me.mColor               = color;
+    me.mUseLtc = false;
     me.mUseAbsorbingFibers  = useAbsorbingFibers;
     me.mIridescence         = iridescence;
 }
