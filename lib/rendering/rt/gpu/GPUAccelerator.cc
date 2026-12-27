@@ -55,12 +55,17 @@ GPUAccelerator::getGPUDeviceName() const
     return mImpl->getGPUDeviceName();
 }
 
-void
+bool
 GPUAccelerator::intersect(const uint32_t queueIdx,
                           const uint32_t numRays,
                           const GPURay* rays) const
 {
+#ifdef MOONRAY_USE_METAL
+    return mImpl->intersect(queueIdx, numRays, rays);
+#else
     mImpl->intersect(queueIdx, numRays, rays);
+    return true;
+#endif
 }
 
 GPURayIsect*
@@ -171,11 +176,12 @@ GPUAccelerator::getGPUDeviceName() const
     return "";
 }
 
-void
+bool
 GPUAccelerator::intersect(const uint32_t /*queueIdx*/,
                           const uint32_t /*numRays*/,
                           const GPURay* /*rays*/) const
 {
+    return false;
 }
 
 GPURayIsect*

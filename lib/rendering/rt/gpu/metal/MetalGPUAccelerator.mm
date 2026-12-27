@@ -1595,12 +1595,12 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
     return [state.cpuBuffer contents];
 }
 
-void
+bool
 MetalGPUAccelerator::intersect(const uint32_t queueIdx,
                                const uint32_t numRays,
                                const GPURay* rays) const
 {
-    // not yet implemented
+    return false;
 }
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000

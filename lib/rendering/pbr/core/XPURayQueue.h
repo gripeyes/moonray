@@ -26,7 +26,7 @@ public:
                                void *userData);
 
     // The GPU handler that calls the GPU
-    typedef void (*GPUHandler)(mcrt_common::ThreadLocalState *tls,
+    typedef bool (*GPUHandler)(mcrt_common::ThreadLocalState *tls,
                                unsigned numRays,
                                RayState **entryData,
                                const rt::GPURay *gpuRays,
@@ -217,7 +217,7 @@ protected:
             }
 
             ++tls->mHandlerStackDepth;
-            (*mGPUQueueHandler)(tls,
+            const bool consumed = (*mGPUQueueHandler)(tls,
                                 numRays,
                                 entries,
                                 gpuRays,
@@ -225,7 +225,8 @@ protected:
             MNRY_ASSERT(tls->mHandlerStackDepth > 0);
             --tls->mHandlerStackDepth;
 
-        } else
+            if (consumed) return numRays;
+        }
 #endif // __APPLE__
         {
             // There's too many threads using the GPU, and we would need to wait

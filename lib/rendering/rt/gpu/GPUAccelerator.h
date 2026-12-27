@@ -146,7 +146,7 @@ public:
     // each CPU-side thread that is submitting rays to the GPU has a separate
     // queue on the GPU.  This allows multiple CPU threads to use the GPU independently.
 
-    void intersect(const uint32_t queueIdx,
+    bool intersect(const uint32_t queueIdx,
                    const uint32_t numRays,
                    const GPURay* rays) const;
 

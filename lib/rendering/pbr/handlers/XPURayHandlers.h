@@ -10,8 +10,8 @@
 namespace moonray {
 namespace pbr {
 
-// Unlocks the mutex when we're done with the GPU
-void xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
+// False means no ray or statistic has been committed.
+bool xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                          unsigned numRayStates,
                          RayState **rayStates,
                          const rt::GPURay *gpuRays,

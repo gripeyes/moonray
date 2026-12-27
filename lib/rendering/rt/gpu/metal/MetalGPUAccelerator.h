@@ -44,7 +44,7 @@ public:
 
     std::string getGPUDeviceName() const;
 
-    void intersect(const uint32_t queueIdx,
+    bool intersect(const uint32_t queueIdx,
                    const uint32_t numRays,
                    const GPURay* rays) const;
 

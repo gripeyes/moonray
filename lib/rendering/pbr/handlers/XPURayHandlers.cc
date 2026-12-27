@@ -132,7 +132,7 @@ processGPUOcclusionResults(pbr::TLState *pbrTls,
 }
 
 
-void
+bool
 xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                     unsigned numEntries,
                     RayState **rayStates,
@@ -161,22 +161,25 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
     // Perform all intersection checks.
     if (numEntries) {
 
-        pbrTls->mStatistics.addToCounter(STATS_INTERSECTION_RAYS, numEntries);
-        pbrTls->mStatistics.addToCounter(STATS_BUNDLED_INTERSECTION_RAYS, numEntries);
-        pbrTls->mStatistics.addToCounter(STATS_BUNDLED_GPU_INTERSECTION_RAYS, numEntries);
-
         rt::GPUAccelerator *accel = const_cast<rt::GPUAccelerator*>(fs.mGPUAccel);
 
+        bool succeeded;
         threadsUsingGPU++;
         {
             EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_GPU_INTERSECTION);
 
             // Call the GPU and wait for it to finish processing these rays.
-            accel->intersect(tls->mThreadIdx, numEntries, gpuRays);
+            succeeded = accel->intersect(tls->mThreadIdx, numEntries, gpuRays);
         }
         threadsUsingGPU--;
 
+        if (!succeeded) return false;
         rt::GPURayIsect* isects = accel->getOutputIsectBuf(tls->mThreadIdx);
+
+        if (!isects) return false;
+        pbrTls->mStatistics.addToCounter(STATS_INTERSECTION_RAYS, numEntries);
+        pbrTls->mStatistics.addToCounter(STATS_BUNDLED_INTERSECTION_RAYS, numEntries);
+        pbrTls->mStatistics.addToCounter(STATS_BUNDLED_GPU_INTERSECTION_RAYS, numEntries);
 
         for (unsigned i = 0; i < numEntries; ++i) {
             RayState *rs = rayStates[i];
@@ -310,7 +313,7 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
         rs.mVolumeSurfaceT = volumeSurfaceT;
     }
 
-    CHECK_CANCELLATION(pbrTls, return);
+    CHECK_CANCELLATION(pbrTls, return true);
 
     // heat maps
     MCRT_COMMON_CLOCK_CLOSE();
@@ -615,7 +618,7 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
 
             pbrTls->addRadianceQueueEntries(numMisses, radiances);
 
-            CHECK_CANCELLATION(pbrTls, return);
+            CHECK_CANCELLATION(pbrTls, return true);
         }
     }
 
@@ -661,13 +664,14 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
         shading::ShadeQueue *shadeQueue = MNRY_VERIFY(currEntry->mMaterial->getShadeQueue(numaNodeId));
         shadeQueue->addEntries(tls, numShadeEntries, shadeEntries, arena);
 
-        CHECK_CANCELLATION(pbrTls, return);
+        CHECK_CANCELLATION(pbrTls, return true);
 
         // Free up entry memory from arena.
         arena->setPtr(memBookmark);
 
         currEntry = spanEnd;
     }
+    return true;
 }
 
 bool
