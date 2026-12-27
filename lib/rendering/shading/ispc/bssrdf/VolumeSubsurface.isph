@@ -27,6 +27,7 @@ struct VolumeSubsurface
     varying float mAnisotropy;
     varying float mExitIor;
     varying float mExitRoughness;
+    varying intptr_t mWalkInterior;
     // volume extinction coefficient (sigmaT = sigmaA + sigmaS)
     varying Color mSigmaT;
     // extinction coeff for exiting the surface without scattering inside

@@ -812,6 +812,7 @@ RandomWalkSubsurface_init(
     me.mAnisotropy = 0.f;
     me.mExitIor = 1.f;
     me.mExitRoughness = 0.f;
+    me.mWalkInterior = 0;
     me.mN                           = N;
     me.mAlbedo                      = albedo;
     me.mRadius                      = radius;

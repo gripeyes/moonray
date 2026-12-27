@@ -2224,6 +2224,7 @@ BsdfBuilder_addRandomWalkSubsurface(
         volume->mAnisotropy = sss.mAnisotropy;
         volume->mExitIor = sss.mExitIor;
         volume->mExitRoughness = sss.mExitRoughness;
+        volume->mWalkInterior = sss.mWalkInterior;
     }
 
     varying Color scale = Color_ctor(weight);

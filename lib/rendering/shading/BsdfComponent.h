@@ -976,6 +976,8 @@ private:
     scene_rdl2::rdl2::EvalNormalFunc mEvalNormalFn;
 };
 
+struct WalkInterior;
+
 class RandomWalkSubsurface : public BsdfComponent
 {
 public:
@@ -988,6 +990,8 @@ public:
         mExitIor = ior;
         mExitRoughness = roughness;
     }
+    void setWalkInterior(const WalkInterior* interior) { mWalkInterior = interior; }
+    const WalkInterior* getWalkInterior() const { return mWalkInterior; }
     void setWalkScale(const scene_rdl2::math::Color& scale) { mWalkScale = scale; }
     const scene_rdl2::math::Color& getWalkScale() const { return mWalkScale; }
     int getWalkMode() const { return mWalkMode; }
@@ -1023,6 +1027,7 @@ private:
     float mAnisotropy = 0.f;
     float mExitIor = 1.f;
     float mExitRoughness = 0.f;
+    const WalkInterior* mWalkInterior = nullptr;
     const scene_rdl2::math::Vec3f &mN;
     const scene_rdl2::math::Color &mAlbedo;
     const scene_rdl2::math::Color &mRadius;

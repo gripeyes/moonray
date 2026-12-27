@@ -903,6 +903,7 @@ public:
             bssrdf->setWalkInputs(component.getAlbedo(), component.getRadius());
             bssrdf->setWalkControls(component.getWalkMode(), component.getAnisotropy(),
                                     component.getExitIor(), component.getExitRoughness());
+            bssrdf->setWalkInterior(component.getWalkInterior());
         }
 
         scene_rdl2::math::Color scale(weight);

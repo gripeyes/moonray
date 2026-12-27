@@ -32,6 +32,7 @@ VolumeSubsurface_init(varying VolumeSubsurface * uniform bssrdf,
                       const uniform TraceSet * uniform traceSet)
 {
     bssrdf->mWalkMode = 0;
+    bssrdf->mWalkInterior = 0;
     bssrdf->mAnisotropy = 0.f;
     bssrdf->mExitIor = 1.f;
     bssrdf->mExitRoughness = 0.f;

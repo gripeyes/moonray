@@ -950,6 +950,7 @@ struct RandomWalkSubsurface
     varying float mAnisotropy;
     varying float mExitIor;
     varying float mExitRoughness;
+    varying intptr_t mWalkInterior;
     uniform bool    mResolveSelfIntersections;
     const uniform Material * uniform  mMaterial;
     const uniform TraceSet * uniform  mTraceSet;

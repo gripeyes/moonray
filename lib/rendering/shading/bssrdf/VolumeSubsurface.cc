@@ -153,6 +153,7 @@ VolumeSubsurface::VolumeSubsurface(scene_rdl2::alloc::Arena *arena,
     mAnisotropy = volumeSubsurfacev.mAnisotropy[lane];
     mExitIor = volumeSubsurfacev.mExitIor[lane];
     mExitRoughness = volumeSubsurfacev.mExitRoughness[lane];
+    mWalkInterior = reinterpret_cast<const WalkInterior*>(volumeSubsurfacev.mWalkInterior[lane]);
     mScatteringColor = colorvToColor(volumeSubsurfacev.mScatteringColor, lane);
     mScatteringRadius = colorvToColor(volumeSubsurfacev.mScatteringRadius, lane);
     mCreaseAttenuation = volumeSubsurfacev.mCreaseAttenuation[lane];

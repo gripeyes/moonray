@@ -20,6 +20,13 @@ inline float walkExitFlux(const Transmission& t)
     return flux;
 }
 
+inline float
+walkSingleAlbedo(float color, float g, bool physical)
+{
+    const float a = std::isfinite(color) ? std::clamp(color, 0.f, 1.f) : 0.f;
+    return physical ? a : walkAlbedo(a, g);
+}
+
 struct WalkMedium
 {
     float extinction; // inverse scene units
@@ -34,12 +41,11 @@ struct WalkMedium
 inline WalkMedium
 makeWalkMedium(float color, float distanceMm, float metersPerUnit, float anisotropy, bool physical)
 {
-    if (!std::isfinite(color)) color = 0.f;
     if (!std::isfinite(distanceMm)) distanceMm = 0.f;
     if (!std::isfinite(anisotropy)) anisotropy = 0.f;
-    const float a = std::clamp(color, 0.f, 1.f);
+    const float a = std::isfinite(color) ? std::clamp(color, 0.f, 1.f) : 0.f;
     const float g = std::abs(anisotropy) <= .001f ? 0.f : std::clamp(anisotropy, -.5f, .8f);
-    const float alpha = physical ? a : walkAlbedo(a, g);
+    const float alpha = walkSingleAlbedo(a, g, physical);
     const float x = a - .8f;
     const float shape = physical ? 1.f : (1.9f - a + 3.5f*x*x) * (1.f - alpha*g);
     const float units = std::isfinite(metersPerUnit) && metersPerUnit > 0.f ? metersPerUnit : 1.f;
