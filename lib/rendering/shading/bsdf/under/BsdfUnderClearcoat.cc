@@ -7,6 +7,7 @@
 ///
 
 #include "BsdfUnderClearcoat.h"
+#include <moonray/rendering/shading/bsdf/CoatEscape.h>
 #include <moonray/rendering/shading/Util.h>
 
 #include <moonray/rendering/shading/ispc/bsdf/under/BsdfUnderClearcoat_ispc_stubs.h>
@@ -16,6 +17,94 @@ namespace shading {
 
 using namespace scene_rdl2::math;
 
+Color
+UnderClearcoatBsdfLobe::returned(const BsdfSlice& underSlice, float cosThetaWo, float& probability) const
+{
+    const CoatEscape escape = coatEscape(cosThetaWo, mUnderRoughness, 1.f / mNeta);
+    const Color albedo = mUnder->albedo(underSlice);
+    // Each return crosses the coat twice, at 45 degrees on average.
+    const Color again = albedo * computeTransmission(0.7071f, 0.7071f);
+    const Color light = albedo * again * ((1.f - escape.mFirst) * escape.mLater) /
+                        maxColor(sWhite - again * (1.f - escape.mLater), 0.01f);
+    const float late = luminance(light);
+    const float all = late + luminance(albedo) * escape.mFirst;
+    probability = all > 0.f ? late / all : 0.f;
+    return light;
+}
+
+BsdfSlice
+UnderClearcoatBsdfLobe::returnSlice(const BsdfSlice& slice) const
+{
+    Vec3f wo = slice.getWo();
+    const float cosine = dot(mN, wo);
+    if (cosine < sReturnCosine) {
+        const Vec3f along = wo - cosine * mN;
+        wo = normalize(sReturnCosine * mN +
+                       along * scene_rdl2::math::sqrt((1.f - sReturnCosine * sReturnCosine) / dot(along, along)));
+    }
+    return BsdfSlice(slice.getNg(), wo, slice.getIncludeCosineTerm(), slice.getEntering(),
+                     slice.getShadowTerminatorFix(), slice.getFlags());
+}
+
+Color
+UnderClearcoatBsdfLobe::evalReturns(const BsdfSlice& slice, const Vec3f& wi, float* pdf) const
+{
+    Vec3f woPrime, wiPrime;
+    float cosThetaWo, cosThetaWoPrime, cosThetaWi, cosThetaWiPrime;
+    if (dot(mN, slice.getWo()) <= sEpsilon || dot(mN, wi) <= sEpsilon ||
+        !computeRefractionDirection(mN, slice.getWo(), mNeta, woPrime, cosThetaWo, cosThetaWoPrime) ||
+        !computeRefractionDirection(mN, wi, mNeta, wiPrime, cosThetaWi, cosThetaWiPrime)) {
+        return sBlack;
+    }
+    const BsdfSlice underSlice(slice.getNg(), -woPrime, slice.getIncludeCosineTerm(), slice.getEntering(),
+                               slice.getShadowTerminatorFix(), slice.getFlags());
+
+    float probability;
+    const Color late = returned(underSlice, cosThetaWo, probability);
+
+    float underPdf = 0.f, latePdf = 0.f;
+    const Color exit = sWhite - mExitingFresnel->eval(cosThetaWiPrime);
+    const float jacobian = cosThetaWi / max(cosThetaWiPrime, 0.01f) * mNeta * mNeta;
+    const Color result = mUnder->eval(underSlice, -wiPrime, &underPdf) * exit * jacobian +
+                         mReturns->eval(returnSlice(slice), wi, &latePdf) * late;
+    if (pdf) *pdf = lerp(underPdf * jacobian, latePdf, probability);
+    return result * computeScaleAndFresnel(cosThetaWo) * computeTransmission(cosThetaWoPrime, cosThetaWiPrime);
+}
+
+Color
+UnderClearcoatBsdfLobe::sampleReturns(const BsdfSlice& slice, float r1, float r2, Vec3f& wi, float& pdf) const
+{
+    pdf = 0.f;
+    Vec3f woPrime;
+    float cosThetaWo, cosThetaWoPrime;
+    if (dot(mN, slice.getWo()) <= sEpsilon ||
+        !computeRefractionDirection(mN, slice.getWo(), mNeta, woPrime, cosThetaWo, cosThetaWoPrime)) {
+        return sBlack;
+    }
+    const BsdfSlice underSlice(slice.getNg(), -woPrime, slice.getIncludeCosineTerm(), slice.getEntering(),
+                               slice.getShadowTerminatorFix(), slice.getFlags());
+
+    float probability;
+    returned(underSlice, cosThetaWo, probability);
+
+    float drawn = 0.f;
+    if (r1 < probability) {
+        mReturns->sample(returnSlice(slice), r1 / probability, r2, wi, drawn);
+        if (drawn <= 0.f) return sBlack;
+    } else {
+        Vec3f wiPrime;
+        float cosThetaWi, cosThetaWiPrime;
+        mUnder->sample(underSlice, (r1 - probability) / (1.f - probability), r2, wiPrime, drawn);
+        // Light beyond the critical angle belongs to the returns.
+        if (drawn <= 0.f || dot(mN, wiPrime) <= sEpsilon ||
+            !computeRefractionDirection(mN, wiPrime, 1.f / mNeta, wi, cosThetaWiPrime, cosThetaWi)) {
+            return sBlack;
+        }
+        wi = normalize(-wi);
+    }
+    return evalReturns(slice, wi, &pdf);
+}
+
 // BsdfLobe API
 Color
 UnderClearcoatBsdfLobe::eval(const BsdfSlice &slice,
@@ -24,6 +113,8 @@ UnderClearcoatBsdfLobe::eval(const BsdfSlice &slice,
 {
     if (pdf != nullptr)
         *pdf = 0.0f;
+
+    if (mReturns) return evalReturns(slice, wi, pdf);
 
     Vec3f woPrime;
     float cosThetaWo, cosThetaWoPrime;
@@ -111,6 +202,8 @@ UnderClearcoatBsdfLobe::sample(const BsdfSlice &slice,
                                Vec3f &wi,
                                float &pdf) const
 {
+    if (mReturns) return sampleReturns(slice, r1, r2, wi, pdf);
+
     pdf = 0.0f;
     Vec3f woPrime;
     Color result;

@@ -34,6 +34,12 @@ struct UnderClearcoatBsdfLobe
     // Note that we disable this option when unit testing the UnderClearcoat interface
     // to ensure the consistency tests pass for the sample() and eval() functions.
     bool mPassThroughTIRWhenSampling;
+
+    // White reflection in air that carries the light the coat reflects back
+    // down, for the lanes in mReturnsMask. See bsdf/CoatEscape.h.
+    const varying BsdfLobe * uniform mReturns;
+    float mUnderRoughness;
+    int mReturnsMask;
 };
 
 varying Color
@@ -108,6 +114,17 @@ UnderClearcoatBsdfLobe_show(const varying BsdfLobe * const uniform lobe,
     }
 }
 
+/// @brief return the light that the coat reflects back down, on the active lanes
+inline void
+UnderClearcoatBsdfLobe_setReturns(varying UnderClearcoatBsdfLobe * uniform lobe,
+                                  const varying BsdfLobe * uniform returns,
+                                  const varying float roughness)
+{
+    lobe->mReturns = returns;
+    lobe->mUnderRoughness = roughness;
+    lobe->mReturnsMask = lanemask();
+}
+
 /// @brief allocate and add an under clearcoat lobe to a bsdf
 inline varying BsdfLobe * uniform
 UnderClearcoatBsdfLobe_init(varying UnderClearcoatBsdfLobe * uniform lobe,
@@ -145,6 +162,9 @@ UnderClearcoatBsdfLobe_init(varying UnderClearcoatBsdfLobe * uniform lobe,
     lobe->mExitingFresnel = exitingFresnel;
 
     lobe->mPassThroughTIRWhenSampling = passthroughTIR;
+
+    lobe->mReturns = nullptr;
+    lobe->mReturnsMask = 0;
 
     lobe->mUnder = under;
     // This lobe needs to have the same mask as the under lobe

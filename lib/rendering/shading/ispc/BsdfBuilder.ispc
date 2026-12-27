@@ -69,6 +69,7 @@ struct BsdfBuilderImpl
     varying float mWeightAccum;
     varying intptr_t mFilmResponse;
     varying bool mNormalFacets;
+    varying bool mCoatReturns;
     varying Vec3f mNormalVariance;
 
     uniform bool mIsThinGeo;
@@ -103,6 +104,7 @@ BsdfBuilderImpl_init(
     me.mWeightAccum = 0.0f;
     me.mFilmResponse = 0;
     me.mNormalFacets = false;
+    me.mCoatReturns = false;
     me.mNormalVariance = Vec3f_ctor(0.f);
 
     me.mIsThinGeo = false;
@@ -511,7 +513,8 @@ BsdfBuilder_addMicrofacetAnisotropicClearcoat(
                                  brdf.mThickness,
                                  brdf.mAttenuationColor,
                                  weight, // The attenuation effect diminishes with weight
-                                 fresnel);
+                                 fresnel,
+                                 me.mCoatReturns);
         stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
     }
 
@@ -589,7 +592,8 @@ BsdfBuilder_addMicrofacetIsotropicClearcoat(
                                  brdf.mThickness,
                                  brdf.mAttenuationColor,
                                  weight, // The attenuation effect diminishes with weight
-                                 fresnel);
+                                 fresnel,
+                                 me.mCoatReturns);
         stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
     }
 
@@ -652,7 +656,8 @@ BsdfBuilder_addMirrorClearcoat(
                                  brdf.mThickness,
                                  brdf.mAttenuationColor,
                                  weight, // The attenuation effect diminishes with weight
-                                 fresnel);
+                                 fresnel,
+                                 me.mCoatReturns);
         stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
     }
 
@@ -2939,6 +2944,13 @@ BsdfBuilder_setNormalFacets(varying BsdfBuilder& builder, const varying bool on)
 {
     varying BsdfBuilderImpl& me = *builder.mImpl;
     me.mNormalFacets = on;
+}
+
+void
+BsdfBuilder_setCoatReturns(varying BsdfBuilder& builder, const varying bool on)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mCoatReturns = on;
 }
 
 void

@@ -41,6 +41,15 @@ public:
         , mPassThroughTIRWhenSampling(passThroughTIRWhenSampling)
         {}
 
+    // Return the light that the coat reflects back down, instead of losing it.
+    // "returns" is a white reflection in air, wider than the lobe below, that
+    // carries this light. See bsdf/CoatEscape.h.
+    finline void setReturns(const BsdfLobe* returns, float roughness)
+    {
+        mReturns = returns;
+        mUnderRoughness = roughness;
+    }
+
     // BsdfLobe API
     scene_rdl2::math::Color eval(const BsdfSlice &slice,
                      const scene_rdl2::math::Vec3f &wi,
@@ -95,6 +104,16 @@ public:
     }
 
 protected:
+    // Light that leaves the coat later than at the first try, and the
+    // probability of sampling it
+    scene_rdl2::math::Color returned(const BsdfSlice& underSlice, float cosThetaWo, float& probability) const;
+    // Light at a grazing angle is trapped, so the returns leave the coat steeper
+    static constexpr float sReturnCosine = 0.35f;
+    BsdfSlice returnSlice(const BsdfSlice& slice) const;
+    scene_rdl2::math::Color evalReturns(const BsdfSlice& slice, const scene_rdl2::math::Vec3f& wi, float* pdf) const;
+    scene_rdl2::math::Color sampleReturns(const BsdfSlice& slice, float r1, float r2,
+                                          scene_rdl2::math::Vec3f& wi, float& pdf) const;
+
     finline static scene_rdl2::math::Color maxColor(const scene_rdl2::math::Color& c, const float x)
     {
         return scene_rdl2::math::Color(scene_rdl2::math::max(c.r, x),
@@ -120,6 +139,9 @@ protected:
     // Note that we disable this option when unit testing the UnderClearcoat interface
     // to ensure the consistency tests pass for the sample() and eval() functions.
     bool mPassThroughTIRWhenSampling;
+
+    const BsdfLobe* mReturns = nullptr;
+    float mUnderRoughness = 0.f;
 };
 
 } // namespace shading

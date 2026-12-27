@@ -114,6 +114,7 @@ public:
 
     finline void setFilmResponse(const float* table) { mFilmResponse = table; }
     finline void setNormalFacets(bool on) { mNormalFacets = on; }
+    finline void setCoatReturns(bool on) { mCoatReturns = on; }
     finline void setNormalVariance(const scene_rdl2::math::Vec3f& variance) { mNormalVariance = variance; }
 
     finline void
@@ -399,7 +400,8 @@ public:
                         component.getThickness(),
                         component.getAttenuationColor(),
                         weight, // The attenuation effect diminishes with weight
-                        fresnel);
+                        fresnel,
+                        mCoatReturns);
 
             stageAttenuator(attenuator);
         }
@@ -467,7 +469,8 @@ public:
                         component.getThickness(),
                         component.getAttenuationColor(),
                         weight, // The attenuation effect diminishes with weight
-                        fresnel);
+                        fresnel,
+                        mCoatReturns);
 
             stageAttenuator(attenuator);
         }
@@ -528,7 +531,8 @@ public:
                         component.getThickness(),
                         component.getAttenuationColor(),
                         weight, // The attenuation effect diminishes with weight
-                        fresnel);
+                        fresnel,
+                        mCoatReturns);
 
             stageAttenuator(attenuator);
         }
@@ -2423,6 +2427,7 @@ private:
     float mWeightAccum;
     const float* mFilmResponse = nullptr;
     bool mNormalFacets = false;
+    bool mCoatReturns = false;
     scene_rdl2::math::Vec3f mNormalVariance{0.f};
 
     bool mIsThinGeo;
@@ -2553,6 +2558,12 @@ void
 BsdfBuilder::setNormalFacets(bool on)
 {
     mImpl->setNormalFacets(on);
+}
+
+void
+BsdfBuilder::setCoatReturns(bool on)
+{
+    mImpl->setCoatReturns(on);
 }
 
 void
