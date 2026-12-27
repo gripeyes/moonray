@@ -93,7 +93,7 @@ getOverlapBounds(const varying Vec2f& localP, varying float localLength,
     width = maxX - minX;
     height = maxY - minY;
 
-    return true;
+    return width > 0.f && height > 0.f;
 }
 
 varying bool 
@@ -215,13 +215,18 @@ DiskLight_intersect(const uniform Light * uniform li,
 
         // compute pdf
         // get half side length of square spread region
-        float spreadLength = localP.z * light->mTanSpreadTheta;
-        Vec2f center;
-        float width, height;
-        getOverlapBounds(Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height);
-        // store pdf if not rejected
-        isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
-                           LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+        float spreadLength = abs(localP.z) * light->mTanSpreadTheta;
+        if (lightIsInsideSpread(localP, spreadLength)) {
+            isect.pdf = light->mInvArea;
+        } else {
+            Vec2f center;
+            float width, height;
+            if (!getOverlapBounds(Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height)) {
+                return false;
+            }
+            isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
+                               LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+        }
     }
 
     // Fill in isect members.

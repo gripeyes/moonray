@@ -91,7 +91,7 @@ getOverlapBounds(const Vec2f& localP, float localLength, Vec2f& center, float& w
     width = maxX - minX;
     height = maxY - minY;
 
-    return true;
+    return width > 0.f && height > 0.f;
 }
 
 bool lightIsInsideSpread(const Vec3f& localP, const float localLength)
@@ -374,12 +374,17 @@ DiskLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
 
         // compute pdf
         // get half side length of square spread region
-        float spreadLength = localP.z * mTanSpreadTheta;
-        Vec2f center;
-        float width, height;
-        getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height);
-        // store pdf if not rejected
-        isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
+        float spreadLength = math::abs(localP.z) * mTanSpreadTheta;
+        if (lightIsInsideSpread(localP, spreadLength)) {
+            isect.pdf = mInvArea;
+        } else {
+            Vec2f center;
+            float width, height;
+            if (!getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
+                return false;
+            }
+            isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
+        }
     }
 
     // Fill in isect members

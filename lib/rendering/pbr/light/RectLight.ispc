@@ -195,10 +195,12 @@ RectLight_intersect(const uniform Light * uniform li,
 
         // compute pdf
         // get half side length of square spread region
-        float spreadLength = localP.z * light->mTanSpreadTheta;
+        float spreadLength = abs(localP.z) * light->mTanSpreadTheta;
         Vec2f center;
         float width, height;
-        RectLight_getOverlapBounds(light, Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height);
+        if (!RectLight_getOverlapBounds(light, Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height)) {
+            return false;
+        }
         // store pdf if not rejected
         isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
                            LocalParamLight_xformLocal2RenderScale(lpl, height, time));
