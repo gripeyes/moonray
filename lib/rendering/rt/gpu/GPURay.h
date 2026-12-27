@@ -33,6 +33,19 @@ struct GPURay
     uint64_t mLightId;
 };
 
+// Keep the shadow queue compact. Regular rays gather directly into
+// a separate worker-owned shared buffer on Apple.
+#ifdef __APPLE__
+struct GPURegularRay {
+    float mOriginX, mOriginY, mOriginZ;
+    float mDirX, mDirY, mDirZ;
+    float mMinT, mMaxT, mTime;
+    int mMask;
+};
+#else
+using GPURegularRay = GPURay;
+#endif
+
 // Used for intersect() queries but not occluded()
 struct GPURayIsect
 {

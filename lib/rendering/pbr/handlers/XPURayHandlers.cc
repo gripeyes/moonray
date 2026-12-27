@@ -136,7 +136,7 @@ bool
 xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                     unsigned numEntries,
                     RayState **rayStates,
-                    const rt::GPURay *gpuRays,
+                    const rt::GPURegularRay *gpuRays,
                     std::atomic<int>& threadsUsingGPU)
 {
     pbr::TLState *pbrTls = tls->mPbrTls.get();

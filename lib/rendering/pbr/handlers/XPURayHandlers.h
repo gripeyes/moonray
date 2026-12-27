@@ -14,7 +14,7 @@ namespace pbr {
 bool xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
                          unsigned numRayStates,
                          RayState **rayStates,
-                         const rt::GPURay *gpuRays,
+                         const rt::GPURegularRay *gpuRays,
                          std::atomic<int>& threadsUsingGPU);
 
 // Returns false if the CPU handler must process the batch.

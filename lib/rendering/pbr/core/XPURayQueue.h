@@ -29,7 +29,7 @@ public:
     typedef bool (*GPUHandler)(mcrt_common::ThreadLocalState *tls,
                                unsigned numRays,
                                RayState **entryData,
-                               const rt::GPURay *gpuRays,
+                               const rt::GPURegularRay *gpuRays,
                                std::atomic<int>& threadsUsingGPU);
 
     XPURayQueue(unsigned numCPUThreads,
@@ -178,7 +178,7 @@ protected:
         // Call handler. The entries are only valid for the duration of this call.
         // Other threads may also call this handler simultaneously with different entries.
 
-#ifndef __APPLE__ // Doesn't support regular rays yet
+
 
         // Epirically-determined maximum number of threads that can be waiting on the GPU.
         // Might want to make this configurable.
@@ -194,40 +194,52 @@ protected:
             const FrameState &fs = *pbrTls->mFs;
             rt::GPUAccelerator *accel = const_cast<rt::GPUAccelerator*>(fs.mGPUAccel);
 
-            rt::GPURay* gpuRays = arena->allocArray<rt::GPURay>(numRays, CACHE_LINE_SIZE);
-
-            for (size_t i = 0; i < numRays; ++i) {
-                RayState* rs = entries[i];
-                // Optix doesn't access these values from the cpu ray directly, so we copy the
-                // values here into a GPU-accessible buffer
-//#ifndef __APPLE__
-                gpuRays[i].mOriginX = rs->mRay.org.x;
-                gpuRays[i].mOriginY = rs->mRay.org.y;
-                gpuRays[i].mOriginZ = rs->mRay.org.z;
-                gpuRays[i].mDirX = rs->mRay.dir.x;
-                gpuRays[i].mDirY = rs->mRay.dir.y;
-                gpuRays[i].mDirZ = rs->mRay.dir.z;
-                gpuRays[i].mMinT = rs->mRay.tnear;
-                gpuRays[i].mMaxT = rs->mRay.tfar;
-                gpuRays[i].mTime = rs->mRay.time;
-//#endif
-                gpuRays[i].mMask = rs->mRay.mask;
-                gpuRays[i].mShadowReceiverId = 0; // unused for regular rays
-                gpuRays[i].mLightId = 0; // unused for regular rays
+#ifdef __APPLE__
+            auto* gpuRays = accel->regularRayBuffer(tls->mThreadIdx, numRays);
+#else
+            auto* gpuRays = arena->allocArray<rt::GPURegularRay>(numRays, CACHE_LINE_SIZE);
+#endif
+            if (gpuRays) {
+                for (size_t i = 0; i < numRays; ++i) {
+                    RayState* rs = entries[i];
+#ifdef __APPLE__
+                    // Embree's subsurface filter needs the CPU material context.
+                    if (rs->mRay.ext.materialID != -1) {
+                        gpuRays = nullptr;
+                        break;
+                    }
+#endif
+                    gpuRays[i].mOriginX = rs->mRay.org.x;
+                    gpuRays[i].mOriginY = rs->mRay.org.y;
+                    gpuRays[i].mOriginZ = rs->mRay.org.z;
+                    gpuRays[i].mDirX = rs->mRay.dir.x;
+                    gpuRays[i].mDirY = rs->mRay.dir.y;
+                    gpuRays[i].mDirZ = rs->mRay.dir.z;
+                    gpuRays[i].mMinT = rs->mRay.tnear;
+                    gpuRays[i].mMaxT = rs->mRay.tfar;
+                    gpuRays[i].mTime = rs->mRay.time;
+                    gpuRays[i].mMask = rs->mRay.mask;
+#ifndef __APPLE__
+                    gpuRays[i].mShadowReceiverId = 0; // unused for regular rays
+                    gpuRays[i].mLightId = 0; // unused for regular rays
+#endif
+                }
             }
+            if (gpuRays) {
 
-            ++tls->mHandlerStackDepth;
-            const bool consumed = (*mGPUQueueHandler)(tls,
-                                numRays,
-                                entries,
-                                gpuRays,
-                                mNumThreadsUsingGPU);
-            MNRY_ASSERT(tls->mHandlerStackDepth > 0);
-            --tls->mHandlerStackDepth;
+                ++tls->mHandlerStackDepth;
+                const bool consumed = (*mGPUQueueHandler)(tls,
+                                    numRays,
+                                    entries,
+                                    gpuRays,
+                                    mNumThreadsUsingGPU);
+                MNRY_ASSERT(tls->mHandlerStackDepth > 0);
+                --tls->mHandlerStackDepth;
 
-            if (consumed) return numRays;
+                if (consumed) return numRays;
+            }
         }
-#endif // __APPLE__
+
         {
             // There's too many threads using the GPU, and we would need to wait
             // too long.  Process these rays on the CPU instead.

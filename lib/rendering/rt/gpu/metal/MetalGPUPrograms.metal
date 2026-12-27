@@ -66,7 +66,8 @@ struct PerRayData
     int mShadowReceiverId;        // used for shadow linking (input)
     uint64_t mLightId;  // used for shadow linking (input)
     bool mDidHitGeom;             // did ray hit geometry? (output)
-    // todo: intersect() results
+    bool regular;
+    uint mask;
 };
 
 // The __anyhit__ program is called for all intersections reported by optixReportIntersection().
@@ -83,6 +84,7 @@ bool __anyhit__(const __gpu_device__ void* hgData,
     if (data->mIsSingleSided && !isTriangleFrontFace) {
         return false;
     }
+    if (prd.regular) return (data->mVisibility & prd.mask) != 0;
     if (!data->mVisibleShadow) {
         return false;
     }
@@ -163,9 +165,14 @@ void raygen(constant MetalGPUParams &params,
     const float __gpu_device__ *cpuRay =
         (const float __gpu_device__*)(params.mCPURays + (params.mCPURayStride * idx));
 
-    PerRayData prd;
-    prd.mShadowReceiverId = ray->mShadowReceiverId;
-    prd.mLightId = ray->mLightId;
+    PerRayData prd = {};
+    prd.regular = params.mRegular;
+    if (prd.regular) {
+        prd.mask = reinterpret_cast<const device GPURegularRay*>(cpuRay)->mMask;
+    } else {
+        prd.mShadowReceiverId = ray->mShadowReceiverId;
+        prd.mLightId = ray->mLightId;
+    }
 
     typename intersector_type::result_type intersection;
     metal::raytracing::ray r(float3(cpuRay[0], cpuRay[1], cpuRay[2]),
@@ -173,6 +180,7 @@ void raygen(constant MetalGPUParams &params,
                              cpuRay[6], cpuRay[7]);
     intersector_type metalrt_intersect;
     metalrt_intersect.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
+    if (prd.regular) metalrt_intersect.force_opacity(forced_opacity::non_opaque);
     uint ray_mask = 255;
     if constexpr (use_motion) {
         intersection = metalrt_intersect.intersect(r,
@@ -190,7 +198,35 @@ void raygen(constant MetalGPUParams &params,
                                                    prd);
     }
 
-    params.mIsOccludedBuf[idx] = intersection.type != intersection_type::none;
+    if (!params.mRegular) {
+        params.mIsOccludedBuf[idx] = intersection.type != intersection_type::none;
+        return;
+    }
+
+    GPURayIsect hit = {};
+    hit.mTFar = cpuRay[7];
+    hit.mEmbreeGeomID = ~0u;
+    hit.mL2R[0][0] = hit.mL2R[1][1] = hit.mL2R[2][2] = 1.f;
+    if (intersection.type == intersection_type::triangle) {
+        const device auto& mesh = static_cast<const device HitGroupData*>(hgData)[intersection.user_instance_id[0]];
+        const uint tri = intersection.primitive_id;
+        const device auto* indices = mesh.mMeshIndices + 3 * tri;
+        const float3 a = mesh.mMeshVertices[indices[0]];
+        const float3 ng = cross(mesh.mMeshVertices[indices[1]] - a, mesh.mMeshVertices[indices[2]] - a);
+        const float2 uv = intersection.triangle_barycentric_coord;
+        // The second triangle uses corners (1, 2, 3) in quad space.
+        const bool second = mesh.mQuad && (tri & 1);
+        hit.mU = second ? 1.f - uv.y : uv.x;
+        hit.mV = second ? uv.x + uv.y : uv.y;
+        hit.mTFar = intersection.distance;
+        hit.mNgX = ng.x;
+        hit.mNgY = ng.y;
+        hit.mNgZ = ng.z;
+        hit.mPrimID = mesh.mQuad ? tri / 2 : tri;
+        hit.mEmbreeGeomID = mesh.mGeomID;
+        hit.mEmbreeUserData = mesh.mUserData;
+    }
+    reinterpret_cast<device GPURayIsect*>(params.mIsOccludedBuf)[idx] = hit;
 }
 
 kernel
@@ -268,7 +304,7 @@ __intersection__triangle(const __gpu_device__ void* hgData [[buffer(0)]],
                          array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = prd.regular;
 
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
 
@@ -284,7 +320,7 @@ __intersection__triangle_im(const __gpu_device__ void* hgData [[buffer(0)]],
                             array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = prd.regular;
 
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     
@@ -301,7 +337,7 @@ __intersection__triangle_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                             array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = prd.regular;
 
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     
@@ -317,7 +353,7 @@ __intersection__triangle_im_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                                array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = prd.regular;
     result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     return result;
 }

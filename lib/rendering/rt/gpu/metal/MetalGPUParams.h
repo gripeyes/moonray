@@ -20,6 +20,7 @@ struct MetalGPUParams
     // UMA device maps the CPU rays into the GPU - avoiding a copy
     uint64_t mCPURays;
     unsigned int mCPURayStride;
+    bool mRegular;
 #else
     OptixTraversableHandle mAccel;
 #endif

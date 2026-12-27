@@ -68,6 +68,11 @@ public:
     MetalGPUBuffer<unsigned int>    mIndices;
     size_t                     mNumFaces;
 
+    unsigned mVisibility = 0;
+    unsigned mGeomID = 0;
+    intptr_t mUserData = 0;
+    bool mQuad = false;
+    bool mVolume = false;
     bool                       mEnableMotionBlur;
 };
 

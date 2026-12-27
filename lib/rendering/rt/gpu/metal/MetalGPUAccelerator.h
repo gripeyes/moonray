@@ -44,11 +44,12 @@ public:
 
     std::string getGPUDeviceName() const;
 
+    GPURegularRay* regularRayBuffer(uint32_t index, uint32_t count) const;
     bool intersect(const uint32_t queueIdx,
                    const uint32_t numRays,
-                   const GPURay* rays) const;
+                   const GPURegularRay* rays) const;
 
-    GPURayIsect* getOutputIsectBuf(const uint32_t queueIdx) const { return nullptr; /* TODO */};
+    GPURayIsect* getOutputIsectBuf(const uint32_t queueIdx) const;
 
     unsigned char* getOutputOcclusionBuf(const uint32_t queueIdx) const {
         return mIsOccludedBuf[queueIdx].cpu_ptr();
@@ -167,6 +168,7 @@ private:
         id<MTLCommandBuffer> commandBuffer = nil;
         id<MTLComputeCommandEncoder> encoder = nil;
         id<MTLBuffer> cpuBuffer = nil;
+        id<MTLBuffer> regular = nil;
     };
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
@@ -174,6 +176,8 @@ private:
     bool mUseMetal4 = false;
     bool dispatchMetal4(uint32_t index, uint32_t count) const API_AVAILABLE(macos(26.0));
 #endif
+    bool mSupportsRegular = false;
+    bool dispatchRays(uint32_t queueIdx) const;
     static void discardEncoder(CommandEncodingState& state);
     
     // This is stores a GPU state for each CPU thread, allowning a lockless and

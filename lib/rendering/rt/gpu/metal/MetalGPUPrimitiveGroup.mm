@@ -177,11 +177,11 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
             AccelData instance(accels[i], userID++);
             if (!prims[i]->mIsSingleSided) {
                 instance.options |= MTLAccelerationStructureInstanceOptionDisableTriangleCulling;
-                if (!prims[i]->mShadowLinkLights.count() && !prims[i]->mShadowLinkReceivers.count()) {
+                if (prims[i]->mVisibleShadow && !prims[i]->mShadowLinkLights.count() && !prims[i]->mShadowLinkReceivers.count()) {
                     instance.options |= MTLAccelerationStructureInstanceOptionOpaque;
                 }
             }
-            if (prims[i]->mVisibleShadow) {
+            if (prims[i]->mVisibleShadow || &accels == &mTrianglesGAS) {
                 mUserInstanceIDs.push_back(instance);
             }
         }
@@ -375,6 +375,14 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mIsSingleSided = triMesh->mIsSingleSided;
         rec.mData.mIsNormalReversed = triMesh->mIsNormalReversed;
         rec.mData.mVisibleShadow = triMesh->mVisibleShadow;
+        rec.mData.mVisibility = triMesh->mVisibility;
+        rec.mData.mGeomID = triMesh->mGeomID;
+        rec.mData.mUserData = triMesh->mUserData;
+        rec.mData.mQuad = triMesh->mQuad;
+        rec.mData.mMeshVertices = triMesh->mVertices.ptr();
+        rec.mData.mMeshIndices = triMesh->mIndices.ptr();
+        usedResources.push_back(triMesh->mVertices.deviceptr());
+        usedResources.push_back(triMesh->mIndices.deviceptr());
         rec.mData.mAssignmentIds = triMesh->mAssignmentIds.ptr();
         rec.mData.mNumShadowLinkLights = triMesh->mShadowLinkLights.count();
         rec.mData.mShadowLinkLights = triMesh->mShadowLinkLights.ptr();
@@ -395,6 +403,14 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mIsSingleSided = triMesh->mIsSingleSided;
         rec.mData.mIsNormalReversed = triMesh->mIsNormalReversed;
         rec.mData.mVisibleShadow = triMesh->mVisibleShadow;
+        rec.mData.mVisibility = triMesh->mVisibility;
+        rec.mData.mGeomID = triMesh->mGeomID;
+        rec.mData.mUserData = triMesh->mUserData;
+        rec.mData.mQuad = triMesh->mQuad;
+        rec.mData.mMeshVertices = triMesh->mVertices.ptr();
+        rec.mData.mMeshIndices = triMesh->mIndices.ptr();
+        usedResources.push_back(triMesh->mVertices.deviceptr());
+        usedResources.push_back(triMesh->mIndices.deviceptr());
         rec.mData.mAssignmentIds = triMesh->mAssignmentIds.ptr();
         rec.mData.mNumShadowLinkLights = triMesh->mShadowLinkLights.count();
         rec.mData.mShadowLinkLights = triMesh->mShadowLinkLights.ptr();

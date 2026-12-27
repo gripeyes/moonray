@@ -55,10 +55,22 @@ GPUAccelerator::getGPUDeviceName() const
     return mImpl->getGPUDeviceName();
 }
 
+#ifdef __APPLE__
+GPURegularRay*
+GPUAccelerator::regularRayBuffer(uint32_t queueIdx, uint32_t count) const
+{
+#ifdef MOONRAY_USE_METAL
+    return mImpl->regularRayBuffer(queueIdx, count);
+#else
+    return nullptr;
+#endif
+}
+#endif
+
 bool
 GPUAccelerator::intersect(const uint32_t queueIdx,
                           const uint32_t numRays,
-                          const GPURay* rays) const
+                          const GPURegularRay* rays) const
 {
 #ifdef MOONRAY_USE_METAL
     return mImpl->intersect(queueIdx, numRays, rays);
@@ -176,10 +188,22 @@ GPUAccelerator::getGPUDeviceName() const
     return "";
 }
 
+#ifdef __APPLE__
+GPURegularRay*
+GPUAccelerator::regularRayBuffer(uint32_t queueIdx, uint32_t count) const
+{
+#ifdef MOONRAY_USE_METAL
+    return mImpl->regularRayBuffer(queueIdx, count);
+#else
+    return nullptr;
+#endif
+}
+#endif
+
 bool
 GPUAccelerator::intersect(const uint32_t /*queueIdx*/,
                           const uint32_t /*numRays*/,
-                          const GPURay* /*rays*/) const
+                          const GPURegularRay* /*rays*/) const
 {
     return false;
 }

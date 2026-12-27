@@ -667,6 +667,11 @@ MetalGPUBVHBuilder::createPolyMesh(const geom::internal::Mesh& geomMesh)
     gpuMesh->mIsSingleSided = geomMesh.getIsSingleSided() && !hasVolumeAssignment;
     gpuMesh->mIsNormalReversed = geomMesh.getIsNormalReversed();
     gpuMesh->mVisibleShadow = resolveVisibilityMask(geomMesh) & scene_rdl2::rdl2::SHADOW;
+    gpuMesh->mVisibility = resolveVisibilityMask(geomMesh);
+    gpuMesh->mGeomID = geomMesh.mEmbreeGeomID;
+    gpuMesh->mUserData = reinterpret_cast<intptr_t>(geomMesh.mEmbreeUserData);
+    gpuMesh->mVolume = hasVolumeAssignment;
+    gpuMesh->mQuad = mesh.mIndexBufferType == geom::internal::MeshIndexType::QUAD;
     gpuMesh->mEnableMotionBlur = enableMotionBlur;
 
     if (!getShadowLinkingLights(geomMesh,
@@ -1175,6 +1180,7 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
             [encoderState.cpuBuffer release];
             encoderState.cpuBuffer = nil;
         }
+        [encoderState.regular release];
         discardEncoder(encoderState);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26.0, *)) {
@@ -1406,6 +1412,17 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         }
     }
 
+    // A shadow-only group cannot answer closest-hit queries. Reject the
+    // entire scene when any primitive needs an unsupported Embree filter.
+    mSupportsRegular = mSharedGroups.empty() && mRootGroup->mInstances.empty() &&
+        mRootGroup->mCustomPrimitives.empty() && mRootGroup->mTriMeshesMB.empty() &&
+        !mRootGroup->mTriMeshes.empty() && warningMsgs.empty();
+    for (const auto* mesh : mRootGroup->mTriMeshes) {
+        if (mesh->mVolume || !mesh->mUserData) mSupportsRegular = false;
+    }
+    if (!mSupportsRegular) {
+        scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal currently requires static surface meshes.");
+    }
     mHasMotionBlur = GPU_MOTION_NONE;
     unsigned int baseID = 0;
     mRootGroup->setAccelStructBaseID(baseID);
@@ -1543,6 +1560,10 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
                    usage:MTLResourceUsageWrite];
     [encoder useResource:mEncoderStates[queueIdx].cpuBuffer
                    usage:MTLResourceUsageRead];
+    if (mEncoderStates[queueIdx].regular) {
+        [encoder useResource:mEncoderStates[queueIdx].regular
+                       usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    }
     [encoder useResources:mBottomLevelAS.data()
                     count:mBottomLevelAS.size()
                     usage:MTLResourceUsageRead];
@@ -1564,6 +1585,7 @@ MetalGPUAccelerator::getCPUMemoryUsed() const
     for (const auto& buf : mParamsBuf) bytes += buf.sizeInBytes();
     for (const auto& state : mEncoderStates) {
         // RenderContext already counts the bundled UMA queue.
+        bytes += [state.regular length];
         if (state.hits) bytes += mRaysBufSize / 2;
     }
     return bytes;
@@ -1595,12 +1617,46 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
     return [state.cpuBuffer contents];
 }
 
-bool
-MetalGPUAccelerator::intersect(const uint32_t queueIdx,
-                               const uint32_t numRays,
-                               const GPURay* rays) const
+GPURegularRay*
+MetalGPUAccelerator::regularRayBuffer(uint32_t index, uint32_t count) const
 {
-    return false;
+    if (index >= mEncoderStates.size() || count > mRaysBufSize ||
+        !mReady.load(std::memory_order_acquire) || !mSupportsRegular) return nullptr;
+    auto& slot = mEncoderStates[index];
+    if (!slot.cpuBuffer || !mRootGroup->mTopLevelIAS) return nullptr;
+    if (!slot.regular) {
+        discardEncoder(slot);
+        slot.regular = [mContext newBufferWithLength:mRaysBufSize * (sizeof(GPURegularRay) + sizeof(GPURayIsect))
+                                            options:MTLResourceStorageModeShared];
+        if (!slot.regular) {
+            scene_rdl2::logging::Logger::error("Metal closest-hit buffer unavailable. Using CPU.");
+            return nullptr;
+        }
+    }
+    return static_cast<GPURegularRay*>(slot.regular.contents);
+}
+
+GPURayIsect*
+MetalGPUAccelerator::getOutputIsectBuf(uint32_t index) const
+{
+    auto* rays = static_cast<GPURegularRay*>(mEncoderStates[index].regular.contents);
+    return rays ? reinterpret_cast<GPURayIsect*>(rays + mRaysBufSize) : nullptr;
+}
+
+bool
+MetalGPUAccelerator::intersect(uint32_t index, uint32_t count, const GPURegularRay* rays) const
+{
+    if (!rays || rays != regularRayBuffer(index, count)) return false;
+    auto& slot = mEncoderStates[index];
+    slot.tail = 0;
+    auto& params = *mParamsBuf[index].cpu_ptr();
+    params.mRegular = true;
+    params.mCPURays = slot.regular.gpuAddress;
+    params.mCPURayStride = sizeof(GPURegularRay);
+    params.mNumRays = count;
+    params.mIsOccludedBuf = reinterpret_cast<unsigned char*>(slot.regular.gpuAddress +
+                                                            mRaysBufSize * sizeof(GPURegularRay));
+    return dispatchRays(index);
 }
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
@@ -1648,6 +1704,10 @@ MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
         [slot.residency addAllocation:mRaysBuf[index].deviceptr()];
         [slot.residency addAllocation:mIsOccludedBuf[index].deviceptr()];
         [slot.queue4 addResidencySet:slot.residency];
+    }
+    if (slot.regular && ![slot.residency containsAllocation:slot.regular]) {
+        [slot.residency addAllocation:slot.regular];
+        [slot.residency commit];
     }
     if (![slot.residency containsAllocation:slot.cpuBuffer]) {
         [slot.residency addAllocation:slot.cpuBuffer];
@@ -1770,12 +1830,23 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // Setup the global GPU parameters
     MetalGPUParams &params(*mParamsBuf[queueIdx].cpu_ptr());
     params.mCPURays = [mEncoderStates[queueIdx].cpuBuffer gpuAddress];
+    params.mRegular = false;
     params.mCPURayStride = cpuRayStride;
     auto& slot = mEncoderStates[queueIdx];
     slot.tail = mPeer && slot.hits && numRays >= 4096 ? uint32_t(slot.cpuShare * numRays) : 0;
     params.mNumRays = numRays - slot.tail;
     params.mRaysBuf = mRaysBuf[queueIdx].ptr();
     params.mIsOccludedBuf = mIsOccludedBuf[queueIdx].ptr();
+    return dispatchRays(queueIdx);
+    }
+}
+
+bool
+MetalGPUAccelerator::dispatchRays(uint32_t queueIdx) const
+{
+    @autoreleasepool {
+    const auto& params = *mParamsBuf[queueIdx].cpu_ptr();
+    auto& slot = mEncoderStates[queueIdx];
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
