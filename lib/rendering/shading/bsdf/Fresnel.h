@@ -467,11 +467,16 @@ inline scene_rdl2::math::Color
 evalFilmResponse(const float* table, float cosTheta)
 {
     using namespace scene_rdl2::math;
-    const float position = clamp(std::abs(cosTheta), 0.0f, 1.0f) * FRESNEL_FILM_INTERVALS;
+    const float mu = clamp(std::abs(cosTheta), 0.0f, 1.0f);
+    // Eight quadratic intervals below mu=1/32 resolve metal edge colour.
+    const float position = mu < .03125f ? std::sqrt(2048.f*mu)
+                                              : 8.f + (mu-.03125f)*(1792.f/31.f);
     const int lower = min(static_cast<int>(position), FRESNEL_FILM_INTERVALS - 1);
+    const float fraction = lower < 8 ? (2048.f*mu-lower*lower)/(2*lower+1)
+                                            : position-lower;
     const float* sample = table + 3 * lower;
     return lerp(Color(sample[0], sample[1], sample[2]),
-                Color(sample[3], sample[4], sample[5]), position - lower);
+                Color(sample[3], sample[4], sample[5]), fraction);
 }
 
 inline scene_rdl2::math::Color

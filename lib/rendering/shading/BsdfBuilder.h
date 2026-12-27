@@ -320,7 +320,7 @@ public:
     void applyLayerTransmission(const scene_rdl2::math::Color& fraction);
 
     // Override Fresnel for subsequent conductor and dielectric lobes.
-    // The shading arena owns 65 interleaved RGB samples at cos(theta) = i/64,
+    // Supply 65 persistent RGB samples on the grazing-refined cosine grid,
     // followed by the RGB hemispheric average. Pass nullptr to reset.
     void setFilmResponse(const float* table);
 
