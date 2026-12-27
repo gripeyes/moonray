@@ -11,7 +11,7 @@ namespace pbr {
 // The sampling proposal may include points where this weight is zero.
 static inline float
 areaEmissionWeight(float x, float y, float z, float focus, float angle, float softness,
-                   float& tintWeight)
+                   float& tintWeight, bool fullSphere = false)
 {
 #ifndef ISPC
     using std::abs;
@@ -24,8 +24,8 @@ areaEmissionWeight(float x, float y, float z, float focus, float angle, float so
     // UsdLux interpolates from focus tint to white. Both terms share the cone.
     tintWeight = 1.0f - weight;
     if (angle <= 0.0f) { tintWeight = 0.0f; return 0.0f; }
-    if (angle >= 1.57079632679f && softness == 0.0f) return weight;
-    const float theta = atan2(sqrt(x*x + y*y), cosine);
+    if (!fullSphere && angle >= 1.57079632679f && softness == 0.0f) return weight;
+    const float theta = atan2(sqrt(x*x + y*y), fullSphere ? z : cosine);
     if (theta > angle) { tintWeight = 0.0f; return 0.0f; }
     const float width = angle * softness;
     if (width <= 0.0f || theta <= angle - width) return weight;

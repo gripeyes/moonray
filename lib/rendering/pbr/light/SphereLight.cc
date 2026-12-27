@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+#include "AreaShaping.hh"
 #include "SphereLight.h"
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/core/RayState.h>
@@ -103,6 +104,13 @@ SphereLight::update(const Mat4d& world2render)
     }
 
     updateVisibilityFlags();
+    const bool shaped = mRdlLight->getSceneClass().hasAttribute("use_shaping") &&
+                        mRdlLight->get<rdl2::Bool>("use_shaping");
+    mEmissionFocus = shaped ? math::max(0.f, mRdlLight->get<rdl2::Float>("emission_focus")) : -1.f;
+    mFocusTint = shaped ? mRdlLight->get<rdl2::Rgb>("focus_tint") : Color(zero);
+    mConeSoftness = shaped ? math::clamp(mRdlLight->get<rdl2::Float>("cone_softness"), 0.f, 1.f) : 0.f;
+    mConeAngle = shaped ? math::clamp(mRdlLight->get<rdl2::Float>("cone_angle"),0.f,180.f) * (sPi/180.f) : sPi;
+
     updatePresenceShadows();
     updateRayTermination();
     updateTextureFilter();
@@ -424,6 +432,14 @@ SphereLight::eval(mcrt_common::ThreadLocalState* tls, const Vec3f &wi, const Vec
     MNRY_ASSERT(mOn);
 
     Color radiance = mRadiance;
+    if (mEmissionFocus >= 0.f) {
+        const Vec3f d = xformVectorRender2LocalRot(wi, time);
+        float tintWeight;
+        const float white = areaEmissionWeight(d.x, d.y, -d.z, mEmissionFocus,
+                                                mConeAngle, mConeSoftness, tintWeight, true);
+        radiance = radiance * (Color(white) + mFocusTint * tintWeight);
+    }
+
 
     if (mDistribution) {
         // Note: the distribution doesn't contribute to the pdf, since we ignore it when sampling
