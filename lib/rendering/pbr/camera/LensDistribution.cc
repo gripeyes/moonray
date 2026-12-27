@@ -54,6 +54,9 @@ LensDistribution::initAttributeKeys(const scene_rdl2::rdl2::SceneClass& sceneCla
         // Bokeh Shape
         mBokehSidesKey = sceneClass.getAttributeKey<scene_rdl2::rdl2::Int>("bokeh_sides");
         mBokehImageKey = sceneClass.getAttributeKey<scene_rdl2::rdl2::String>("bokeh_image");
+        if (sceneClass.hasAttribute("source_color_space")) {
+            mSourceColorSpaceKey = sceneClass.getAttributeKey<scene_rdl2::rdl2::String>("source_color_space");
+        }
 
         // Bokeh Controls
         mBokehAngleKey = sceneClass.getAttributeKey<scene_rdl2::rdl2::Float>("bokeh_angle");
@@ -82,7 +85,10 @@ LensDistribution::update()
 
             if (!mBokehImage.empty()) {
                 try {
-                    mBokehImageDist.reset(new ImageDistribution(mBokehImage, Distribution2D::PLANAR));
+                    const std::string sourceColorSpace = mSourceColorSpaceKey.isValid() ?
+                        mCamera->get(mSourceColorSpaceKey) : "auto";
+                    mBokehImageDist.reset(new ImageDistribution(mBokehImage, Distribution2D::PLANAR,
+                                                               sourceColorSpace));
                 } catch (const scene_rdl2::except::IoError&) {
                     scene_rdl2::Logger::error("Failed to open: ", mBokehImage, ". Switching to Disk mode.");
                     mBokehImage = "";

@@ -12,6 +12,7 @@
 #include <moonray/rendering/pbr/core/ImageColorCorrect_ispc_stubs.h>
 #include <moonray/rendering/pbr/core/Util_ispc_stubs.h>
 #include <moonray/rendering/rndr/OiioUtils.h>
+#include <moonray/rendering/shading/TextureColorManagement.h>
 #include <scene_rdl2/common/except/exceptions.h>
 #include <scene_rdl2/common/math/MathUtil.h>
 #include <scene_rdl2/render/logging/logging.h>
@@ -747,7 +748,8 @@ Distribution2D::sampleBilinear(float ru, float rv, scene_rdl2::math::Vec2f *uv, 
 HUD_VALIDATOR(ImageDistribution);
 
 ImageDistribution::ImageDistribution(const std::string &mapFilename,
-                  Distribution2D::Mapping mapping) :
+                                     Distribution2D::Mapping mapping,
+                                     const std::string &sourceColorSpace) :
     mDistribution(NULL),
     mWidth(0),
     mHeight(0),
@@ -755,7 +757,7 @@ ImageDistribution::ImageDistribution(const std::string &mapFilename,
 {
     init(mapFilename, mapping,
          sWhite, sWhite, sWhite, sWhite, sBlack, Vec3f(zero), 0.0f, Vec2f(0.0f, 0.0f), Vec2f(1.0f, 1.0f), 1, 1, false,
-         false, sWhite);
+         false, sWhite, sourceColorSpace);
 }
 
 ImageDistribution::ImageDistribution(const std::string &mapFilename,
@@ -773,7 +775,8 @@ ImageDistribution::ImageDistribution(const std::string &mapFilename,
                                      const float  repsV,
                                      const bool   mirrorU,
                                      const bool   mirrorV,
-                                     const Color& borderColor) :
+                                     const Color& borderColor,
+                                     const std::string &sourceColorSpace) :
     mDistribution(NULL),
     mWidth(0),
     mHeight(0),
@@ -781,7 +784,7 @@ ImageDistribution::ImageDistribution(const std::string &mapFilename,
 {
     init(mapFilename, mapping, gamma, contrast, saturation, gain, offset,
          temperature, rotationAngle, translation, coverage,
-         repsU, repsV, mirrorU, mirrorV, borderColor);
+         repsU, repsV, mirrorU, mirrorV, borderColor, sourceColorSpace);
 }
 
 void
@@ -800,7 +803,8 @@ ImageDistribution::init(const std::string &mapFilename,
                          const float  repsV,
                          const bool   mirrorU,
                          const bool   mirrorV,
-                         const Color& borderColor)
+                         const Color& borderColor,
+                         const std::string &sourceColorSpace)
 {
     // Get unique_ptr to ImageInput - cleanup will be handled automatically
     rndr::OiioUtils::ImageInputUqPtr in = rndr::OiioUtils::openFile(mapFilename);
@@ -812,6 +816,19 @@ ImageDistribution::init(const std::string &mapFilename,
 
     // Get ImageSpec
     OIIO::ImageSpec inputImageSpec = in->spec();
+
+    OCIO::ConstCPUProcessorRcPtr colorProcessor;
+    if (!shading::texture_color_management::isAuto(sourceColorSpace)) {
+        const auto result = shading::texture_color_management::createTextureProcessor(
+            mapFilename, sourceColorSpace,
+            shading::texture_color_management::bakedColorSpace(inputImageSpec));
+        colorProcessor = result.mProcessor;
+        if (result.mDiagnostic.find("method=failed") != std::string::npos ||
+            result.mDiagnostic.find("OCIO config load failed") != std::string::npos ||
+            result.mDiagnostic.find("no render/working color space") != std::string::npos) {
+            Logger::warn("Image distribution OCIO: ", result.mDiagnostic);
+        }
+    }
 
     const int simdWidth = ispc::PBR_getSIMDWidth();
     float* inputPixelBuffer;
@@ -932,6 +949,12 @@ ImageDistribution::init(const std::string &mapFilename,
         // Flip the image (our frame buffers are upside down compared to what OIIO is expecting).
         // Set flipped output to 3 channel 32-bit floating point color.
         OIIO::ImageBufAlgo::flip(finalImageBuf, inputImageBuf);
+
+        // Convert before grading and computing the importance distribution.
+        if (colorProcessor) {
+            OCIO::PackedImageDesc image(pixelBuffer, inputLevelWidth, inputLevelHeight, 3);
+            colorProcessor->apply(image);
+        }
     }
 
     // Clean up

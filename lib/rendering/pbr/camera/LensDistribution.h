@@ -28,6 +28,7 @@ protected:
     // Shape
     scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Int>    mBokehSidesKey;
     scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::String> mBokehImageKey;
+    scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::String> mSourceColorSpaceKey;
 
     // Control
     scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float>  mBokehAngleKey;

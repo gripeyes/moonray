@@ -90,6 +90,7 @@ rdl2::AttributeKey<rdl2::Int> CookieLightFilter_v2::sOutsideProjection;
 rdl2::AttributeKey<rdl2::Float> CookieLightFilter_v2::sDensityKey;
 rdl2::AttributeKey<rdl2::Bool> CookieLightFilter_v2::sInvertKey;
 rdl2::AttributeKey<rdl2::String> CookieLightFilter_v2::sTextureKey;
+rdl2::AttributeKey<rdl2::String> CookieLightFilter_v2::sSourceColorSpaceKey;
 rdl2::AttributeKey<rdl2::Rgb> CookieLightFilter_v2::sGammaKey;
 
 
@@ -140,6 +141,7 @@ CookieLightFilter_v2::initAttributeKeys(const rdl2::SceneClass &sc)
     sDensityKey = sc.getAttributeKey<rdl2::Float>("density");
     sInvertKey = sc.getAttributeKey<rdl2::Bool>("invert");
     sTextureKey = sc.getAttributeKey<rdl2::String>("texture");
+    sSourceColorSpaceKey = sc.getAttributeKey<rdl2::String>("source_color_space");
     sGammaKey = sc.getAttributeKey<rdl2::Rgb>("gamma");
 
     MOONRAY_FINISH_NON_THREADSAFE_STATIC_WRITE
@@ -409,7 +411,8 @@ CookieLightFilter_v2::update(const LightFilterMap& /*lightFilters*/,
                                               1, 
                                               false,
                                               false,
-                                              sWhite);
+                                              sWhite,
+                                              mRdlLightFilter->get(sSourceColorSpaceKey));
 
     } catch (scene_rdl2::except::IoError &e) {
         // The texture was specified but failed to load. Log the error and fall
