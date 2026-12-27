@@ -495,6 +495,10 @@ createCustomPrimitivesGAS(id<MTLDevice> context,
         id<MTLBuffer> aabbsBuf = [context newBufferWithBytes:aabbs.data()
                                                       length:aabbs.size() * sizeof(OptixAabb)
                                                      options:MTLResourceStorageModeShared];
+        if (!aabbsBuf) {
+            *errorMsg = "Metal bounding box allocation failed";
+            return false;
+        }
         [aabbsBuf setLabel:@"Axis Aligned Bounding Box Buffer"];
 
         MTLAccelerationStructureBoundingBoxGeometryDescriptor *geomDesc =

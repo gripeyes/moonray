@@ -1518,6 +1518,7 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
     id<MTLCommandBuffer> commandBuffer = [mEncoderStates[queueIdx].mQueue commandBuffer];
     id<MTLComputeCommandEncoder> encoder =
         [commandBuffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+    if (!encoder) return;
 
     // Setup the parameters
     [encoder setComputePipelineState:mRayGenPSO];
