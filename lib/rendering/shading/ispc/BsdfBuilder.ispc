@@ -9,10 +9,12 @@
 #include "bsdf/Bsdf.isph"
 #include "bsdf/BsdfEyeCaustic.isph"
 #include "bsdf/BsdfIridescence.isph"
+#include "bsdf/BsdfNormalFacets.isph"
 #include "bsdf/BsdfLambert.isph"
 #include "bsdf/BsdfMirror.isph"
 #include "bsdf/BsdfOrenNayar.isph"
 #include "bsdf/cook_torrance/BsdfAnisoCookTorrance.isph"
+#include "bsdf/cook_torrance/BsdfDirectionalCookTorrance.isph"
 #include "bsdf/cook_torrance/BsdfCookTorrance.isph"
 #include "bsdf/cook_torrance/BsdfGGXCookTorrance.isph"
 #include "bsdf/cook_torrance/BsdfGlitterGGXCookTorrance.isph"
@@ -66,6 +68,8 @@ struct BsdfBuilderImpl
     varying Color mCurrentTransmittance;
     varying float mWeightAccum;
     varying intptr_t mFilmResponse;
+    varying bool mNormalFacets;
+    varying Vec3f mNormalVariance;
 
     uniform bool mIsThinGeo;
     uniform bool mPreventLightCulling;
@@ -98,6 +102,8 @@ BsdfBuilderImpl_init(
     me.mCurrentTransmittance = sWhite;
     me.mWeightAccum = 0.0f;
     me.mFilmResponse = 0;
+    me.mNormalFacets = false;
+    me.mNormalVariance = Vec3f_ctor(0.f);
 
     me.mIsThinGeo = false;
     me.mPreventLightCulling = false;
@@ -172,6 +178,110 @@ hasIridescence(const varying Iridescence * const uniform layer)
     return !isZero(layer->mStrength);
 }
 
+
+// Add bumps lost to texture filtering to a roughness around frame, see
+// bsdf/DirectionalRoughness.h. False when no lane has any.
+static uniform bool
+addFilteredBumps(varying BsdfBuilderImpl& me,
+                 const varying ReferenceFrame& frame,
+                 const varying float roughnessU, const varying float roughnessV,
+                 varying DirectionalRoughness& wide)
+{
+    if (all(isZero(me.mNormalVariance))) { return false; }
+    float side;
+    const Vec3f tangent = getNormalMapTangent(me.mTls, *me.mState, side);
+    ReferenceFrame surface;
+    ReferenceFrame_init(surface, getN(*me.mState), tangent);
+    filterRoughness(me.mNormalVariance, surface.mX, surface.mY, surface.mZ,
+                    frame.mX, frame.mY, frame.mZ,
+                    roughnessU * roughnessU, roughnessV * roughnessV, wide);
+    return true;
+}
+
+// The same for a transmission lobe, which has one roughness
+static inline varying float
+addFilteredBumps(const varying DirectionalRoughness& wide, const varying float roughness)
+{
+    const float alpha = roughness * roughness;
+    return sqrt(sqrt(min(alpha * alpha + wide.mSpread, 1.f)));
+}
+
+static inline varying float
+averageRoughness(const varying DirectionalRoughness& wide)
+{
+    return sqrt(sqrt(wide.mAlphaU * wide.mAlphaV));
+}
+
+static varying BsdfLobe * uniform
+newDirectionalLobe(varying BsdfBuilderImpl& me,
+                   const uniform MicrofacetDistribution distribution,
+                   const varying Vec3f& N,
+                   const varying DirectionalRoughness& wide,
+                   const varying Color& favg, const varying Color& favgInv,
+                   const varying float etaI, const varying float etaT,
+                   const varying bool coupledWithTransmission)
+{
+    varying DirectionalCookTorranceBsdfLobe * uniform lobe = (varying DirectionalCookTorranceBsdfLobe * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying DirectionalCookTorranceBsdfLobe));
+    DirectionalCookTorranceBsdfLobe_init(lobe, distribution, N, wide, favg, favgInv,
+                                         etaI, etaT, coupledWithTransmission);
+    return (varying BsdfLobe * uniform) lobe;
+}
+
+// The same microfacet reflection around another normal
+static varying BsdfLobe * uniform
+aroundNormal(varying BsdfBuilderImpl& me,
+             const varying BsdfLobe * uniform lobe,
+             const varying Vec3f& N)
+{
+    if (lobe->mName == BSDF_LOBE_DIRECTIONAL_COOK_TORRANCE) {
+        varying DirectionalCookTorranceBsdfLobe * uniform copy = (varying DirectionalCookTorranceBsdfLobe * uniform)
+            Arena_alloc(me.mTls->mArena, sizeof(varying DirectionalCookTorranceBsdfLobe));
+        memcpy((void * uniform) copy, (void * uniform) lobe, sizeof(varying DirectionalCookTorranceBsdfLobe));
+        const Vec3f X = copy->mFrame.mX;
+        ReferenceFrame_init(copy->mFrame, N, X);
+        return (varying BsdfLobe * uniform) copy;
+    }
+    if (lobe->mName == BSDF_LOBE_ANISO_COOK_TORRANCE) {
+        varying AnisoCookTorranceBsdfLobe * uniform copy = (varying AnisoCookTorranceBsdfLobe * uniform)
+            Arena_alloc(me.mTls->mArena, sizeof(varying AnisoCookTorranceBsdfLobe));
+        memcpy((void * uniform) copy, (void * uniform) lobe, sizeof(varying AnisoCookTorranceBsdfLobe));
+        const Vec3f X = copy->mFrame.mX;
+        ReferenceFrame_init(copy->mFrame, N, X);
+        return (varying BsdfLobe * uniform) copy;
+    }
+    // Beckmann and GGX share one layout
+    varying CookTorranceBsdfLobe * uniform copy = (varying CookTorranceBsdfLobe * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying CookTorranceBsdfLobe));
+    memcpy((void * uniform) copy, (void * uniform) lobe, sizeof(varying CookTorranceBsdfLobe));
+    ReferenceFrame_init(copy->mFrame, N);
+    return (varying BsdfLobe * uniform) copy;
+}
+
+// Keep the light and the shape of a strong bump, see bsdf/NormalFacets.h.
+// lobe is a microfacet reflection around the bent normal, bump is that normal
+// before it was bent.
+varying BsdfLobe * uniform
+handleBump(varying BsdfBuilderImpl& me, varying BsdfLobe * uniform lobe, const varying Vec3f& bump)
+{
+    if (!any(me.mNormalFacets)) { return lobe; }
+    const Vec3f wo = getWo(*me.mState);
+    NormalFacets facets;
+    const bool usable = me.mNormalFacets &&
+        initNormalFacets(bump, getN(*me.mState), wo, facets);
+    if (!any(usable)) { return lobe; }
+
+    Vec3f N = getN(*me.mState);
+    if (usable) { N = facets.mBump; }
+    varying BsdfLobe * uniform bumped = aroundNormal(me, lobe, N);
+    varying BsdfSlice view;
+    BsdfSlice_init(&view, getNg(*me.mState), wo, BSDF_LOBE_TYPE_ALL, true, isEntering(*me.mState),
+                   SHADOW_TERMINATOR_FIX_OFF);
+    varying NormalFacetsBsdfLobe * uniform wrapped = (varying NormalFacetsBsdfLobe * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying NormalFacetsBsdfLobe));
+    NormalFacetsBsdfLobe_init(wrapped, lobe, bumped, facets, usable, view);
+    return (varying BsdfLobe * uniform) wrapped;
+}
 
 varying BsdfLobe * uniform
 handleIridescence(varying BsdfBuilderImpl& me,
@@ -377,6 +487,7 @@ BsdfBuilder_addMicrofacetAnisotropicClearcoat(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -454,6 +565,7 @@ BsdfBuilder_addMicrofacetIsotropicClearcoat(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -802,15 +914,26 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
     const varying Vec3f adaptedNormal =
         Intersection_adaptNormal(asAnIntersection(*(me.mState)), brdf.mN);
 
-    varying BsdfLobe * uniform lobe = (varying BsdfLobe * uniform)
-        Arena_alloc(me.mTls->mArena, sizeof(varying AnisoCookTorranceBsdfLobe));
-
-    AnisoCookTorranceBsdfLobe_init(
-            (varying AnisoCookTorranceBsdfLobe * uniform) lobe,
-            adaptedNormal,
-            brdf.mShadingTangent,
-            brdf.mRoughnessU,
-            brdf.mRoughnessV);
+    varying float roughness = (brdf.mRoughnessU + brdf.mRoughnessV) * 0.5f;
+    varying DirectionalRoughness wide;
+    varying ReferenceFrame frame;
+    ReferenceFrame_init(frame, adaptedNormal, brdf.mShadingTangent);
+    varying BsdfLobe * uniform lobe;
+    if (addFilteredBumps(me, frame, brdf.mRoughnessU, brdf.mRoughnessV, wide)) {
+        roughness = averageRoughness(wide);
+        const varying Color black = Color_ctor(0.f);
+        lobe = newDirectionalLobe(me, MICROFACET_DISTRIBUTION_BECKMANN, adaptedNormal, wide,
+                                  black, black, 1.f, 1.5f, false);
+    } else {
+        lobe = (varying BsdfLobe * uniform)
+            Arena_alloc(me.mTls->mArena, sizeof(varying AnisoCookTorranceBsdfLobe));
+        AnisoCookTorranceBsdfLobe_init(
+                (varying AnisoCookTorranceBsdfLobe * uniform) lobe,
+                adaptedNormal,
+                brdf.mShadingTangent,
+                brdf.mRoughnessU,
+                brdf.mRoughnessV);
+    }
 
     varying Fresnel * uniform fresnel =
         applyFresnelBehavior(me,
@@ -820,6 +943,7 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -841,7 +965,7 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
             SimpleAttenuator_init(atten,
                                   me.mTls->mArena,
                                   adaptedNormal,
-                                  (brdf.mRoughnessU + brdf.mRoughnessV) * 0.5f, // average
+                                  roughness,
                                   fresnel);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
@@ -878,12 +1002,20 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
         favg = filmAverageReflectance(me.mFilmResponse);
     }
     Color favgInv = sBlack;
-    if (brdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_BECKMANN) {
+    varying float roughness = brdf.mRoughness;
+    varying DirectionalRoughness wide;
+    varying ReferenceFrame frame;
+    ReferenceFrame_init(frame, adaptedNormal);
+    if (addFilteredBumps(me, frame, roughness, roughness, wide)) {
+        roughness = averageRoughness(wide);
+        lobe = newDirectionalLobe(me, brdf.mMicrofacetDistribution, adaptedNormal, wide,
+                                  favg, favgInv, 1.f, 1.5f, false);
+    } else if (brdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_BECKMANN) {
         varying CookTorranceBsdfLobe * uniform beckmann = (varying CookTorranceBsdfLobe * uniform)
             Arena_alloc(me.mTls->mArena, sizeof(varying CookTorranceBsdfLobe));
         CookTorranceBsdfLobe_init(beckmann,
                                   adaptedNormal,
-                                  brdf.mRoughness,
+                                  roughness,
                                   favg, favgInv);
         lobe = (varying BsdfLobe * uniform) beckmann;
     } else {    // MICROFACET_DISTRIBUTION_GGX
@@ -891,7 +1023,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
             Arena_alloc(me.mTls->mArena, sizeof(varying GGXCookTorranceBsdfLobe));
         GGXCookTorranceBsdfLobe_init(ggx,
                                      adaptedNormal,
-                                     brdf.mRoughness,
+                                     roughness,
                                      favg, favgInv);
         lobe = (varying BsdfLobe * uniform) ggx;
     }
@@ -904,6 +1036,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -925,7 +1058,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
             SimpleAttenuator_init(atten,
                                   me.mTls->mArena,
                                   adaptedNormal,
-                                  brdf.mRoughness,
+                                  roughness,
                                   fresnel,
                                   me.mFilmResponse == 0 && brdf.mDirectionalAlbedo &&
                                   (me.mIsThinGeo || isEntering(*me.mState)) &&
@@ -933,7 +1066,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
                                   !hasIridescence(brdf.mIridescence) &&
                                   getMediumIor(*me.mState) == 1.f
                                       ? brdf.mEta.r : 0.f,
-                                  dot(adaptedNormal, getWo(*me.mState)), brdf.mRoughness);
+                                  dot(adaptedNormal, getWo(*me.mState)), roughness);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
         }
@@ -1086,24 +1219,37 @@ BsdfBuilder_addMicrofacetAnisotropicBSDF(
     const varying Vec3f adaptedNormal =
         Intersection_adaptNormal(asAnIntersection(*(me.mState)), bsdf.mN);
 
-    if (any(reflWeight > 0.f)) {
-        refl = (varying BsdfLobe * uniform)
-            Arena_alloc(me.mTls->mArena, sizeof(varying AnisoCookTorranceBsdfLobe));
-        AnisoCookTorranceBsdfLobe_init(
-                (varying AnisoCookTorranceBsdfLobe * uniform) refl,
-                adaptedNormal,
-                bsdf.mShadingTangent,
-                bsdf.mRoughnessU,
-                bsdf.mRoughnessV);
+    float avgTransmissionRoughness =
+        (bsdf.mTransmissionRoughnessU + bsdf.mTransmissionRoughnessV) * 0.5f;
+
+    float avgReflectionRoughness =
+        (bsdf.mRoughnessU + bsdf.mRoughnessV) * 0.5f;
+
+    varying DirectionalRoughness wide;
+    varying ReferenceFrame frame;
+    ReferenceFrame_init(frame, adaptedNormal, bsdf.mShadingTangent);
+    const uniform bool filtered = addFilteredBumps(me, frame, bsdf.mRoughnessU, bsdf.mRoughnessV, wide);
+    if (filtered) {
+        avgTransmissionRoughness = addFilteredBumps(wide, avgTransmissionRoughness);
+        avgReflectionRoughness = averageRoughness(wide);
     }
 
-    const varying float avgRoughness = (bsdf.mTransmissionRoughnessU + bsdf.mTransmissionRoughnessV) * 0.5f;
-
-        const float avgTransmissionRoughness =
-            (bsdf.mTransmissionRoughnessU + bsdf.mTransmissionRoughnessV) * 0.5f;
-
-        const float avgReflectionRoughness =
-            (bsdf.mRoughnessU + bsdf.mRoughnessV) * 0.5f;
+    if (any(reflWeight > 0.f)) {
+        if (filtered) {
+            const varying Color black = Color_ctor(0.f);
+            refl = newDirectionalLobe(me, MICROFACET_DISTRIBUTION_BECKMANN, adaptedNormal, wide,
+                                      black, black, 1.f, 1.5f, false);
+        } else {
+            refl = (varying BsdfLobe * uniform)
+                Arena_alloc(me.mTls->mArena, sizeof(varying AnisoCookTorranceBsdfLobe));
+            AnisoCookTorranceBsdfLobe_init(
+                    (varying AnisoCookTorranceBsdfLobe * uniform) refl,
+                    adaptedNormal,
+                    bsdf.mShadingTangent,
+                    bsdf.mRoughnessU,
+                    bsdf.mRoughnessV);
+        }
+    }
 
     if (any(transWeight > 0.0f)) {
         trans = (varying BsdfLobe * uniform)
@@ -1135,6 +1281,7 @@ BsdfBuilder_addMicrofacetAnisotropicBSDF(
                 reflWeight,
                 refl);
 
+        refl = handleBump(me, refl, bsdf.mN);
         refl = handleIridescence(me, refl, bsdf.mIridescence);
 
         if (trans) {
@@ -1245,14 +1392,29 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
     const varying Vec3f adaptedNormal =
         Intersection_adaptNormal(asAnIntersection(*(me.mState)), bsdf.mN);
 
+    varying float roughness = bsdf.mRoughness;
+    varying float transmissionRoughness = bsdf.mTransmissionRoughness;
+    varying DirectionalRoughness wide;
+    varying ReferenceFrame frame;
+    ReferenceFrame_init(frame, adaptedNormal);
+    const uniform bool filtered = addFilteredBumps(me, frame, roughness, roughness, wide);
+    if (filtered) {
+        roughness = averageRoughness(wide);
+        transmissionRoughness = addFilteredBumps(wide, transmissionRoughness);
+    }
+
     if (any(reflWeight > 0.f)) {
-        if (bsdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_BECKMANN) {
+        if (filtered) {
+            refl = newDirectionalLobe(me, bsdf.mMicrofacetDistribution, adaptedNormal, wide,
+                                      sWhite*favg, sWhite*favgInv,
+                                      ior.mIncident, ior.mTransmitted, isCoupledWithTransmission);
+        } else if (bsdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_BECKMANN) {
             refl = (varying BsdfLobe * uniform)
                 Arena_alloc(me.mTls->mArena, sizeof(varying CookTorranceBsdfLobe));
             CookTorranceBsdfLobe_init(
                     (varying CookTorranceBsdfLobe * uniform) refl,
                     adaptedNormal,
-                    bsdf.mRoughness,
+                    roughness,
                     sWhite*favg,
                     sWhite*favgInv,
                     ior.mIncident,
@@ -1264,7 +1426,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
             GGXCookTorranceBsdfLobe_init(
                     (varying GGXCookTorranceBsdfLobe * uniform) refl,
                     adaptedNormal,
-                    bsdf.mRoughness,
+                    roughness,
                     sWhite*favg,
                     sWhite*favgInv,
                     ior.mIncident,
@@ -1298,7 +1460,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
             TransmissionCookTorranceBsdfLobe_init(
                     (varying TransmissionCookTorranceBsdfLobe * uniform) trans,
                     bsdf.mN,
-                    bsdf.mTransmissionRoughness,
+                    transmissionRoughness,
                     ior.mIncident,
                     ior.mTransmitted,
                     bsdf.mTint,
@@ -1317,6 +1479,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                 reflWeight,
                 refl);
 
+        refl = handleBump(me, refl, bsdf.mN);
         refl = handleIridescence(me, refl, bsdf.mIridescence);
 
         if (trans) {
@@ -1329,7 +1492,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                                                                          sizeof(varying OneMinusRoughFresnel));
                 OneMinusRoughFresnel_init((varying OneMinusRoughFresnel * uniform)oneMinusFresnel,
                                           fresnel,
-                                          bsdf.mRoughness);
+                                          roughness);
             } else {
                 oneMinusFresnel = (varying Fresnel * uniform)Arena_alloc(me.mTls->mArena,
                                                                          sizeof(varying OneMinusFresnel));
@@ -1367,7 +1530,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
             SimpleAttenuator_init(atten,
                                   me.mTls->mArena,
                                   adaptedNormal,
-                                  bsdf.mTransmissionRoughness,
+                                  transmissionRoughness,
                                   fresnel,
                                   me.mFilmResponse == 0 && bsdf.mDirectionalAlbedo &&
                                   (me.mIsThinGeo || isEntering(*me.mState)) &&
@@ -1377,7 +1540,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                                   getMediumIor(*me.mState) == 1.f &&
                                   bsdf.mEta == bsdf.mRefractionEta
                                       ? bsdf.mEta : 0.f,
-                                  dot(adaptedNormal, getWo(*me.mState)), bsdf.mRoughness);
+                                  dot(adaptedNormal, getWo(*me.mState)), roughness);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
         }
@@ -2769,6 +2932,20 @@ BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying C
 {
     varying BsdfBuilderImpl& me = *builder.mImpl;
     me.mCurrentTransmittance = me.mCurrentTransmittance * fraction;
+}
+
+void
+BsdfBuilder_setNormalFacets(varying BsdfBuilder& builder, const varying bool on)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mNormalFacets = on;
+}
+
+void
+BsdfBuilder_setNormalVariance(varying BsdfBuilder& builder, const varying Vec3f& variance)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mNormalVariance = variance;
 }
 
 void

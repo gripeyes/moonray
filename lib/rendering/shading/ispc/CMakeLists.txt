@@ -158,6 +158,7 @@ set(sources01
         bsdf/Bsdf.ispc
         bsdf/BsdfEyeCaustic.ispc
         bsdf/BsdfIridescence.ispc
+        bsdf/BsdfNormalFacets.ispc
         bsdf/BsdfLambert.ispc
         bsdf/BsdfMirror.ispc
         bsdf/BsdfOrenNayar.ispc

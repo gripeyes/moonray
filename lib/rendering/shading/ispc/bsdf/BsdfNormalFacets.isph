@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/// @file BsdfNormalFacets.isph
+#pragma once
+
+#include "Bsdf.isph"
+#include "BsdfUtil.isph"
+#include <moonray/rendering/shading/bsdf/NormalFacets.h>
+
+/// @class NormalFacetsBsdfLobe BsdfNormalFacets.isph <rendering/shading/bsdf/BsdfNormalFacets.isph>
+/// @brief Wraps a glossy reflection lobe so a strong bump keeps its light and
+/// its shape. See bsdf/BsdfNormalFacets.h, which this follows line by line.
+struct NormalFacetsBsdfLobe
+{
+    BSDF_LOBE_BASE;
+    const varying BsdfLobe * uniform mBent;
+    const varying BsdfLobe * uniform mBumped;
+    NormalFacets mFacets;
+    float mSeen;      // share of the bumped side in the view
+    float mRest;      // left after two bounces
+    float mPick[4];   // leaves at once, leaves off the upright side, enters off it, rest
+};
+
+/// @brief initialize a normal facets lobe. Lanes without usable facets keep the
+/// bent lobe alone.
+void
+NormalFacetsBsdfLobe_init(varying NormalFacetsBsdfLobe * uniform lobe,
+                          const varying BsdfLobe * uniform bent,
+                          const varying BsdfLobe * uniform bumped,
+                          const varying NormalFacets &facets,
+                          const varying bool usable,
+                          const varying BsdfSlice &view);

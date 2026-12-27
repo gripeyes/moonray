@@ -197,9 +197,11 @@ public:
            bool useDefaultColor,
            const scene_rdl2::math::Color& defaultColor,
            const scene_rdl2::math::Color& fatalColor,
-           std::string &errorMsg)
+           std::string &errorMsg,
+           int firstChannel)
     {
         init();
+        mFirstChannel = firstChannel;
         mSourceColorSpace = sourceColorSpace;
 
         mIspc.mUseDefaultColor = useDefaultColor;
@@ -277,6 +279,7 @@ public:
             mTextureOpt[i].swrap = getOIIOWrap(wrapS);
             mTextureOpt[i].twrap = getOIIOWrap(wrapT);
             mTextureOpt[i].subimagename.clear();
+            mTextureOpt[i].firstchannel = firstChannel;
         }
         texture_color_management::ProcessorResult processor =
             texture_color_management::createTextureProcessor(filename, mSourceColorSpace);
@@ -552,6 +555,10 @@ private:
         std::shared_ptr<OIIO::TextureSystem> textureSystem = textureSampler->getTextureSystem();
 #       endif
         textureSystem->get_imagespec(ufilename, 0, spec);
+        if (mFirstChannel > 0 && spec.nchannels <= mFirstChannel) {
+            errorMsg = "texture file \"" + udimFileName + "\" has no channel " + std::to_string(mFirstChannel);
+            return false;
+        }
         mIs8bit = (spec.format == OIIO::TypeDesc::UINT8);
         if (texture_color_management::isSceneLinear(mSourceColorSpace)) {
             mOcioProcessors[idx] = texture_color_management::createTextureProcessor(
@@ -626,6 +633,7 @@ private:
     scene_rdl2::logging::LogEvent mErrorSampleFail;
     std::vector<texture::TextureHandle*> mTextureHandles;
     texture::TextureOptions mTextureOpt[QualityCount];
+    int mFirstChannel = 0;
     std::vector<std::unique_ptr<texture::TextureOptions>> mTextureOptions;
     std::vector<OCIO::ConstCPUProcessorRcPtr> mOcioProcessors;
     std::vector<int64_t> mProcessorPtrs;
@@ -676,7 +684,8 @@ UdimTexture::update(scene_rdl2::rdl2::Shader *shader,
                     bool useDefaultColor,
                     const scene_rdl2::math::Color& defaultColor,
                     const scene_rdl2::math::Color& fatalColor,
-                    std::string &errorMsg)
+                    std::string &errorMsg,
+                    int firstChannel)
 {
     return mImpl->update(shader,
                          logEventRegistry,
@@ -688,7 +697,8 @@ UdimTexture::update(scene_rdl2::rdl2::Shader *shader,
                          useDefaultColor,
                          defaultColor,
                          fatalColor,
-                         errorMsg);
+                         errorMsg,
+                         firstChannel);
 }
 
 bool

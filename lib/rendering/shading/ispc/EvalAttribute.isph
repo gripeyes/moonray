@@ -39,7 +39,8 @@ struct SceneObject;
 /// Normal map LOD roughness compensation types
 enum NormalAAStrategyType {
     NORMAL_AA_STRATEGY_NONE = 0,
-    NORMAL_AA_STRATEGY_TOKSVIG = 1
+    NORMAL_AA_STRATEGY_TOKSVIG = 1,
+    NORMAL_AA_STRATEGY_DIRECTIONAL = 2
 };
 
 // There is a bug in the optimization pass with ISPC 1.9.2 which causes certain
