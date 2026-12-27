@@ -91,6 +91,7 @@ struct ClearcoatAttenuator
     varying Color               mAttenuationColor;
     varying float               mAttenuationWeight;
     varying Fresnel * uniform   mExitingFresnel;
+    varying bool                mReturns;
 };
 
 void ClearcoatAttenuator_init(
@@ -104,7 +105,8 @@ void ClearcoatAttenuator_init(
         varying float thickness,
         const varying Color& attenuationColor,
         varying float attenuationWeight,
-        varying Fresnel * uniform fresnel);
+        varying Fresnel * uniform fresnel,
+        varying bool returns);
 
 // --------------------------------------------
 

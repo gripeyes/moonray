@@ -6,6 +6,7 @@
 #include <moonray/rendering/shading/bsdf/GgxLayer.h>
 #include "bsdf/Bsdf.h"
 #include "bsdf/Fresnel.h"
+#include "bsdf/cook_torrance/BsdfCookTorrance.h"
 #include "bsdf/under/BsdfUnderClearcoat.h"
 #include "bsdf/under/BsdfUnderClearcoatTransmission.h"
 #include "bssrdf/Bssrdf.h"
@@ -219,14 +220,16 @@ public:
             float thickness,
             const scene_rdl2::math::Color& attenuationColor,
             float weight,
-            Fresnel * fresnel) :
+            Fresnel * fresnel,
+            bool returns = false) :
         LobeAttenuator(N),
         mEtaI(etaI),
         mEtaT(etaT),
         mRefracts(refracts),
         mThickness(thickness),
         mAttenuationColor(attenuationColor),
-        mAttenuationWeight(weight)
+        mAttenuationWeight(weight),
+        mReturns(returns)
     {
         if (scene_rdl2::math::isZero(roughness)) {
             mOneMinusFresnel = arena->allocWithArgs<OneMinusFresnel>(fresnel);
@@ -251,10 +254,22 @@ public:
         if (mRefracts && !scene_rdl2::math::isEqual(mEtaI, mEtaT)) {
             const bool isReflectionLobe = lobe->matchesFlag(BsdfLobe::REFLECTION);
             if (isReflectionLobe) {
-                lobe = arena->allocWithArgs<UnderClearcoatBsdfLobe>(
+                auto* under = arena->allocWithArgs<UnderClearcoatBsdfLobe>(
                         lobe, arena, mN,
                         mEtaI, mEtaT,
                         mThickness, mAttenuationColor, mAttenuationWeight);
+                float roughness[2], normal[3];
+                if (mReturns && mEtaT > mEtaI && lobe->matchesFlag(BsdfLobe::GLOSSY) &&
+                    lobe->getProperty(BsdfLobe::PROPERTY_ROUGHNESS, roughness) &&
+                    lobe->getProperty(BsdfLobe::PROPERTY_NORMAL, normal)) {
+                    const float r = 0.5f * (roughness[0] + roughness[1]);
+                    // The second reflection adds its own slopes, and refraction
+                    // spreads them. Fitted to traced coats.
+                    under->setReturns(arena->allocWithArgs<GGXCookTorranceBsdfLobe>(
+                            scene_rdl2::math::Vec3f(normal[0], normal[1], normal[2]),
+                            r * (2.f - r), scene_rdl2::math::sWhite), r);
+                }
+                lobe = under;
             } else {
                 // we are wrapping a transmission lobe
                 lobe = arena->allocWithArgs<UnderClearcoatTransmissionBsdfLobe>(
@@ -286,6 +301,7 @@ private:
     float                       mThickness;
     scene_rdl2::math::Color     mAttenuationColor;
     float                       mAttenuationWeight;
+    bool                        mReturns;
 };
 
 } // end namespace shading

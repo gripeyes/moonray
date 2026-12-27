@@ -9,6 +9,7 @@
 
 #include <moonray/rendering/shading/ispc/BsdfComponent.isph>
 #include <moonray/rendering/shading/ispc/bsdf/Fresnel.isph>
+#include <moonray/rendering/shading/ispc/bsdf/cook_torrance/BsdfGGXCookTorrance.isph>
 #include <moonray/rendering/shading/ispc/bsdf/under/BsdfUnder.isph>
 #include <moonray/rendering/shading/ispc/bsdf/under/BsdfUnderClearcoat.isph>
 #include <moonray/rendering/shading/ispc/bsdf/under/BsdfUnderClearcoatTransmission.isph>
@@ -188,6 +189,27 @@ attenuateLobeClearcoat(
                     me->mExitingFresnel,
                     me->mEtaI, me->mEtaT,
                     me->mThickness, me->mAttenuationColor, me->mAttenuationWeight);
+
+            const varying bool returns = me->mReturns && me->mEtaT > me->mEtaI && isActive(lobe) &&
+                                         BsdfLobe_matchesFlag(lobe, BSDF_LOBE_TYPE_GLOSSY);
+            varying float roughness[2], normal[3];
+            if (any(returns) &&
+                BsdfLobe_getProperty(lobe, BSDF_LOBE_PROPERTY_ROUGHNESS, roughness) &&
+                BsdfLobe_getProperty(lobe, BSDF_LOBE_PROPERTY_NORMAL, normal)) {
+                varying GGXCookTorranceBsdfLobe * uniform wide = (varying GGXCookTorranceBsdfLobe * uniform)
+                    Arena_alloc(arena, sizeof(varying GGXCookTorranceBsdfLobe));
+                if (returns) {
+                    const float r = 0.5f * (roughness[0] + roughness[1]);
+                    // The second reflection adds its own slopes, and refraction
+                    // spreads them. Fitted to traced coats.
+                    const varying Color favg = sWhite, favgInv = sBlack;
+                    GGXCookTorranceBsdfLobe_init(wide, Vec3f_ctor(normal[0], normal[1], normal[2]),
+                                                 r * (2.f - r), favg, favgInv);
+                    UnderClearcoatBsdfLobe_setReturns(
+                            (varying UnderClearcoatBsdfLobe * uniform) result,
+                            (varying BsdfLobe * uniform) wide, r);
+                }
+            }
         } else { // we are wrapping a transmission lobe
             result = (varying BsdfLobe * uniform)
                 Arena_alloc(arena, sizeof(varying UnderClearcoatTransmissionBsdfLobe));
@@ -322,8 +344,10 @@ ClearcoatAttenuator_init(
         varying float thickness,
         const varying Color& attenuationColor,
         varying float attenuationWeight,
-        varying Fresnel * uniform fresnel)
+        varying Fresnel * uniform fresnel,
+        varying bool returns)
 {
+    me->mReturns = returns;
     me->mEtaI = etaI;
     me->mEtaT = etaT;
     me->mRefracts = refracts;

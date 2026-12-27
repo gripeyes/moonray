@@ -329,6 +329,10 @@ public:
     // bsdf/NormalFacets.h.
     void setNormalFacets(bool on);
 
+    // Keep the light that the refracting clearcoats that follow reflect back down
+    // onto the glossy lobes below them. See bsdf/CoatEscape.h.
+    void setCoatReturns(bool on);
+
     // Variance of the bump slopes that texture filtering averaged away: along s,
     // along t and their covariance, in the normal map frame. The microfacet BRDFs
     // and BSDFs that follow spread by as much in each direction. Clearcoats carry
