@@ -192,7 +192,12 @@ RectLight_intersect(const uniform Light * uniform li,
                                   abs(localWi.z) * light->mTanSpreadTheta;
         Vec2f center;
         float width, height;
-        if (insideSpread && RectLight_getOverlapBounds(light, Vec2f_ctor(localP.x, localP.y), spreadLength,
+        if (light->mEmissionFocus >= 0.f && areaDiskFits(localP.x, localP.y, spreadLength, light->mHalfWidth, light->mHalfHeight)) {
+            const float radius = LocalParamLight_xformLocal2RenderScale(lpl, spreadLength, time);
+            const float radial2 = localWi.x*localWi.x + localWi.y*localWi.y;
+            const float limit = localWi.z * light->mTanSpreadTheta;
+            isect.pdf = radial2 <= limit*limit ? 1.f/(sPi*radius*radius) : 0.f;
+        } else if (insideSpread && RectLight_getOverlapBounds(light, Vec2f_ctor(localP.x, localP.y), spreadLength,
                                                       center, width, height)) {
             isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
                                LocalParamLight_xformLocal2RenderScale(lpl, height, time));
@@ -279,15 +284,24 @@ RectLight_sample(const uniform Light * uniform li,
             return false;
         }
 
-        // sample rectangular region of influence
-        localHit = Vec3f_ctor((0.5f - r.x) * width + center.x,
-                         (0.5f - r.y) * height + center.y,
-                         0.0f);
+        if (shaped && areaDiskFits(localP.x, localP.y, localSpreadLength, light->mHalfWidth, light->mHalfHeight)) {
+            float x,y;
+            squareSampleToCircle(r.x, r.y, &x, &y);
+            localHit = Vec3f_ctor(localP.x + x*localSpreadLength, localP.y + y*localSpreadLength, 0.f);
+            isect.uv = Vec2f_ctor(0.f);
+            const float radius = LocalParamLight_xformLocal2RenderScale(lpl, localSpreadLength, time);
+            isect.pdf = 1.f/(sPi*radius*radius);
+        } else {
+            // sample rectangular region of influence
+            localHit = Vec3f_ctor((0.5f - r.x) * width + center.x,
+                             (0.5f - r.y) * height + center.y,
+                             0.0f);
 
-        isect.uv = Vec2f_ctor(0.f);
-        // store pdf
-        isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
-                           LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+            isect.uv = Vec2f_ctor(0.f);
+            // store pdf
+            isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
+                               LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+        }
 
     } else {
         // Otherwise uniformly distribute samples on rectangle area

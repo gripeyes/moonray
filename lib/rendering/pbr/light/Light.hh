@@ -400,6 +400,10 @@ enum LightSidednessType
 #define SPHERE_LIGHT_MEMBERS        \
     HUD_MEMBER(float, mRadius);     \
     HUD_MEMBER(float, mRadiusSqr);  \
+    HUD_MEMBER(float, mEmissionFocus);  \
+    HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mFocusTint);  \
+    HUD_MEMBER(float, mConeAngle);  \
+    HUD_MEMBER(float, mConeSoftness);  \
     HUD_MEMBER(float, mRcpRadius)
 
 
@@ -407,6 +411,10 @@ enum LightSidednessType
     HUD_BEGIN_VALIDATION(SphereLight);      \
     HUD_VALIDATE(SphereLight, mRadius);     \
     HUD_VALIDATE(SphereLight, mRadiusSqr);  \
+    HUD_VALIDATE(SphereLight, mEmissionFocus);  \
+    HUD_VALIDATE(SphereLight, mFocusTint);  \
+    HUD_VALIDATE(SphereLight, mConeAngle);  \
+    HUD_VALIDATE(SphereLight, mConeSoftness);  \
     HUD_VALIDATE(SphereLight, mRcpRadius);  \
     HUD_END_VALIDATION
 

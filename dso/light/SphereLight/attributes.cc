@@ -14,6 +14,12 @@ RDL2_DSO_ATTR_DECLARE
     rdl2::AttributeKey<rdl2::Int>       attrSidedness;
     DECLARE_ATTR_KEYS_CLEAR_RADIUS
 
+    rdl2::AttributeKey<rdl2::Bool> attrUseShaping;
+    rdl2::AttributeKey<rdl2::Float> attrEmissionFocus;
+    rdl2::AttributeKey<rdl2::Rgb> attrFocusTint;
+    rdl2::AttributeKey<rdl2::Float> attrConeSoftness;
+    rdl2::AttributeKey<rdl2::Float> attrConeAngle;
+
 RDL2_DSO_ATTR_DEFINE(rdl2::Light)
 
     attrNormalized = sceneClass.declareAttribute<rdl2::Bool>("normalized", true);
@@ -40,11 +46,31 @@ RDL2_DSO_ATTR_DEFINE(rdl2::Light)
         "There is no mode for emitting from both surfaces at the same time, but two sphere lights "
         "of opposing sidedness can be combined to achieve this effect.");
 
+    attrUseShaping = sceneClass.declareAttribute<rdl2::Bool>("use_shaping", false);
+    sceneClass.setMetadata(attrUseShaping, rdl2::SceneClass::sComment,
+        "Keep the sphere in reflections and shape its emission about local minus Z.");
+    attrEmissionFocus = sceneClass.declareAttribute<rdl2::Float>("emission_focus", 0.0f);
+    sceneClass.setMetadata(attrEmissionFocus, rdl2::SceneClass::sComment,
+        "Higher values focus the light along its normal. Zero keeps a broad beam.");
+    attrFocusTint = sceneClass.declareAttribute<rdl2::Rgb>("focus_tint", rdl2::Rgb(0.f, 0.f, 0.f));
+    sceneClass.setMetadata(attrFocusTint, rdl2::SceneClass::sComment,
+        "Off-axis multiplier with Use Shaping. Black keeps the focus falloff. White cancels focus.");
+    attrConeSoftness = sceneClass.declareAttribute<rdl2::Float>("cone_softness", 0.0f);
+    sceneClass.setMetadata(attrConeSoftness, rdl2::SceneClass::sComment,
+        "Fraction of the cone softened at its edge, from zero to one.");
+
+    attrConeAngle = sceneClass.declareAttribute<rdl2::Float>("cone_angle", 90.f);
+    sceneClass.setMetadata(attrConeAngle, "comment", "Off-axis cutoff in degrees from 0 to 180.");
     DECLARE_ATTRS_CLEAR_RADIUS
 
     sceneClass.setGroup("Properties", attrNormalized);
     sceneClass.setGroup("Properties", attrApplySceneScale);
     sceneClass.setGroup("Properties", attrRadius);
+    sceneClass.setGroup("Properties", attrUseShaping);
+    sceneClass.setGroup("Properties", attrEmissionFocus);
+    sceneClass.setGroup("Properties", attrFocusTint);
+    sceneClass.setGroup("Properties", attrConeSoftness);
+    sceneClass.setGroup("Properties", attrConeAngle);
     SET_ATTR_GRP_CLEAR_RADIUS
 
 RDL2_DSO_ATTR_END

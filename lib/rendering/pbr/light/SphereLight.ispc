@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+#include "AreaShaping.hh"
 #include "Light.isph"
 #include <moonray/rendering/pbr/core/RayState.isph>
 #include <moonray/rendering/pbr/core/Util.isph>
@@ -335,6 +336,14 @@ SphereLight_eval(const uniform Light * uniform li, uniform ShadingTLState * unif
 
     // TODO: Use proper filtering with ray differentials and mip-mapping.
     Color radiance = light->mRadiance;
+    if (light->mEmissionFocus >= 0.f) {
+        const Vec3f d = LocalParamLight_xformVectorRender2LocalRot(lpl, wi, time);
+        float tintWeight;
+        const float white = areaEmissionWeight(d.x, d.y, -d.z, light->mEmissionFocus,
+                                                light->mConeAngle, light->mConeSoftness, tintWeight, true);
+        radiance = radiance * (Color_ctor(white) + light->mFocusTint * tintWeight);
+    }
+
 
     if (light->mDistribution) {
         // Note: the distribution doesn't contribute to the pdf, since we ignore it when sampling
