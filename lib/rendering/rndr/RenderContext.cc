@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <scene_rdl2/render/util/AtomicFloat.h> // Needs to be included before any OpenImageIO file
 #include <moonray/rendering/pbr/core/Scene.h>
+#include <moonray/rendering/pbr/light/Light.h>
 
 #include "RenderContext.h"
 
@@ -776,6 +777,7 @@ void
 RenderContext::invalidateAllTextureResources()
 {
     moonray::texture::getTextureSampler()->invalidateAllResources();
+    mReloadPhotometry.store(true);
     setSceneUpdated();
 }
 
@@ -783,6 +785,7 @@ void
 RenderContext::invalidateTextureResources(const std::vector<std::string>& resources)
 {
     moonray::texture::getTextureSampler()->invalidateResources(resources);
+    mReloadPhotometry.store(true);
     setSceneUpdated();
 }
 
@@ -2048,6 +2051,14 @@ RenderContext::renderPrep(bool allowUnsupportedXPUFeatures, const bool simulatio
     RenderTimer timer(mRenderStats->mLoadPbrTime);
     mPbrScene->preFrame(mRenderOutputDriver->getLightAovs(), mExecutionMode, *mGeometryManager, 
                         loadAllGeometries, *mRenderStats);
+
+    // IES tables belong to lights, outside the OIIO shader registry. An
+    // asset reload does not necessarily dirty USD or rebuild the light list.
+    if (mReloadPhotometry.exchange(false)) {
+        for (int i = 0; i < mPbrScene->getLightCount(); ++i) {
+            mPbrScene->getLight(i)->updateIes(true);
+        }
+    }
 
     mRenderPrepTimingStats->recTime(RenderPrepTimingStats::RenderPrepTag::UPDATE_PBR);
     mRenderPrepTimingStats->recTimeEnd(RenderPrepTimingStats::RenderPrepTag::WHOLE);
