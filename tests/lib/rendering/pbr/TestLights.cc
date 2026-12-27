@@ -1131,6 +1131,65 @@ TestLights::setUp()
 }
 
 void
+TestLights::testAreaLightSpreadPdf()
+{
+    namespace rdl2 = scene_rdl2::rdl2;
+
+    const Mat4f xform(one);
+    const Color color(one);
+    const LightFilterRandomValues filterR = {Vec2f(zero), Vec3f(zero)};
+    const float narrowSide = 2.f * scene_rdl2::math::tan(sPi * 0.125f);
+
+    for (bool disk : {false, true}) {
+        rdl2::Light* source = disk ?
+            makeDiskLightSceneObject("spread pdf disk", &mContext, xform, color, 1.f, nullptr) :
+            makeRectLightSceneObject("spread pdf rect", &mContext, xform, color, 2.f, 2.f, nullptr);
+        auto light = disk ? std::unique_ptr<Light>(new DiskLight(source)) :
+                            std::unique_ptr<Light>(new RectLight(source));
+
+        for (bool shaped : {false, true}) {
+            source->beginUpdate();
+            source->set<rdl2::Bool>("use_shaping", shaped);
+            source->set<rdl2::Float>("spread", 0.25f);
+            source->set<rdl2::Int>("sidedness", LIGHT_SIDEDNESS_REVERSE);
+            source->endUpdate();
+            CPPUNIT_ASSERT(light->update(Mat4d(one)));
+
+            for (float distance : {1.f, 4.f}) {
+                // Both lights are reverse-sided. At distance 4 the spread covers the whole emitter.
+                const Vec3f p = -distance * light->getDirection(0.f);
+                const float area = distance == 1.f ? narrowSide * narrowSide : (disk ? sPi : 4.f);
+                const Vec3f r(0.75f, 0.65f, 0.f);
+                Vec3f wi;
+                LightIntersection sampled, intersected;
+                CPPUNIT_ASSERT(light->sample(p, nullptr, 0.f, r, wi, sampled, 0.f));
+                CPPUNIT_ASSERT(light->intersect(p, nullptr, wi, 0.f, sMaxValue, intersected));
+
+                float samplePdf, intersectPdf;
+                light->eval(nullptr, wi, p, filterR, 0.f, sampled,
+                            false, nullptr, nullptr, 0.f, nullptr, &samplePdf);
+                light->eval(nullptr, wi, p, filterR, 0.f, intersected,
+                            false, nullptr, nullptr, 0.f, nullptr, &intersectPdf);
+                const float expectedPdf = areaToSolidAngleScale(wi, sampled.N, sampled.distance) / area;
+                CPPUNIT_ASSERT_DOUBLES_EQUAL(expectedPdf, samplePdf, 1.e-4f);
+                CPPUNIT_ASSERT_DOUBLES_EQUAL(expectedPdf, intersectPdf, 1.e-4f);
+                const bool checkDarkHit = shaped && distance == 1.f;
+                CPPUNIT_ASSERT(asCppBool(ispc::testAreaLightSpreadPdf(light->asIspc(), asIspc(p),
+                                                                      1.f / area, checkDarkHit)));
+                if (checkDarkHit) {
+                    const Vec3f outsideWi = normalize(Vec3f(0.75f, 0.f, 0.f) - p);
+                    CPPUNIT_ASSERT(light->intersect(p, nullptr, outsideWi, 0.f, sMaxValue, intersected));
+                    const Color dark = light->eval(nullptr, outsideWi, p, filterR, 0.f, intersected,
+                                                   false, nullptr, nullptr, 0.f, nullptr, &intersectPdf);
+                    CPPUNIT_ASSERT(isBlack(dark));
+                    CPPUNIT_ASSERT_EQUAL(0.f, intersectPdf);
+                }
+            }
+        }
+    }
+}
+
+void
 TestLights::tearDown()
 {
     mMeshLightTesters.clear();
