@@ -39,6 +39,10 @@ public:
     bool mIsSingleSided;
     bool mIsNormalReversed;
     bool mVisibleShadow;
+    unsigned mVisibility = 0;
+    unsigned mGeomID = 0;
+    intptr_t mUserData = 0;
+    bool mVolume = false;
 
     // per sub-primitive (or just one item if no sub-primitives)
     MetalGPUBuffer<int> mAssignmentIds;
@@ -68,6 +72,7 @@ public:
     MetalGPUBuffer<unsigned int>    mIndices;
     size_t                     mNumFaces;
 
+    bool mQuad = false;
     bool                       mEnableMotionBlur;
 };
 

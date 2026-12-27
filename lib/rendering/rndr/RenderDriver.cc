@@ -2071,11 +2071,7 @@ RenderDriver::createXPUQueues(const rt::GPUAccelerator* gpuAccel)
     uint32_t rayHandlerFlags = 0;
 
     mXPURayQueue = new pbr::XPURayQueue(numCPUThreads,
-#ifndef __APPLE__ // Doesn't support regular rays yet
-                                        16384, // Empirically determined
-#else
-                                        1024,
-#endif
+                                        16384,
                                         pbr::rayBundleHandler,
                                         pbr::xpuRayBundleHandler,
                                         (void *)((uint64_t)rayHandlerFlags));

@@ -6,6 +6,7 @@
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
+#include <unordered_map>
 
 #include <moonray/rendering/geom/PolygonMesh.h>
 #include <moonray/rendering/geom/PrimitiveVisitor.h>
@@ -227,6 +228,7 @@ public:
         const auto pVolume = static_cast<geom::internal::VdbVolume*>(pImpl);
 
         if (!pVolume->isEmpty()) {
+            mParentGroup->mHasVdb = true;
             // Volumes are only visible for regular rays intersected in Scene::intersectVolumes()
             // so we don't need to consider them because that calls scalar Embree intersect()
             // which isn't vectorized.
@@ -302,7 +304,11 @@ MetalGPUBVHBuilder::createBox(const geom::internal::Box& geomBox)
     gpuBox->mInputFlags = 0;
     gpuBox->mIsSingleSided = geomBox.getIsSingleSided();
     gpuBox->mIsNormalReversed = geomBox.getIsNormalReversed();
-    gpuBox->mVisibleShadow = resolveVisibilityMask(geomBox) & scene_rdl2::rdl2::SHADOW;
+    gpuBox->mVisibility = resolveVisibilityMask(geomBox);
+    gpuBox->mVisibleShadow = gpuBox->mVisibility & scene_rdl2::rdl2::SHADOW;
+    gpuBox->mGeomID = geomBox.mEmbreeGeomID;
+    gpuBox->mUserData = reinterpret_cast<intptr_t>(geomBox.mEmbreeUserData);
+    gpuBox->mVolume = geomBox.hasVolumeAssignment(mLayer);
 
     if (!getShadowLinkingLights(geomBox,
                                 gpuBox->mShadowLinkLights)) {
@@ -584,6 +590,10 @@ MetalGPUBVHBuilder::createPoints(const geom::internal::Points& geomPoints)
     MetalGPUPoints* gpuPoints = new MetalGPUPoints(mContext);
     mParentGroup->mCustomPrimitives.push_back(gpuPoints);
 
+    gpuPoints->mVisibility = resolveVisibilityMask(geomPoints);
+    gpuPoints->mGeomID = geomPoints.mEmbreeGeomID;
+    gpuPoints->mUserData = reinterpret_cast<intptr_t>(geomPoints.mEmbreeUserData);
+    gpuPoints->mVolume = geomPoints.hasVolumeAssignment(mLayer);
     gpuPoints->mInputFlags = 0;
     gpuPoints->mIsSingleSided = false;
     gpuPoints->mIsNormalReversed = false;
@@ -667,6 +677,11 @@ MetalGPUBVHBuilder::createPolyMesh(const geom::internal::Mesh& geomMesh)
     gpuMesh->mIsSingleSided = geomMesh.getIsSingleSided() && !hasVolumeAssignment;
     gpuMesh->mIsNormalReversed = geomMesh.getIsNormalReversed();
     gpuMesh->mVisibleShadow = resolveVisibilityMask(geomMesh) & scene_rdl2::rdl2::SHADOW;
+    gpuMesh->mVisibility = resolveVisibilityMask(geomMesh);
+    gpuMesh->mGeomID = geomMesh.mEmbreeGeomID;
+    gpuMesh->mUserData = reinterpret_cast<intptr_t>(geomMesh.mEmbreeUserData);
+    gpuMesh->mVolume = hasVolumeAssignment;
+    gpuMesh->mQuad = mesh.mIndexBufferType == geom::internal::MeshIndexType::QUAD;
     gpuMesh->mEnableMotionBlur = enableMotionBlur;
 
     if (!getShadowLinkingLights(geomMesh,
@@ -886,7 +901,11 @@ MetalGPUBVHBuilder::createSphere(const geom::internal::Sphere& geomSphere)
     gpuSphere->mInputFlags = 0;
     gpuSphere->mIsSingleSided = geomSphere.getIsSingleSided();
     gpuSphere->mIsNormalReversed = geomSphere.getIsNormalReversed();
-    gpuSphere->mVisibleShadow = resolveVisibilityMask(geomSphere) & scene_rdl2::rdl2::SHADOW;
+    gpuSphere->mVisibility = resolveVisibilityMask(geomSphere);
+    gpuSphere->mVisibleShadow = gpuSphere->mVisibility & scene_rdl2::rdl2::SHADOW;
+    gpuSphere->mGeomID = geomSphere.mEmbreeGeomID;
+    gpuSphere->mUserData = reinterpret_cast<intptr_t>(geomSphere.mEmbreeUserData);
+    gpuSphere->mVolume = geomSphere.hasVolumeAssignment(mLayer);
 
 
     if (!getShadowLinkingLights(geomSphere,
@@ -932,9 +951,8 @@ MetalGPUBVHBuilder::createInstance(const geom::internal::Instance& instance,
         xforms[0] = l2pXform.getStaticXform();
         hasMotionBlur = false;
     } else {
-        // eval() the l2pXform at sNumMotionKeys discrete timesteps between time [0, 1].
-        // Optix can't slerp() between matrices so we need to generate smaller
-        // timesteps it can lerp() between.
+        // Sample MoonRay's slerp for Metal's linearly interpolated traversal.
+        // Closest-hit shading evaluates the original transform at the ray time.
         for (int i = 0; i < MetalGPUInstance::sNumMotionKeys; i++) {
             float t = i / static_cast<float>(MetalGPUInstance::sNumMotionKeys - 1);
             xforms[i] = l2pXform.eval(t);
@@ -962,17 +980,14 @@ MetalGPUBVHBuilder::createInstance(const geom::internal::Instance& instance,
         mask |= mGeometry->getVisibilityMask() << scene_rdl2::rdl2::sNumVisibilityTypes;
     }
 
-    bool visibleShadow = mask & scene_rdl2::rdl2::SHADOW;
-    if (!visibleShadow) {
-        // Instance doesn't cast a shadow so it doesn't exist for occlusion
-        // queries.  Just skip it.  We will need to add some more logic when
-        // regular rays are supported by XPU.
-        return;
-    }
+    if (!mask) return;
 
     MetalGPUInstance* gpuInstance = new MetalGPUInstance();
     mParentGroup->mInstances.push_back(gpuInstance);
     gpuInstance->mGroup = group;
+    gpuInstance->mInstance = &instance;
+    gpuInstance->mVisibility = mask;
+    gpuInstance->mVisibleShadow = (mask & scene_rdl2::rdl2::SHADOW) != 0;
 
     if (hasMotionBlur) {
         for (int i = 0; i < MetalGPUInstance::sNumMotionKeys; i++) {
@@ -1175,6 +1190,7 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
             [encoderState.cpuBuffer release];
             encoderState.cpuBuffer = nil;
         }
+        [encoderState.regular release];
         discardEncoder(encoderState);
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         if (@available(macOS 26.0, *)) {
@@ -1213,6 +1229,7 @@ MetalGPUAccelerator::releaseScene()
 
     mRootGroup = nullptr;
     mSharedGroups.clear();
+    mInstanceByUserID.clear();
     mBottomLevelAS.clear();
     mUsedIndirectResources.clear();
     mHitGroupRecordBuf.free();
@@ -1406,6 +1423,60 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         }
     }
 
+    // Each group reached by traversal must have complete Embree hit metadata.
+    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group) {
+        const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
+            return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
+        };
+        if (group->mHasVdb || !group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        for (const auto* prim : group->mCustomPrimitives) {
+            if (!supportsRegularSurface(prim) ||
+                !(dynamic_cast<const MetalGPUPoints*>(prim) ||
+                  dynamic_cast<const MetalGPUSphere*>(prim) ||
+                  dynamic_cast<const MetalGPUBox*>(prim))) return false;
+        }
+        for (const auto* meshes : {&group->mTriMeshes, &group->mTriMeshesMB}) {
+            if (!std::all_of(meshes->begin(), meshes->end(), supportsRegularSurface)) return false;
+        }
+        for (const auto* inst : group->mInstances) {
+            if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
+            // Matrix interpolation cannot reproduce MoonRay's quaternion
+            // interpolation at arbitrary shutter times. Even a small angle
+            // error can change silhouette hits. Admit translation only.
+            const auto& transform = inst->mInstance->getLocal2Parent();
+            if (transform.isMotion()) {
+                const auto start = transform.eval(0.f);
+                const auto end = transform.eval(1.f);
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) {
+                        if (start.l[r][c] != end.l[r][c]) return false;
+                    }
+                }
+            }
+        }
+        return true;
+    };
+    mSupportsRegular = warningMsgs.empty() && supportsRegularGroup(mRootGroup);
+    for (const auto& entry : mSharedGroups) {
+        mSupportsRegular = mSupportsRegular && supportsRegularGroup(entry.second);
+    }
+    std::unordered_map<const MetalGPUPrimitiveGroup*, unsigned int> groupDepths;
+    const auto instanceDepth = [&](const auto& recurse, const MetalGPUPrimitiveGroup* group) -> unsigned int {
+        constexpr unsigned int tooDeep = kMaxSceneInstanceDepth + 1;
+        const auto [it, inserted] = groupDepths.emplace(group, tooDeep);
+        if (!inserted) return it->second;
+        unsigned int depth = 0;
+        for (const auto* inst : group->mInstances) {
+            depth = std::max(depth, 1 + recurse(recurse, inst->mGroup));
+            if (depth >= tooDeep) return tooDeep;
+        }
+        groupDepths[group] = depth;
+        return depth;
+    };
+    mSupportsRegular = mSupportsRegular && instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    if (!mSupportsRegular) {
+        scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry and instance metadata.");
+    }
     mHasMotionBlur = GPU_MOTION_NONE;
     unsigned int baseID = 0;
     mRootGroup->setAccelStructBaseID(baseID);
@@ -1415,6 +1486,16 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         MetalGPUPrimitiveGroup *group = groupEntry.second;
         group->setAccelStructBaseID(baseID);
         group->hasMotionBlur(&mHasMotionBlur);
+    }
+
+    if (mSupportsRegular) {
+        mInstanceByUserID.resize(baseID);
+        const auto mapInstances = [&](const MetalGPUPrimitiveGroup* group) {
+            auto out = mInstanceByUserID.begin() + group->mFirstSceneInstanceID;
+            std::copy(group->mInstances.begin(), group->mInstances.end(), out);
+        };
+        mapInstances(mRootGroup);
+        for (const auto& entry : mSharedGroups) mapInstances(entry.second);
     }
 
 
@@ -1458,7 +1539,7 @@ MetalGPUAccelerator::createPipeline(std::string* errorMsg)
         [function release];
     }
 
-    const std::string raygenName = "__raygen__" + (variant.empty() ? std::string("base") : variant.substr(1));
+    const std::string raygenName = "__raygen_v3__" + (variant.empty() ? std::string("base") : variant.substr(1));
     return createMetalRaygenKernel(mContext, mModule, linkedFunctions, raygenName.c_str(),
                                    &mRayGenPSO, errorMsg) &&
            createIntersectionFunctionTables(linkedFunctions, mRayGenPSO, &mIntersectFuncTable, errorMsg);
@@ -1543,6 +1624,10 @@ MetalGPUAccelerator::prepareEncoder(const uint32_t queueIdx) const
                    usage:MTLResourceUsageWrite];
     [encoder useResource:mEncoderStates[queueIdx].cpuBuffer
                    usage:MTLResourceUsageRead];
+    if (mEncoderStates[queueIdx].regular) {
+        [encoder useResource:mEncoderStates[queueIdx].regular
+                       usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    }
     [encoder useResources:mBottomLevelAS.data()
                     count:mBottomLevelAS.size()
                     usage:MTLResourceUsageRead];
@@ -1564,6 +1649,7 @@ MetalGPUAccelerator::getCPUMemoryUsed() const
     for (const auto& buf : mParamsBuf) bytes += buf.sizeInBytes();
     for (const auto& state : mEncoderStates) {
         // RenderContext already counts the bundled UMA queue.
+        bytes += [state.regular length];
         if (state.hits) bytes += mRaysBufSize / 2;
     }
     return bytes;
@@ -1595,12 +1681,107 @@ MetalGPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx,
     return [state.cpuBuffer contents];
 }
 
-void
-MetalGPUAccelerator::intersect(const uint32_t queueIdx,
-                               const uint32_t numRays,
-                               const GPURay* rays) const
+GPURegularRay*
+MetalGPUAccelerator::regularRayBuffer(uint32_t index, uint32_t count) const
 {
-    // not yet implemented
+    if (index >= mEncoderStates.size() || count > mRaysBufSize ||
+        !mReady.load(std::memory_order_acquire) || !mSupportsRegular) return nullptr;
+    auto& slot = mEncoderStates[index];
+    if (!slot.cpuBuffer || !mRootGroup->mTopLevelIAS) return nullptr;
+    if (!slot.regular) {
+        discardEncoder(slot);
+        slot.regular = [mContext newBufferWithLength:mRaysBufSize * (sizeof(GPURegularRay) + sizeof(GPURayIsect) +
+                                                           sizeof(MetalGPUHitInstancePath))
+                                            options:MTLResourceStorageModeShared];
+        if (!slot.regular) {
+            scene_rdl2::logging::Logger::error("Metal closest-hit buffer unavailable. Using CPU.");
+            return nullptr;
+        }
+    }
+    return static_cast<GPURegularRay*>(slot.regular.contents);
+}
+
+GPURayIsect*
+MetalGPUAccelerator::getOutputIsectBuf(uint32_t index) const
+{
+    auto* rays = static_cast<GPURegularRay*>(mEncoderStates[index].regular.contents);
+    return rays ? reinterpret_cast<GPURayIsect*>(rays + mRaysBufSize) : nullptr;
+}
+
+bool
+MetalGPUAccelerator::intersect(uint32_t index, uint32_t count, const GPURegularRay* rays) const
+{
+    if (!rays || rays != regularRayBuffer(index, count)) return false;
+    auto& slot = mEncoderStates[index];
+    slot.tail = 0;
+    auto& params = *mParamsBuf[index].cpu_ptr();
+    params.mRegular = true;
+    params.mCPURays = slot.regular.gpuAddress;
+    params.mCPURayStride = sizeof(GPURegularRay);
+    params.mNumRays = count;
+    params.mIsOccludedBuf = reinterpret_cast<unsigned char*>(slot.regular.gpuAddress +
+                                                            mRaysBufSize * sizeof(GPURegularRay));
+    const auto pathOffset = mRaysBufSize * (sizeof(GPURegularRay) + sizeof(GPURayIsect));
+    params.mRegularInstancePaths = reinterpret_cast<MetalGPUHitInstancePath*>(slot.regular.gpuAddress + pathOffset);
+    params.mHitGroupCount = mHitGroupRecordBuf.count();
+    if (!dispatchRays(index)) return false;
+
+    const auto* paths = reinterpret_cast<const MetalGPUHitInstancePath*>(
+        static_cast<const char*>(slot.regular.contents) + pathOffset);
+    auto* hits = getOutputIsectBuf(index);
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto& path = paths[i];
+        if (path.mCount > kMaxSceneInstanceDepth) return false;
+        if (!path.mCount) continue;
+
+        const auto* group = mRootGroup;
+        unsigned int instanceIDs[geom::internal::Instance::sMaxInstanceAttributesDepth] = {};
+        unsigned int attributeDepth = 0;
+        for (unsigned int j = 0; j < path.mCount; ++j) {
+            const unsigned int id = path.mUserIDs[j];
+            if (id < group->mFirstSceneInstanceID ||
+                id - group->mFirstSceneInstanceID >= group->mInstances.size()) return false;
+
+            const auto* inst = mInstanceByUserID[id];
+            if (!(inst->mVisibility & rays[i].mMask)) return false;
+            group = inst->mGroup;
+            if (attributeDepth < geom::internal::Instance::sMaxInstanceAttributesDepth &&
+                (j == 0 || inst->mInstance->getAttributes())) {
+                // Zero is the shader-facing null ID. Raw SBT IDs are zero-based.
+                instanceIDs[attributeDepth++] = id + 1;
+            }
+        }
+
+        // Match Embree's recursion: evaluate with the original ray time and
+        // compose from the deepest instance back towards render space.
+        scene_rdl2::math::Xform3f l2r(scene_rdl2::math::one);
+        for (unsigned int j = path.mCount; j > 0; --j) {
+            const auto& xform = mInstanceByUserID[path.mUserIDs[j - 1]]->mInstance->getLocal2Parent();
+            l2r *= xform.isStatic() ? xform.getStaticXform() : xform.eval(rays[i].mTime);
+        }
+        auto& hit = hits[i];
+        // A grazing ray magnifies local-coordinate error along the
+        // surface. Limit that amplification to five on instanced hits.
+        using scene_rdl2::math::Vec3f;
+        const Vec3f n(hit.mNgX, hit.mNgY, hit.mNgZ);
+        const Vec3f dir(rays[i].mDirX, rays[i].mDirY, rays[i].mDirZ);
+        const auto local = transformVector(l2r.inverse(), dir);
+        const float cosineNumerator = dot(n, local);
+        if (!(cosineNumerator * cosineNumerator > .04f * dot(n,n) * dot(local,local))) {
+            hit.mPrimID = ~0u;
+        }
+        hit.mInstance0IdOrLight = instanceIDs[0];
+        hit.mInstance1Id = instanceIDs[1];
+        hit.mInstance2Id = instanceIDs[2];
+        hit.mInstance3Id = instanceIDs[3];
+        for (unsigned int axis = 0; axis < 3; ++axis) {
+            hit.mL2R[0][axis] = l2r.l.vx[axis];
+            hit.mL2R[1][axis] = l2r.l.vy[axis];
+            hit.mL2R[2][axis] = l2r.l.vz[axis];
+            hit.mL2R[3][axis] = l2r.p[axis];
+        }
+    }
+    return true;
 }
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
@@ -1648,6 +1829,10 @@ MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
         [slot.residency addAllocation:mRaysBuf[index].deviceptr()];
         [slot.residency addAllocation:mIsOccludedBuf[index].deviceptr()];
         [slot.queue4 addResidencySet:slot.residency];
+    }
+    if (slot.regular && ![slot.residency containsAllocation:slot.regular]) {
+        [slot.residency addAllocation:slot.regular];
+        [slot.residency commit];
     }
     if (![slot.residency containsAllocation:slot.cpuBuffer]) {
         [slot.residency addAllocation:slot.cpuBuffer];
@@ -1770,12 +1955,23 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // Setup the global GPU parameters
     MetalGPUParams &params(*mParamsBuf[queueIdx].cpu_ptr());
     params.mCPURays = [mEncoderStates[queueIdx].cpuBuffer gpuAddress];
+    params.mRegular = false;
     params.mCPURayStride = cpuRayStride;
     auto& slot = mEncoderStates[queueIdx];
     slot.tail = mPeer && slot.hits && numRays >= 4096 ? uint32_t(slot.cpuShare * numRays) : 0;
     params.mNumRays = numRays - slot.tail;
     params.mRaysBuf = mRaysBuf[queueIdx].ptr();
     params.mIsOccludedBuf = mIsOccludedBuf[queueIdx].ptr();
+    return dispatchRays(queueIdx);
+    }
+}
+
+bool
+MetalGPUAccelerator::dispatchRays(uint32_t queueIdx) const
+{
+    @autoreleasepool {
+    const auto& params = *mParamsBuf[queueIdx].cpu_ptr();
+    auto& slot = mEncoderStates[queueIdx];
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
@@ -1828,10 +2024,11 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
 }
 
 void*
-MetalGPUAccelerator::instanceIdToInstancePtr(unsigned int /*instanceId*/) const
+MetalGPUAccelerator::instanceIdToInstancePtr(unsigned int instanceId) const
 {
-    // not yet implemented
-    return nullptr;
+    if (!instanceId || instanceId > mInstanceByUserID.size()) return nullptr;
+    const auto* inst = mInstanceByUserID[instanceId - 1];
+    return inst ? const_cast<geom::internal::Instance*>(inst->mInstance) : nullptr;
 }
 
 } // namespace rt

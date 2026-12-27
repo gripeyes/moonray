@@ -7,6 +7,7 @@
 #include "MetalGPUPrimitive.h"
 
 namespace moonray {
+namespace geom { namespace internal { class Instance; } }
 namespace rt {
 
 class MetalGPUPrimitiveGroup;
@@ -35,6 +36,9 @@ public:
     MetalGPUPrimitiveGroup* mGroup;
 
     bool mHasMotionBlur;
+    const geom::internal::Instance* mInstance = nullptr;
+    unsigned int mVisibility = 0;
+    bool mVisibleShadow = false;
 
     // Our CPU side code uses slerp() to interpolate between two instance xforms
     // when there is motion blur.

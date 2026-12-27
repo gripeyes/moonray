@@ -4,6 +4,7 @@
 #pragma once
 
 #include "MetalGPUInstance.h"
+#include "MetalGPUParams.h"
 #include "MetalGPUPrimitive.h"
 #include "MetalGPUSBTRecord.h"
 
@@ -42,10 +43,12 @@ public:
     // build() may be called multiple times if there is instancing as the MetalGPUInstances
     // need to build their primitive groups but the group may be shared across multiple
     // MetalGPUInstances.  We only want to actually build once, so we need a flag.
+    bool mHasVdb = false;
     bool mIsBuilt;
 
     // The baseID to use for assigning unique user IDs to the acceleration structs.
     unsigned int mAccelStructBaseID;
+    unsigned int mFirstSceneInstanceID = 0;
 
     // The MetalGPUTriMesh objects are the host-side representation of the triangle meshes
     // on the GPU.  They manage the memory on the GPU and provide functionality needed
@@ -97,7 +100,8 @@ public:
             t[0] = t[4] = t[8] = 1.0f;
         }
 
-        MTLPackedFloat4x3 xForm;
+        MTLPackedFloat4x3 xForm = {};
+        unsigned int mask = kMetalShadowRayMask | kMetalRegularRayMask;
         id<MTLAccelerationStructure> as;
         MetalGPUXform *motionKeys;
         int numMotionKeys; // =1 indicates no motion keys
