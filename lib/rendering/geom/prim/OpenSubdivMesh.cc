@@ -2158,7 +2158,9 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
                                          mControlMeshData->mShutterCloseDelta,
                                          {{StandardAttributes::sNormal, Vec3Type::NORMAL},
                                          {StandardAttributes::sdPds, Vec3Type::VECTOR},
-                                         {StandardAttributes::sdPdt, Vec3Type::VECTOR}});
+                                         {StandardAttributes::sdPdt, Vec3Type::VECTOR},
+                                         {StandardAttributes::sTangents, Vec3Type::VECTOR},
+                                         {StandardAttributes::sBinormals, Vec3Type::VECTOR}});
 
     // reverse normals reverses orientation and negates normals
     if (mIsNormalReversed) {

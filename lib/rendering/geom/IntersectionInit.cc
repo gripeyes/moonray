@@ -89,6 +89,12 @@ void initIntersectionPhase1(shading::Intersection &isect,
                                           isect.getdPdt()));
         }
 
+        for (const auto& key : { shading::StandardAttributes::sTangents, shading::StandardAttributes::sBinormals }) {
+            if (isect.isProvided(key) && !internal::hasInstanceAttr(key, ray)) {
+                isect.setAttribute(key, transformVector(ray.ext.l2r, isect.getAttribute(key)));
+            }
+        }
+
         const scene_rdl2::math::Xform3f r2l = ray.ext.l2r.inverse();
         if (!internal::hasInstanceAttr(shading::StandardAttributes::sNormal, ray)) {
             isect.setNg(normalize(transformNormal(r2l,

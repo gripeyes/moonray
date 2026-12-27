@@ -128,9 +128,6 @@ UsdPreviewSurface::UsdPreviewSurface(const scene_rdl2::rdl2::SceneClass& sceneCl
 void
 UsdPreviewSurface::update()
 {
-    // Get whether or not the normals have been reversed
-    mOptionalAttributes.push_back(moonray::shading::StandardAttributes::sReversedNormals);
-    mIspc.mReversedNormalsIndx = StandardAttributes::sReversedNormals.getIndex();
 }
 
 float
@@ -157,17 +154,15 @@ UsdPreviewSurface::shade(const scene_rdl2::rdl2::Material* self,
     // Transform inputNormal from tangent space to shade space
     scene_rdl2::math::Vec3f inputNormal = evalVec3f(me, attrNormal, tls, state);
     const scene_rdl2::math::Vec3f &stateN = state.getN();
-    bool reversedNormals = false;
-    if (state.isProvided(moonray::shading::StandardAttributes::sReversedNormals)) {
-        reversedNormals = state.getAttribute(moonray::shading::StandardAttributes::sReversedNormals);
-    }
 
     scene_rdl2::math::Vec3f N;
     if (scene_rdl2::math::isZero(scene_rdl2::math::length(state.getdPds()))) {
         N = stateN;
     } else {
-        const scene_rdl2::math::Vec3f statedPds = reversedNormals ? state.getdPds() * -1.0f : state.getdPds() * 1.0f;
-        const scene_rdl2::math::ReferenceFrame frame(stateN, scene_rdl2::math::normalize(statedPds));
+        float side;
+        const scene_rdl2::math::Vec3f tangent = state.getNormalMapTangent(side);
+        const scene_rdl2::math::ReferenceFrame frame(stateN, tangent);
+        inputNormal.y *= side;
         N = scene_rdl2::math::normalize(frame.localToGlobal(inputNormal));
     }
 

@@ -1005,7 +1005,9 @@ PolyMesh::initAttributesAndDisplace(const scene_rdl2::rdl2::Layer *pRdlLayer,
                                          mPolyMeshData->mShutterCloseDelta,
                                          {{StandardAttributes::sNormal, Vec3Type::NORMAL},
                                          {StandardAttributes::sdPds, Vec3Type::VECTOR},
-                                         {StandardAttributes::sdPdt, Vec3Type::VECTOR}});
+                                         {StandardAttributes::sdPdt, Vec3Type::VECTOR},
+                                         {StandardAttributes::sTangents, Vec3Type::VECTOR},
+                                         {StandardAttributes::sBinormals, Vec3Type::VECTOR}});
 
     if (calculateSmoothNormal) {
         setupRecomputeVertexNormals(!realtimeMode);

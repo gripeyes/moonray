@@ -41,6 +41,11 @@ public:
     const scene_rdl2::math::Vec2f &getMinRoughness() const;
     const scene_rdl2::rdl2::Geometry* getGeometryObject()   const;
 
+    // Tangent to read a normal map with, normalized. Authored tangents win over
+    // dPds. The bitangent is cross(N, tangent) times side, which is negative
+    // where the texture is mirrored.
+    scene_rdl2::math::Vec3f getNormalMapTangent(float& side) const;
+
     scene_rdl2::math::Vec3f getdPdx()                const;
     scene_rdl2::math::Vec3f getdPdy()                const;
 

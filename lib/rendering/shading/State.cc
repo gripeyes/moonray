@@ -31,6 +31,31 @@ float State::getdSdy() const { return mIntersection->getdSdy(); }
 float State::getdTdx() const { return mIntersection->getdTdx(); }
 float State::getdTdy() const { return mIntersection->getdTdy(); }
 
+math::Vec3f
+State::getNormalMapTangent(float& side) const
+{
+    // Undo the flip towards the viewer to compare with the surface
+    const math::Vec3f N = isEntering() ? getN() : -getN();
+
+    math::Vec3f T = getdPds();
+    if (mIntersection->isProvided(StandardAttributes::sTangents)) {
+        const math::Vec3f authored = mIntersection->getAttribute(StandardAttributes::sTangents);
+        if (math::lengthSqr(math::cross(N, authored)) > 1.e-6f * math::lengthSqr(authored)) T = authored;
+    }
+    const math::Vec3f B = mIntersection->isProvided(StandardAttributes::sBinormals) ?
+                          mIntersection->getAttribute(StandardAttributes::sBinormals) : getdPdt();
+
+    side = math::dot(math::cross(N, T), B) < 0.f ? -1.f : 1.f;
+    return math::normalize(T);
+}
+
+extern "C" void
+CPP_getNormalMapKeys(int* keys)
+{
+    keys[0] = StandardAttributes::sTangents;
+    keys[1] = StandardAttributes::sBinormals;
+}
+
 bool State::isProvided(shading::AttributeKey key)   const { return mIntersection->isProvided(key);   }
 bool State::isdsProvided(shading::AttributeKey key) const { return mIntersection->isdsProvided(key); }
 bool State::isdtProvided(shading::AttributeKey key) const { return mIntersection->isdtProvided(key); }

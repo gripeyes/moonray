@@ -1078,6 +1078,11 @@ inline void logNormalError(
     logEvent(sceneObject, *ptr);
 }
 
+/// Tangent to read a normal map with, normalized. Authored tangents win over
+/// dPds. The bitangent is cross(N, tangent) times side, which is negative
+/// where the texture is mirrored.
+varying Vec3f getNormalMapTangent(uniform ShadingTLState * uniform tls, const varying State &me, varying float &side);
+
 inline Vec3f
 evalNormalImpl(
     const uniform SceneObject * uniform  sceneObject,
@@ -1123,7 +1128,10 @@ evalNormalImpl(
 
         // Transform from tangent space to shade space
         ReferenceFrame frame;
-        ReferenceFrame_init(frame, N, normalize(state.mdPds));
+        float side;
+        const Vec3f tangent = getNormalMapTangent(tls, state, side);
+        ReferenceFrame_init(frame, N, tangent);
+        result.y *= side;
         result = localToGlobal(frame, result);
     }
 
