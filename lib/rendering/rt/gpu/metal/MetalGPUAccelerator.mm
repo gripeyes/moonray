@@ -67,20 +67,14 @@ public:
         mParentGroup(parentGroup),
         mSharedGroups(groups) {}
 
-    virtual void visitCurves(geom::Curves& c) override
+    virtual void visitCurves(geom::Curves&) override
     {
-        if (mFailed) {
-            return;
+        // Native ribbons and round segments disagree with Embree even for
+        // static linear strands. Reject the whole BVH, including instances.
+        if (!mFailed) {
+            mFailed = true;
+            mWhyFailed = "Metal curve shadows differ from Embree. Rendering curves on CPU.";
         }
-
-        geom::internal::Primitive* pImpl =
-            geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&c);
-        MNRY_ASSERT_REQUIRE(pImpl != nullptr);
-        MNRY_ASSERT_REQUIRE(pImpl->getType() == geom::internal::Primitive::CURVES);
-        const auto pCurves = static_cast<geom::internal::Curves*>(pImpl);
-
-        createRoundCurves(*pCurves, c.getCurvesType(), c.getCurvesSubType());
-
     }
 
     virtual void visitPoints(geom::Points& p) override
