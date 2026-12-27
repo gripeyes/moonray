@@ -1765,6 +1765,7 @@ BsdfBuilder_addFlatDiffuseBRDF(
                              true); // true for reflection, false for transmission
 
     varying FlatDiffuseBsdfLobe * uniform flat = (varying FlatDiffuseBsdfLobe * uniform) lobe;
+    flat->mLayerResponse = brdf.mLayerResponse;
     flat->mUseEon = brdf.mUseEon;
     if (brdf.mPigmentEta > 0.f) {
         flat->mUseEon = false;

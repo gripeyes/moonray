@@ -903,6 +903,7 @@ struct FlatDiffuseBRDF
     const varying Iridescence * uniform mIridescence;
     varying float mFlatness;
     varying float mFlatnessFalloff;
+    varying intptr_t mLayerResponse;
     varying bool mUseEon;
     varying float mPigmentEta, mPigmentCoverage, mPigmentThickness;
     varying Color mPigmentColor;

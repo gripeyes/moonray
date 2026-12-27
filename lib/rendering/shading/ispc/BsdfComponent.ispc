@@ -738,6 +738,7 @@ FlatDiffuseBRDF_init(
     me.mRoughness       = roughness;
     me.mTerminatorShift = terminatorShift;
     me.mFlatness        = flatness;
+    me.mLayerResponse = 0;
     me.mUseEon = false;
     me.mPigmentEta = 0.f;
     me.mFlatnessFalloff = flatnessFalloff;

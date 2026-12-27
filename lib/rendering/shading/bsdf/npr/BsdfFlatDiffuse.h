@@ -7,6 +7,7 @@
 ///
 
 #pragma once
+#include <moonray/rendering/shading/bsdf/LayerResponse.h>
 
 #include <moonray/rendering/shading/bsdf/PigmentCoat.h>
 
@@ -82,6 +83,7 @@ public:
         mFlatnessFalloff(flatnessFalloff)
     {}
 
+    void setLayerResponse(const float* table) { mLayerResponse = table; }
     void setUseEon(bool enabled) { mUseEon = enabled; }
 
     void setPigmentCoat(float n, float coverage, float thickness, const scene_rdl2::math::Color& color)
@@ -137,6 +139,17 @@ public:
     // BsdfLobe API
     finline scene_rdl2::math::Color eval(const BsdfSlice &slice, const scene_rdl2::math::Vec3f &wi, float *pdf = NULL) const override
     {
+        if (mLayerResponse) {
+            using namespace scene_rdl2::math;
+            const Vec3f d = mFrame.globalToLocal(wi);
+            if (pdf) *pdf = max(0.f, d.z) * sOneOverPi;
+            if (d.z <= 0.f) return sBlack;
+            const auto l = layerLookup(d.x, d.y, d.z);
+            const Color flux(layerValue(mLayerResponse, l, 0), layerValue(mLayerResponse, l, 1),
+                             layerValue(mLayerResponse, l, 2));
+            return flux * getScale() * slice.computeShadowTerminatorFix(mFrame.getN(), wi) *
+                   (slice.getIncludeCosineTerm() ? d.z : 1.f) * sOneOverPi;
+        }
         if (mCoat.eta > 0.f) {
             using namespace scene_rdl2::math;
             const Vec3f& n = mFrame.getN();
@@ -253,6 +266,7 @@ public:
 
 private:
     bool mUseEon = false;
+    const float* mLayerResponse = nullptr;
     PigmentCoat mCoat = {};
     float mTerminatorShift;
     float mFlatness;

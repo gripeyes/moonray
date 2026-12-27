@@ -659,6 +659,7 @@ public:
                 true); // true for reflection, false for transmission
 
         auto* flat = static_cast<FlatDiffuseBsdfLobe*>(lobe);
+        flat->setLayerResponse(component.mLayerResponse);
         flat->setUseEon(component.getUseEon());
         if (component.pigmentEta() > 0.f) {
             flat->setPigmentCoat(component.pigmentEta(), component.pigmentCoverage(),
