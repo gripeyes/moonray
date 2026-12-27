@@ -159,6 +159,9 @@ public:
     static TypedAttributeKey<scene_rdl2::math::Vec3f> sdPds;
     static TypedAttributeKey<scene_rdl2::math::Vec3f> sRefdPds;
     static TypedAttributeKey<scene_rdl2::math::Vec3f> sdPdt;
+    // Authored tangent frame of a normal map, named as in UsdPreviewSurface
+    static TypedAttributeKey<scene_rdl2::math::Vec3f> sTangents;
+    static TypedAttributeKey<scene_rdl2::math::Vec3f> sBinormals;
     static TypedAttributeKey<scene_rdl2::math::Vec3f> sVelocity;      // primitive specified velocity attribute
     static TypedAttributeKey<scene_rdl2::math::Vec3f> sP0;            // P at first time step
     static TypedAttributeKey<scene_rdl2::math::Vec3f> sAcceleration;  // primitive specified acceleration attribute
@@ -446,6 +449,8 @@ StandardAttributes::init()
     sRefdPds = TypedAttributeKey<scene_rdl2::math::Vec3f>("ref_dPds");
     sdPds = TypedAttributeKey<scene_rdl2::math::Vec3f>("dPds");
     sdPdt = TypedAttributeKey<scene_rdl2::math::Vec3f>("dPdt");
+    sTangents = TypedAttributeKey<scene_rdl2::math::Vec3f>("tangents");
+    sBinormals = TypedAttributeKey<scene_rdl2::math::Vec3f>("binormals");
     sVelocity = TypedAttributeKey<scene_rdl2::math::Vec3f>("velocity");
     sP0 = TypedAttributeKey<scene_rdl2::math::Vec3f>("p0");
     sAcceleration = TypedAttributeKey<scene_rdl2::math::Vec3f>("acceleration");

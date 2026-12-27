@@ -2264,6 +2264,9 @@ RenderContext::buildPrimitiveAttributeTables(
         optionalKeys.insert(shading::StandardAttributes::sNormal);
         optionalKeys.insert(shading::StandardAttributes::sdPds);
         optionalKeys.insert(shading::StandardAttributes::sdPdt);
+        // Any shader can evaluate a normal map
+        optionalKeys.insert(shading::StandardAttributes::sTangents);
+        optionalKeys.insert(shading::StandardAttributes::sBinormals);
         optionalKeys.insert(shading::StandardAttributes::sUv);
         optionalKeys.insert(shading::StandardAttributes::sExplicitShading);
 

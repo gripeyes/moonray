@@ -46,6 +46,7 @@ target_sources(${target}
     PRIVATE
         main.cc
         TestHair.cc
+        TestNormalMapTangent.cc
         TestTextureColorManagement.cc
         # pull in our ispc object files
         ${ISPC_TARGET_OBJECTS}

@@ -70,7 +70,10 @@ evalNormalImpl(const rdl2::Shader* const obj,
         }
 
         // Transform from tangent space to shade space
-        const math::ReferenceFrame frame(N, math::normalize(state.getdPds()));
+        float side;
+        const math::Vec3f tangent = state.getNormalMapTangent(side);
+        const math::ReferenceFrame frame(N, tangent);
+        result.y *= side;
         result = frame.localToGlobal(result);
     }
 

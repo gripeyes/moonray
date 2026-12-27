@@ -34,6 +34,8 @@ TypedAttributeKey<math::Vec3f> StandardAttributes::sRefN;
 TypedAttributeKey<math::Vec3f> StandardAttributes::sdPds;
 TypedAttributeKey<math::Vec3f> StandardAttributes::sRefdPds;
 TypedAttributeKey<math::Vec3f> StandardAttributes::sdPdt;
+TypedAttributeKey<math::Vec3f> StandardAttributes::sTangents;
+TypedAttributeKey<math::Vec3f> StandardAttributes::sBinormals;
 TypedAttributeKey<math::Vec3f> StandardAttributes::sVelocity;
 TypedAttributeKey<math::Vec3f> StandardAttributes::sP0;
 TypedAttributeKey<math::Vec3f> StandardAttributes::sAcceleration;

@@ -116,7 +116,6 @@ struct UsdPreviewSurface
 {
     const uniform NormalMap * uniform mNormalMap;
     uniform intptr_t mSampleNormalFunc;
-    uniform int mReversedNormalsIndx;
 };
 ISPC_UTIL_EXPORT_UNIFORM_STRUCT_TO_HEADER(UsdPreviewSurface);
 
@@ -130,18 +129,16 @@ shade(const uniform Material * uniform  me,
         MATERIAL_GET_ISPC_CPTR(UsdPreviewSurface, me);
 
     // Transform inputNormal from tangent space to shade space
-    const Vec3f inputNormal = evalAttrNormal(me, tls, state);
-    varying bool reversedNormals = false;
-    if (isProvided(state, usdmtl->mReversedNormalsIndx)) {
-        reversedNormals = getBoolAttribute(tls, state, usdmtl->mReversedNormalsIndx);
-    }
+    Vec3f inputNormal = evalAttrNormal(me, tls, state);
 
     Vec3f N;
-    const Vec3f statedPds = reversedNormals ? state.mdPds * -1.0f : state.mdPds * 1.0f;
-    if (isZero(length(statedPds))) {
+    if (isZero(length(state.mdPds))) {
         N = getN(state);
     } else {
-        const ReferenceFrame frame = ReferenceFrame_ctor(getN(state), normalize(statedPds));
+        float side;
+        const Vec3f tangent = getNormalMapTangent(tls, state, side);
+        const ReferenceFrame frame = ReferenceFrame_ctor(getN(state), tangent);
+        inputNormal.y *= side;
         N = normalize(localToGlobal(frame, inputNormal));
     }
 
