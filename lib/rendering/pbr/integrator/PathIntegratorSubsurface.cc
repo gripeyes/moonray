@@ -808,6 +808,7 @@ PathIntegrator::computeRadianceDiffusionSubsurface(pbr::TLState *pbrTls,
         RayDifferential rayDiff(ray, isectProj.getEpsilonHint(), rayProj.tfar);
         isectProj.transferAndComputeDerivatives(pbrTls->mTopLevelTls, &rayDiff,
             sp.mTextureDiffScale);
+        geom::applyAutobump(isectProj, pbrTls->mTopLevelTls, rayProj, rayDiff, sp.mTextureDiffScale);
 
         // Keep track of projected position and normal
         scene_rdl2::math::Vec3f PiProj = isectProj.getP();
@@ -1028,6 +1029,7 @@ PathIntegrator::computeDiffusionForwardScattering(pbr::TLState *pbrTls, const Bs
         RayDifferential rayDiff(ray, isectBack.getEpsilonHint(), rayBack.tfar);
         isectBack.transferAndComputeDerivatives(pbrTls->mTopLevelTls, &rayDiff,
             sp.mTextureDiffScale);
+        geom::applyAutobump(isectBack, pbrTls->mTopLevelTls, rayBack, rayDiff, sp.mTextureDiffScale);
 
         // TODO: Should we use the un-flipped N ?
         scene_rdl2::math::Vec3f Ni = -isectBack.getN();
@@ -1515,6 +1517,8 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                     isectOut.transferAndComputeDerivatives(pbrTls->mTopLevelTls,
                                                            &rayDiff,
                                                            sp.mTextureDiffScale);
+                    geom::applyAutobump(isectOut, pbrTls->mTopLevelTls, sssRay, rayDiff,
+                                        sp.mTextureDiffScale);
 
                     // We evaluate using the sssMaterial, which does not always match the isectMaterial.
                     // Example: sssMaterial is undermaterial of isectMaterial, which is a GlitterFlakeMaterial.
@@ -1526,6 +1530,14 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                             pv.mirrorDepth, pv.glossyDepth, pv.diffuseDepth,
                             isSubsurfaceAllowed(pv.subsurfaceDepth), pv.minRoughness,
                             -sssRay.dir);
+                    if (geom::hasAutobump(sssRay)) {
+                        RayDifferential rayDiff(ray,
+                                                isectOut.getEpsilonHint(),
+                                                sssRay.tfar);
+                        rayDiff.transfer(isectOut.getP(), isectOut.getNg());
+                        geom::applyAutobump(isectOut, pbrTls->mTopLevelTls, sssRay, rayDiff,
+                                            sp.mTextureDiffScale);
+                    }
                     nOut = -isectOut.getN();
                 }
                 // used for subsurface material aovs
@@ -1678,6 +1690,8 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                     isectOut.transferAndComputeDerivatives(pbrTls->mTopLevelTls,
                                                            &rayDiff,
                                                            sp.mTextureDiffScale);
+                    geom::applyAutobump(isectOut, pbrTls->mTopLevelTls, sssRay, rayDiff,
+                                        sp.mTextureDiffScale);
 
                     // We evaluate using the sssMaterial, which does not always match the isectMaterial.
                     // Example: sssMaterial is undermaterial of isectMaterial, which is a GlitterFlakeMaterial.
@@ -1689,6 +1703,14 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                             pv.mirrorDepth, pv.glossyDepth, pv.diffuseDepth,
                             isSubsurfaceAllowed(pv.subsurfaceDepth), pv.minRoughness,
                             -sssRay.dir);
+                    if (geom::hasAutobump(sssRay)) {
+                        RayDifferential rayDiff(ray,
+                                                isectOut.getEpsilonHint(),
+                                                sssRay.tfar);
+                        rayDiff.transfer(isectOut.getP(), isectOut.getNg());
+                        geom::applyAutobump(isectOut, pbrTls->mTopLevelTls, sssRay, rayDiff,
+                                            sp.mTextureDiffScale);
+                    }
                     nOut = -isectOut.getN();
                 }
                 break;

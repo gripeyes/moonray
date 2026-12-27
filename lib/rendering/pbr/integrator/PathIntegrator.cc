@@ -493,6 +493,7 @@ PathIntegrator::computeRadianceRecurse0(pbr::TLState *pbrTls, mcrt_common::RayDi
     // than necessary. The mip selector is computed in this call also.
     isect.transferAndComputeDerivatives(pbrTls->mTopLevelTls, &ray,
             sp.mTextureDiffScale);
+    geom::applyAutobump(isect, pbrTls->mTopLevelTls, ray, ray, sp.mTextureDiffScale);
 
     float rayEpsilon = isect.getEpsilonHint();
     if (rayEpsilon <= 0.0f) {
@@ -883,6 +884,7 @@ PathIntegrator::computeRadianceRecurse1(pbr::TLState *pbrTls, mcrt_common::RayDi
     // than necessary. The mip selector is computed in this call also.
     isect.transferAndComputeDerivatives(pbrTls->mTopLevelTls, &ray,
             sp.mTextureDiffScale);
+    geom::applyAutobump(isect, pbrTls->mTopLevelTls, ray, ray, sp.mTextureDiffScale);
 
     float rayEpsilon = isect.getEpsilonHint();
     if (rayEpsilon <= 0.0f) {

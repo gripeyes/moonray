@@ -221,6 +221,22 @@ public:
         return false;
     }
 
+    /// Does this primitive shade displacement detail that is finer than its mesh ?
+    virtual bool hasAutobump() const { return false; }
+
+    /// Calculate the normal of the displaced surface at an intersection, for
+    /// detail that is finer than the mesh but not finer than the footprint
+    /// return false if the mesh already holds the visible detail
+    virtual bool computeAutobumpNormal(mcrt_common::ThreadLocalState &tls,
+                                       const mcrt_common::Ray &ray,
+                                       const Vec3f &dPdx,
+                                       const Vec3f &dPdy,
+                                       const shading::Intersection &intersection,
+                                       Vec3f &normal) const
+    {
+        return false;
+    }
+
     /// Calculate the axis-aligned bounding box
     virtual BBox3f computeAABB() const
     {

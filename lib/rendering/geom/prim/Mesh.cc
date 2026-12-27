@@ -4,15 +4,19 @@
 #include "Mesh.h"
 
 #include <moonray/rendering/geom/prim/Instance.h>
+#include <moonray/rendering/geom/prim/MeshDisplacement.h>
 #include <moonray/rendering/geom/prim/MotionTransform.h>
 #include <moonray/rendering/geom/prim/Util.h>
 
 #include <moonray/rendering/shading/Attributes.h>
+#include <scene_rdl2/common/math/ReferenceFrame.h>
 #include <scene_rdl2/scene/rdl2/Geometry.h>
 
 #include <openvdb/tools/Composite.h>
 #include <openvdb/math/Proximity.h>
 #include <openvdb/tools/MeshToVolume.h>
+
+#include <algorithm>
 
 namespace moonray {
 namespace geom {
@@ -20,6 +24,128 @@ namespace internal {
 
 using namespace scene_rdl2::math;
 using namespace scene_rdl2::rdl2;
+
+void
+Mesh::setupAutobump(const scene_rdl2::rdl2::Layer* layer,
+                    const Mat4d& world2render,
+                    size_t vertexCount, size_t motionSampleCount)
+{
+    auto wantsAutobump = [&](int assignmentId) {
+        const Displacement* displacement =
+            assignmentId >= 0 ? layer->lookupDisplacement(assignmentId) : nullptr;
+        return displacement && displacement->get(Displacement::sAutobump);
+    };
+    const bool enabled = mLayerAssignmentId.getType() == LayerAssignmentId::Type::CONSTANT ?
+        wantsAutobump(mLayerAssignmentId.getConstId()) :
+        std::any_of(mLayerAssignmentId.getVaryingId().begin(),
+                    mLayerAssignmentId.getVaryingId().end(), wantsAutobump);
+    if (!enabled) {
+        mAutobump.reset();
+        return;
+    }
+    mAutobump.reset(new Autobump {
+        VertexBuffer<Vec3f, InterleavedTraits>(vertexCount, motionSampleCount),
+        VertexBuffer<Vec3f, InterleavedTraits>(vertexCount, motionSampleCount),
+        layer, world2render, world2render.inverse() });
+}
+
+bool
+Mesh::computeAutobumpNormal(mcrt_common::ThreadLocalState &tls,
+                            const mcrt_common::Ray &ray,
+                            const Vec3f &dPdx,
+                            const Vec3f &dPdy,
+                            const shading::Intersection &intersection,
+                            Vec3f &normal) const
+{
+    const int assignmentId = getFaceAssignmentId(ray.primID);
+    const Displacement* displacement =
+        assignmentId >= 0 ? mAutobump->mLayer->lookupDisplacement(assignmentId) : nullptr;
+    if (!displacement || !displacement->get(Displacement::sAutobump)) {
+        return false;
+    }
+
+    uint32_t id[3];
+    intersection.getIds(id[0], id[1], id[2]);
+    HitTriangle tri;
+    getHitTriangle(ray, id[0], id[1], id[2], tri);
+
+    // the triangle before displacement
+    const float time = ray.time * (mAutobump->mP.get_time_steps() - 1);
+    const size_t t0 = static_cast<size_t>(time);
+    const size_t t1 = scene_rdl2::math::min(t0 + 1, mAutobump->mP.get_time_steps() - 1);
+    Vec3f p[3], n[3];
+    for (int i = 0; i < 3; ++i) {
+        p[i] = lerp(mAutobump->mP(id[i], t0), mAutobump->mP(id[i], t1), time - t0);
+        n[i] = lerp(mAutobump->mN(id[i], t0), mAutobump->mN(id[i], t1), time - t0);
+    }
+    const Vec3f e1 = p[1] - p[0];
+    const Vec3f e2 = p[2] - p[0];
+    const Vec3f faceNormal = cross(e1, e2);
+
+    // Size of the footprint in the space of the vertices. The mesh already
+    // holds the detail once a pixel is as wide as a triangle.
+    const Xform3f render2local = ray.isInstanceHit() ? ray.ext.l2r.inverse() : Xform3f(one);
+    const float footprint = scene_rdl2::math::sqrt(length(transformVector(render2local, dPdx)) *
+                                                    length(transformVector(render2local, dPdy)));
+    const float triangleSize = scene_rdl2::math::sqrt(length(faceNormal));
+    if (!(footprint < triangleSize)) {
+        return false;
+    }
+    const float weight = min(1.0f, 2.0f * (1.0f - footprint / triangleSize));
+
+    // step one footprint along two edges, away from the opposite ones
+    const float step = max(footprint, 1.0e-4f * triangleSize);
+    float du = min(step / length(e1), 0.5f);
+    float dv = min(step / length(e2), 0.5f);
+    if (tri.mW < du) du = -du;
+    if (tri.mW < dv) dv = -dv;
+
+    Vec3f dPds[2];
+    const Vec3f n0 = normalize(tri.mW * n[0] + tri.mU * n[1] + tri.mV * n[2]);
+    if (!computeTrianglePartialDerivatives(p[0], p[1], p[2], tri.mSt[0], tri.mSt[1], tri.mSt[2], dPds)) {
+        const ReferenceFrame frame(n0);
+        dPds[0] = frame.getX();
+        dPds[1] = frame.getY();
+    }
+
+    SCOPED_MEM(&tls.mArena);
+    auto displace = [&](float u, float v) {
+        const float w = 1.0f - u - v;
+        return evalMeshDisplacement(
+            &tls, displacement, mAutobump->mLayer, assignmentId,
+            { w * p[0] + u * p[1] + v * p[2],
+              normalize(w * n[0] + u * n[1] + v * n[2]),
+              dPds[0], dPds[1],
+              w * tri.mSt[0] + u * tri.mSt[1] + v * tri.mSt[2],
+              du * (tri.mSt[1] - tri.mSt[0]),
+              dv * (tri.mSt[2] - tri.mSt[0]) },
+            getIsReference() ? &mAutobump->mWorld2Render : nullptr,
+            getIsReference() ? &mAutobump->mRender2World : nullptr,
+            [&](shading::Intersection& isect) {
+                setRequiredAttributes(ray.primID, ray.time, u, v, w, tri.mIsFirst, isect);
+            });
+    };
+    const Vec3f d0 = displace(tri.mU, tri.mV);
+    const Vec3f d1 = displace(tri.mU + du, tri.mV) - d0;
+    const Vec3f d2 = displace(tri.mU, tri.mV + dv) - d0;
+
+    // tangents of the smooth surface plus the slope of the displacement
+    const Vec3f s1 = e1 - dot(e1, n0) * n0 + d1 / du;
+    const Vec3f s2 = e2 - dot(e2, n0) * n0 + d2 / dv;
+    Vec3f bumped = normalize(transformNormal(render2local, cross(s1, s2)));
+    if (!isFinite(bumped)) {
+        return false;
+    }
+
+    // Both this and the displaced triangle follow the winding of the vertices,
+    // use that to face the same way as the intersection.
+    const Vec3f ng = transformNormal(render2local, cross(tri.mP[1] - tri.mP[0], tri.mP[2] - tri.mP[0]));
+    if (dot(ng, intersection.getNg()) < 0.0f) {
+        bumped = -bumped;
+    }
+    normal = normalize(lerp(intersection.getN(), bumped, weight));
+    return isFinite(normal);
+}
 
 openvdb::VectorGrid::Ptr
 Mesh::createTriMeshVelocityGrid(float interiorBandwidth,
@@ -319,7 +445,11 @@ Mesh::faceHasAssignment(uint faceId)
 size_t
 Mesh::getMemory() const
 {
-    return sizeof(Mesh) - sizeof(NamedPrimitive) + NamedPrimitive::getMemory();
+    size_t mem = sizeof(Mesh) - sizeof(NamedPrimitive) + NamedPrimitive::getMemory();
+    if (mAutobump) {
+        mem += sizeof(Autobump) + mAutobump->mP.get_memory_usage() + mAutobump->mN.get_memory_usage();
+    }
+    return mem;
 }
 
 const Material *

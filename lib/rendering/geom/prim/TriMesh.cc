@@ -470,6 +470,27 @@ TriMesh::postIntersect(mcrt_common::ThreadLocalState& tls,
     }
 }
 
+void
+TriMesh::getHitTriangle(const mcrt_common::Ray& ray,
+                         uint32_t id1, uint32_t id2, uint32_t id3,
+                         HitTriangle& tri) const
+{
+    tri.mU = ray.u;
+    tri.mV = ray.v;
+    tri.mW = 1.0f - ray.u - ray.v;
+    tri.mIsFirst = tri.mW > 0.0f;
+    if (!tri.mIsFirst && mIsTessellated) {
+        tri.mU = 1.0f - tri.mU;
+        tri.mV = 1.0f - tri.mV;
+        tri.mW = -tri.mW;
+    }
+    getTriangleST(getBaseFaceId(ray.primID), ray.primID,
+                  tri.mSt[0], tri.mSt[1], tri.mSt[2], tri.mIsFirst);
+    tri.mP[0] = mVertices(id1).asVec3f();
+    tri.mP[1] = mVertices(id2).asVec3f();
+    tri.mP[2] = mVertices(id3).asVec3f();
+}
+
 bool
 TriMesh::computeIntersectCurvature(const mcrt_common::Ray& ray,
                                    const Intersection& intersection,

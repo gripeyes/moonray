@@ -104,6 +104,15 @@ public:
 
     virtual void getTessellatedMesh(TessellatedMesh &tessMesh) const = 0;
 
+    virtual bool hasAutobump() const override { return mAutobump != nullptr; }
+
+    virtual bool computeAutobumpNormal(mcrt_common::ThreadLocalState &tls,
+                                       const mcrt_common::Ray &ray,
+                                       const Vec3f &dPdx,
+                                       const Vec3f &dPdy,
+                                       const shading::Intersection &intersection,
+                                       Vec3f &normal) const override;
+
     virtual void getBakedMesh(BakedMesh &bakedMesh) const = 0;
 
     // Bake positions and optionally normals in uv space.  Width and height
@@ -384,6 +393,34 @@ protected:
     // returns false if input st coordinates are outside the udim tile
     static bool udimxform(int udim,
                           Vec2f &st);
+
+    // The surface before displacement, kept for autobump.
+    struct Autobump
+    {
+        VertexBuffer<Vec3f, InterleavedTraits> mP;
+        VertexBuffer<Vec3f, InterleavedTraits> mN;
+        const scene_rdl2::rdl2::Layer* mLayer;
+        scene_rdl2::math::Mat4d mWorld2Render;
+        scene_rdl2::math::Mat4d mRender2World;
+    };
+    std::unique_ptr<Autobump> mAutobump;
+
+    // Allocate mAutobump if a displacement on this mesh asks for it.
+    void setupAutobump(const scene_rdl2::rdl2::Layer* layer,
+                       const scene_rdl2::math::Mat4d& world2render,
+                       size_t vertexCount, size_t motionSampleCount);
+
+    // The triangle that was hit, in the order of Intersection::getIds()
+    struct HitTriangle
+    {
+        float mU, mV, mW;
+        bool mIsFirst;
+        Vec2f mSt[3];
+        Vec3f mP[3];    // displaced
+    };
+    virtual void getHitTriangle(const mcrt_common::Ray& ray,
+                                uint32_t id1, uint32_t id2, uint32_t id3,
+                                HitTriangle& triangle) const = 0;
 
     bool mIsSingleSided;
     bool mIsNormalReversed;
