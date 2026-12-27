@@ -7,6 +7,17 @@ namespace moonray {
 namespace pbr {
 #endif
 
+// A clipped circle falls back to the existing conservative overlap box.
+// Use the same decision for direct draws and reverse light hits.
+static inline bool
+areaDiskFits(float x, float y, float radius, float halfWidth, float halfHeight)
+{
+#ifndef ISPC
+    using std::abs;
+#endif
+    return radius > 0.f && abs(x)+radius <= halfWidth && abs(y)+radius <= halfHeight;
+}
+
 // Local unit direction. Sidedness has already been tested by the light.
 // The sampling proposal may include points where this weight is zero.
 static inline float

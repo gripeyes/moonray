@@ -377,7 +377,12 @@ RectLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
                                   math::abs(localWi.z) * mTanSpreadTheta;
         Vec2f center;
         float width, height;
-        if (insideSpread && getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
+        if (mEmissionFocus >= 0.f && areaDiskFits(localP.x, localP.y, spreadLength, mHalfWidth, mHalfHeight)) {
+            const float radius = xformLocal2RenderScale(spreadLength, time);
+            const float radial2 = localWi.x*localWi.x + localWi.y*localWi.y;
+            const float limit = localWi.z * mTanSpreadTheta;
+            isect.pdf = radial2 <= limit*limit ? 1.f/(sPi*radius*radius) : 0.f;
+        } else if (insideSpread && getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
             isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
         } else if (mEmissionFocus >= 0.f) {
             // Keep the geometric hit for shaped lights, even outside the proposal.
@@ -456,14 +461,23 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f& r,
             return false;
         }
 
-        // sample rectangular region of influence
-        localHit = Vec3f((0.5f - r[0]) * width + center.x,
-                         (0.5f - r[1]) * height + center.y,
-                          0.0f);
+        if (shaped && areaDiskFits(localP.x, localP.y, localSpreadLength, mHalfWidth, mHalfHeight)) {
+            float x,y;
+            squareSampleToCircle(r[0], r[1], &x, &y);
+            localHit = Vec3f(localP.x + x*localSpreadLength, localP.y + y*localSpreadLength, 0.f);
+            isect.uv = zero;
+            const float radius = xformLocal2RenderScale(localSpreadLength, time);
+            isect.pdf = 1.f/(sPi*radius*radius);
+        } else {
+            // sample rectangular region of influence
+            localHit = Vec3f((0.5f - r[0]) * width + center.x,
+                             (0.5f - r[1]) * height + center.y,
+                              0.0f);
 
-        isect.uv = zero;
-        // store pdf
-        isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
+            isect.uv = zero;
+            // store pdf
+            isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
+        }
 
     } else {
         // Otherwise uniformly distribute samples on rectangle area
