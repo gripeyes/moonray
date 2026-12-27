@@ -310,7 +310,8 @@ public:
     /// Pass in a .exr image filename, it's sampling weighting for the desired
     /// mapping.
     ImageDistribution(const std::string &mapFilename,
-                      const Distribution2D::Mapping mapping);
+                      const Distribution2D::Mapping mapping,
+                      const std::string &sourceColorSpace = "auto");
 
     /// This Constructor takes all Image Based Lighting Color Correction (IBLCC) inputs,
     /// and performs the color corrections *before* determining the luminence / energy
@@ -341,7 +342,8 @@ public:
                       const float  repsV,
                       const bool   mirrorU,
                       const bool   mirrorV,
-                      const scene_rdl2::math::Color& borderColor);
+                      const scene_rdl2::math::Color& borderColor,
+                      const std::string &sourceColorSpace = "auto");
     ~ImageDistribution();
 
     /// HUD validation and type casting
@@ -398,7 +400,8 @@ private:
               const float                    repsV,
               const bool                     mirrorU,
               const bool                     mirrorV,
-              const scene_rdl2::math::Color& borderColor);
+              const scene_rdl2::math::Color& borderColor,
+              const std::string &sourceColorSpace);
 
     scene_rdl2::math::Color lookup(const int xi, const int yi, const int mipLevel) const;
     scene_rdl2::math::Color filterNearest(const float u, const float v) const;

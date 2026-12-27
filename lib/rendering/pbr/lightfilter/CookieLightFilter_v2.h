@@ -70,6 +70,7 @@ private:
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> sDensityKey;
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Bool> sInvertKey;
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::String> sTextureKey;
+    static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::String> sSourceColorSpaceKey;
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Rgb> sGammaKey;
 };
 

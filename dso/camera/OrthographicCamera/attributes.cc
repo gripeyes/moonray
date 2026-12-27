@@ -23,6 +23,7 @@ RDL2_DSO_ATTR_DECLARE
     // Shape
     rdl2::AttributeKey<rdl2::Int>    attrBokehSides;
     rdl2::AttributeKey<rdl2::String> attrBokehImage;
+    rdl2::AttributeKey<rdl2::String> attrSourceColorSpace;
 
     // Control
     rdl2::AttributeKey<rdl2::Float>  attrBokehAngle;
@@ -76,6 +77,12 @@ RDL2_DSO_ATTR_DEFINE(rdl2::Camera)
     sceneClass.setMetadata(attrBokehImage, "label", "bokeh image");
     sceneClass.setMetadata(attrBokehImage, rdl2::SceneClass::sComment, "Path to image file to be used for the iris");
 
+    attrSourceColorSpace = sceneClass.declareAttribute<rdl2::String>("source_color_space", "auto");
+    sceneClass.setMetadata(attrSourceColorSpace, "label", "Source Color Space");
+    sceneClass.setMetadata(attrSourceColorSpace, rdl2::SceneClass::sComment,
+        "Set an OCIO input color space for the bokeh image. Auto uses the legacy texture behavior. "
+        "Use scene_linear for a texture in the render color space or raw to bypass conversion.");
+
     // Control
     attrBokehAngle = sceneClass.declareAttribute<rdl2::Float>("bokeh_angle", 0.0f, { "bokeh angle" });
     sceneClass.setMetadata(attrBokehAngle, "label", "bokeh angle");
@@ -112,6 +119,7 @@ RDL2_DSO_ATTR_DEFINE(rdl2::Camera)
     sceneClass.setGroup("Depth of Field", attrBokehKey);
     sceneClass.setGroup("Depth of Field", attrBokehSides);
     sceneClass.setGroup("Depth of Field", attrBokehImage);
+    sceneClass.setGroup("Depth of Field", attrSourceColorSpace);
 
     sceneClass.setGroup("Depth of Field", attrBokehAngle);
     sceneClass.setGroup("Depth of Field", attrBokehWeightLocation);

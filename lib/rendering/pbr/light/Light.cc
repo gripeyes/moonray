@@ -117,6 +117,7 @@ Light::updateImageMap(Distribution2D::Mapping distributionMapping)
     // Re-creating the image distribution below is expensive, so let's make
     // sure we really need this
     if (!mRdlLight->hasChanged(scene_rdl2::rdl2::Light::sTextureKey)
+        && !mRdlLight->hasChanged(scene_rdl2::rdl2::Light::sSourceColorSpaceKey)
         && (mDistributionMapping == distributionMapping)
         && !mRdlLight->hasChanged(scene_rdl2::rdl2::Light::sGammaKey)
         && !mRdlLight->hasChanged(scene_rdl2::rdl2::Light::sContrastKey)
@@ -162,7 +163,8 @@ Light::updateImageMap(Distribution2D::Mapping distributionMapping)
             mRdlLight->get(scene_rdl2::rdl2::Light::sTextureRepsVKey),
             mRdlLight->get(scene_rdl2::rdl2::Light::sTextureMirrorUKey),
             mRdlLight->get(scene_rdl2::rdl2::Light::sTextureMirrorVKey),
-            mRdlLight->get(scene_rdl2::rdl2::Light::sTextureBorderColorKey));
+            mRdlLight->get(scene_rdl2::rdl2::Light::sTextureBorderColorKey),
+            mRdlLight->get(scene_rdl2::rdl2::Light::sSourceColorSpaceKey));
     } catch (except::IoError &e) {
         // The texture was specified but failed to load. Log the error and fall
         // back to the fatal color (set on the SceneVariables), leaving

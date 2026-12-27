@@ -23,6 +23,7 @@ RDL2_DSO_ATTR_DECLARE
     rdl2::AttributeKey<rdl2::Float>        attrDensity;
     rdl2::AttributeKey<rdl2::Bool>         attrInvert;
     rdl2::AttributeKey<rdl2::String>       attrTexture;
+    rdl2::AttributeKey<rdl2::String>       attrSourceColorSpace;
     rdl2::AttributeKey<rdl2::Rgb>          attrGamma;
 
 RDL2_DSO_ATTR_DEFINE(rdl2::LightFilter)
@@ -117,6 +118,12 @@ RDL2_DSO_ATTR_DEFINE(rdl2::LightFilter)
         "File name of the texture applied to the light filter.  "
         "Any file format supported by OpenImageIO can be used.  ");
 
+    attrSourceColorSpace = sceneClass.declareAttribute<rdl2::String>("source_color_space", "auto");
+    sceneClass.setMetadata(attrSourceColorSpace, "label", "Source Color Space");
+    sceneClass.setMetadata(attrSourceColorSpace, "comment",
+        "Set an OCIO input color space for the cookie texture. Auto uses the legacy texture behavior. "
+        "Use scene_linear for a texture in the render color space or raw to bypass conversion.");
+
     attrGamma = sceneClass.declareAttribute<rdl2::Rgb>("gamma", rdl2::Rgb(1.0f));
     sceneClass.setMetadata(attrGamma, "comment",
         "Per-channel gamma used in color-correcting the light filter's texture, if one is present. "
@@ -136,6 +143,7 @@ RDL2_DSO_ATTR_DEFINE(rdl2::LightFilter)
     sceneClass.setGroup("Properties", attrDensity);
     sceneClass.setGroup("Properties", attrInvert);
     sceneClass.setGroup("Properties", attrTexture);
+    sceneClass.setGroup("Properties", attrSourceColorSpace);
     sceneClass.setGroup("Properties", attrGamma);
 
 RDL2_DSO_ATTR_END
