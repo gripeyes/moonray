@@ -65,10 +65,49 @@ struct PerRayData
 {
     int mShadowReceiverId;        // used for shadow linking (input)
     uint64_t mLightId;  // used for shadow linking (input)
-    float3 pointNormal;
     bool regular;
     uint mask;
+
+    float3 customNormal;
+    float2 customUV;
+    float customDistance;
+    uint customPrimitive;
+    uint customLeaf;
+    bool hasCustomHit;
+    bool ambiguousCustomHit;
 };
+
+void recordCustomHit(ray_data PerRayData& prd,
+                     float distance, uint primitive, uint leaf,
+                     float3 normal, float2 uv)
+{
+    // Traversal may invoke several callbacks. Retain the closest custom hit's
+    // attributes and verify its identity against the intersector result.
+    if (!prd.hasCustomHit || distance < prd.customDistance) {
+        prd.customDistance = distance;
+        prd.customPrimitive = primitive;
+        prd.customLeaf = leaf;
+        prd.customNormal = normal;
+        prd.customUV = uv;
+        prd.hasCustomHit = true;
+        prd.ambiguousCustomHit = false;
+    } else if (distance == prd.customDistance) {
+        prd.ambiguousCustomHit = true;
+    }
+}
+
+void markRegularError(constant MetalGPUParams& params)
+{
+    atomic_store_explicit(reinterpret_cast<device atomic_uint*>(params.mRegularError),
+                          1u, memory_order_relaxed);
+}
+
+float3 meshVertex(const device HitGroupData& mesh, uint index, float time)
+{
+    const float3 key0 = mesh.mMeshVertices[index];
+    if (mesh.mMeshVertexKeyStride == 0) return key0;
+    return mix(key0, mesh.mMeshVertices[mesh.mMeshVertexKeyStride + index], time);
+}
 
 // The __anyhit__ program is called for all intersections reported by optixReportIntersection().
 // Here we can ignore intersections based on sidedness, visible shadows, shadow linking.
@@ -182,11 +221,12 @@ void raygen(constant MetalGPUParams &params,
     metalrt_intersect.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
     if (prd.regular) metalrt_intersect.force_opacity(forced_opacity::non_opaque);
     uint ray_mask = 255;
+    const float time = prd.regular ? clamp(cpuRay[8], 0.f, 1.f) : cpuRay[8];
     if constexpr (use_motion) {
         intersection = metalrt_intersect.intersect(r,
                                                    accel,
                                                    ray_mask,
-                                                   cpuRay[8],
+                                                   time,
                                                    intersection_functions,
                                                    prd);
     }
@@ -208,11 +248,14 @@ void raygen(constant MetalGPUParams &params,
     hit.mEmbreeGeomID = ~0u;
     hit.mL2R[0][0] = hit.mL2R[1][1] = hit.mL2R[2][2] = 1.f;
     if (intersection.type == intersection_type::triangle) {
-        const device auto& mesh = static_cast<const device HitGroupData*>(hgData)[intersection.user_instance_id[0]];
+        const uint leafId = intersection.user_instance_id[0];
+        const device auto& mesh = static_cast<const device HitGroupData*>(hgData)[leafId];
         const uint tri = intersection.primitive_id;
         const device auto* indices = mesh.mMeshIndices + 3 * tri;
-        const float3 a = mesh.mMeshVertices[indices[0]];
-        const float3 ng = cross(mesh.mMeshVertices[indices[1]] - a, mesh.mMeshVertices[indices[2]] - a);
+        const float3 a = meshVertex(mesh, indices[0], time);
+        const float3 b = meshVertex(mesh, indices[1], time);
+        const float3 c = meshVertex(mesh, indices[2], time);
+        const float3 ng = cross(b - a, c - a);
         const float2 uv = intersection.triangle_barycentric_coord;
         // The second triangle uses corners (1, 2, 3) in quad space.
         const bool second = mesh.mQuad && (tri & 1);
@@ -227,14 +270,23 @@ void raygen(constant MetalGPUParams &params,
         hit.mEmbreeUserData = mesh.mUserData;
     }
     if (intersection.type == intersection_type::bounding_box) {
-        const device auto& points = static_cast<const device HitGroupData*>(hgData)[intersection.user_instance_id[0]];
+        const uint leafId = intersection.user_instance_id[0];
+        const device auto& custom = static_cast<const device HitGroupData*>(hgData)[leafId];
+        if (!prd.hasCustomHit || prd.ambiguousCustomHit ||
+            prd.customLeaf != leafId || prd.customPrimitive != intersection.primitive_id ||
+            prd.customDistance != intersection.distance) {
+            markRegularError(params);
+            return;
+        }
         hit.mTFar = intersection.distance;
         hit.mPrimID = intersection.primitive_id;
-        hit.mEmbreeGeomID = points.mGeomID;
-        hit.mEmbreeUserData = points.mUserData;
-        hit.mNgX = prd.pointNormal.x;
-        hit.mNgY = prd.pointNormal.y;
-        hit.mNgZ = prd.pointNormal.z;
+        hit.mEmbreeGeomID = custom.mGeomID;
+        hit.mEmbreeUserData = custom.mUserData;
+        hit.mNgX = prd.customNormal.x;
+        hit.mNgY = prd.customNormal.y;
+        hit.mNgZ = prd.customNormal.z;
+        hit.mU = prd.customUV.x;
+        hit.mV = prd.customUV.y;
     }
     reinterpret_cast<device GPURayIsect*>(params.mIsOccludedBuf)[idx] = hit;
 }
@@ -381,7 +433,7 @@ intersectionBox(const __gpu_device__ void* hgData,
 {
     // See: lib/rendering/geom/prim/Box.cc::intersectFunc()
     BoundingBoxIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = prd.regular;
     
     const HitGroupData __gpu_device__* data =
         (const HitGroupData __gpu_device__*)hgData + instanceIdx;
@@ -389,8 +441,8 @@ intersectionBox(const __gpu_device__ void* hgData,
     const float yHeight = data->u.box.mHeight;
     const float zWidth = data->u.box.mWidth;
 
-    const float3 rayOrigin = data->u.sphere.mP2L.transformPoint(rayOriginIn);
-    const float3 rayDir = data->u.sphere.mP2L.transformVector(rayDirIn);
+    const float3 rayOrigin = data->u.box.mP2L.transformPoint(rayOriginIn);
+    const float3 rayDir = data->u.box.mP2L.transformVector(rayDirIn);
 
     const bool isSingleSided = data->mIsSingleSided;
     const bool isNormalReversed = data->mIsNormalReversed;
@@ -465,6 +517,25 @@ intersectionBox(const __gpu_device__ void* hgData,
 
     result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
     result.distance = tHit;
+    if (result.accept && prd.regular) {
+        const float3 pHit = rayOrigin + tHit * rayDir;
+        const float3 edge = maxCoord * (1.f - 1e-5f);
+        const float3 extent = maxCoord - minCoord;
+        float3 ng(0.f);
+        float2 uv;
+        // Match Box::intersectFunc's priority at edges and corners.
+        if (pHit.x < -edge.x || pHit.x > edge.x) {
+            ng.x = copysign(1.f, pHit.x);
+            uv = (pHit.yz - minCoord.yz) / extent.yz;
+        } else if (pHit.y < -edge.y || pHit.y > edge.y) {
+            ng.y = copysign(1.f, pHit.y);
+            uv = (pHit.xz - minCoord.xz) / extent.xz;
+        } else {
+            ng.z = copysign(1.f, pHit.z);
+            uv = (pHit.xy - minCoord.xy) / extent.xy;
+        }
+        recordCustomHit(prd, tHit, primIdx, instanceIdx, ng, uv);
+    }
     return result;
 }
 
@@ -551,12 +622,21 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
     if (motionSamplesCount == 1) {
         p4 = data->u.points.mPoints[primIdx]; // xyzr
     } else {
-        const float idxPlusT = time * (motionSamplesCount - 1);
+        const float sampleTime = prd.regular ? clamp(time, 0.f, 1.f) : time;
+        const float idxPlusT = sampleTime * (motionSamplesCount - 1);
         const unsigned int idx0 = static_cast<unsigned int>(idxPlusT);
         const unsigned int idx1 = min(idx0 + 1u, motionSamplesCount - 1u); // clamp to time = 1
         const float t = idxPlusT - static_cast<float>(idx0);
-        p4 = lerp(data->u.points.mPoints[primIdx * motionSamplesCount + idx0],
-                  data->u.points.mPoints[primIdx * motionSamplesCount + idx1], t);
+        const uint first = primIdx * motionSamplesCount + idx0;
+        const uint second = primIdx * motionSamplesCount + idx1;
+        const device float4& p0 = data->u.points.mPoints[first];
+        const device float4& p1 = data->u.points.mPoints[second];
+        if (prd.regular) {
+            // Points::getPosition uses this lerp order. Radius has no motion keys.
+            p4 = float4((p1.xyz - p0.xyz) * t + p0.xyz, p0.w);
+        } else {
+            p4 = lerp(p0, p1, t);
+        }
     }
 
     const float3 p = make_float3(p4);
@@ -589,7 +669,9 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
         result.distance = t;
         result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
         result.continue_search = prd.regular || !result.accept;
-        if (result.accept && prd.regular) prd.pointNormal = Ng / r;
+        if (result.accept && prd.regular) {
+            recordCustomHit(prd, t, primIdx, instanceIdx, Ng / r, float2(0.f));
+        }
     }
     
     return result;
@@ -656,11 +738,24 @@ __intersection__points_im_pm(__gpu_device__ void* hgData [[buffer(0)]],
 
 // Spheres
 
+float spherePhi(thread float3& point, float radius, bool regular)
+{
+    if (regular) {
+        // Sphere::intersectFunc refines the point before testing the clipping planes.
+        point *= radius / length(point);
+        if (point.x == 0.f && point.y == 0.f) point.x = 1e-5f * radius;
+    } else if (point.x == 0.f && point.y == 0.f) {
+        return 0.f;
+    }
+    const float phi = atan2f(point.y, point.x);
+    return phi < 0.f ? phi + 2.f * M_PI_F : phi;
+}
+
 BoundingBoxIntersectionResult
 intersectionSphere(__gpu_device__ void* hgData,
                    ray_data PerRayData &prd,
                    const unsigned int primIdx,
-                   const float3 rayOrginIn,
+                   const float3 rayOriginIn,
                    const float3 rayDirIn,
                    const float rayTmin,
                    const float rayTmax,
@@ -668,7 +763,7 @@ intersectionSphere(__gpu_device__ void* hgData,
                    const float time)
 {
     BoundingBoxIntersectionResult result;
-    result.continue_search = false;
+    result.continue_search = prd.regular;
     result.accept = false;
 
     // See: lib/rendering/geom/prim/Sphere.cc::intersectFunc()
@@ -676,7 +771,7 @@ intersectionSphere(__gpu_device__ void* hgData,
     const HitGroupData __gpu_device__* data =
         (const HitGroupData __gpu_device__*)hgData + instanceIdx;
 
-    const float3 rayOrg = data->u.sphere.mP2L.transformPoint(rayOrginIn);
+    const float3 rayOrg = data->u.sphere.mP2L.transformPoint(rayOriginIn);
     const float3 rayDir = data->u.sphere.mP2L.transformVector(rayDirIn);
 
     const bool isSingleSided = data->mIsSingleSided;
@@ -689,9 +784,14 @@ intersectionSphere(__gpu_device__ void* hgData,
     // Note all the 0.5 and 2 and 4 terms can (and have) been removed as they cancel
     const float C = dot(rayOrg, rayOrg) - radius * radius;
     // solve quadratic equation for t values
-    const float D = B * B - A * C;
-    if (D < 0.0f) {
-        return result;
+    float D;
+    if (prd.regular) {
+        const float radialDistance = length(rayOrg - (B / A) * rayDir);
+        if (radius < radialDistance) return result;
+        D = A * (radius + radialDistance) * (radius - radialDistance);
+    } else {
+        D = B * B - A * C;
+        if (D < 0.f) return result;
     }
     const float rootDiscrim = sqrtf(D);
     float q = (B < 0.0f ? rootDiscrim : -rootDiscrim) - B;
@@ -715,15 +815,7 @@ intersectionSphere(__gpu_device__ void* hgData,
     // compute hit position and phi
     float3 pHit = rayOrg + tHit * rayDir;
 
-    float phi;
-    if (pHit.x == 0.0f && pHit.y == 0.0f) {
-        phi = 0.f;
-    } else {
-        phi = atan2f(pHit.y, pHit.x);
-        if (phi < 0.0f) {
-            phi += 2.f * M_PI_F;
-        }
-    }
+    float phi = spherePhi(pHit, radius, prd.regular);
 
     float zMin = data->u.sphere.mZMin;
     float zMax = data->u.sphere.mZMax;
@@ -739,15 +831,7 @@ intersectionSphere(__gpu_device__ void* hgData,
         tHit = t1;
         pHit = rayOrg + tHit * rayDir;
 
-        float phi;
-        if (pHit.x == 0.0f && pHit.y == 0.0f) {
-            phi = 0.f;
-        } else {
-            phi = atan2f(pHit.y, pHit.x);
-            if (phi < 0.0f) {
-                phi += 2.f * M_PI_F;
-            }
-        }
+        phi = spherePhi(pHit, radius, prd.regular);
 
         if (pHit.z < zMin || pHit.z > zMax || phi > phiMax) {
             return result;
@@ -756,7 +840,11 @@ intersectionSphere(__gpu_device__ void* hgData,
 
     result.distance = tHit;
     result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
-    
+    if (result.accept && prd.regular) {
+        // Embree puts the refined local hit point in Ng and the azimuth in u.
+        recordCustomHit(prd, tHit, primIdx, instanceIdx, pHit, float2(phi, 0.f));
+    }
+
     return result;
 }
 

@@ -303,7 +303,11 @@ MetalGPUBVHBuilder::createBox(const geom::internal::Box& geomBox)
     gpuBox->mInputFlags = 0;
     gpuBox->mIsSingleSided = geomBox.getIsSingleSided();
     gpuBox->mIsNormalReversed = geomBox.getIsNormalReversed();
-    gpuBox->mVisibleShadow = resolveVisibilityMask(geomBox) & scene_rdl2::rdl2::SHADOW;
+    gpuBox->mVisibility = resolveVisibilityMask(geomBox);
+    gpuBox->mVisibleShadow = gpuBox->mVisibility & scene_rdl2::rdl2::SHADOW;
+    gpuBox->mGeomID = geomBox.mEmbreeGeomID;
+    gpuBox->mUserData = reinterpret_cast<intptr_t>(geomBox.mEmbreeUserData);
+    gpuBox->mVolume = geomBox.hasVolumeAssignment(mLayer);
 
     if (!getShadowLinkingLights(geomBox,
                                 gpuBox->mShadowLinkLights)) {
@@ -896,7 +900,11 @@ MetalGPUBVHBuilder::createSphere(const geom::internal::Sphere& geomSphere)
     gpuSphere->mInputFlags = 0;
     gpuSphere->mIsSingleSided = geomSphere.getIsSingleSided();
     gpuSphere->mIsNormalReversed = geomSphere.getIsNormalReversed();
-    gpuSphere->mVisibleShadow = resolveVisibilityMask(geomSphere) & scene_rdl2::rdl2::SHADOW;
+    gpuSphere->mVisibility = resolveVisibilityMask(geomSphere);
+    gpuSphere->mVisibleShadow = gpuSphere->mVisibility & scene_rdl2::rdl2::SHADOW;
+    gpuSphere->mGeomID = geomSphere.mEmbreeGeomID;
+    gpuSphere->mUserData = reinterpret_cast<intptr_t>(geomSphere.mEmbreeUserData);
+    gpuSphere->mVolume = geomSphere.hasVolumeAssignment(mLayer);
 
 
     if (!getShadowLinkingLights(geomSphere,
@@ -1419,18 +1427,25 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
 
     // A shadow-only group cannot answer closest-hit queries. Reject the
     // entire scene when any primitive needs an unsupported Embree filter.
-    mSupportsRegular = !mRootGroup->mHasVdb && mSharedGroups.empty() && mRootGroup->mInstances.empty() &&
-        mRootGroup->mTriMeshesMB.empty() && warningMsgs.empty();
+    mSupportsRegular = !mRootGroup->mHasVdb && mSharedGroups.empty() &&
+        mRootGroup->mInstances.empty() && warningMsgs.empty();
+    const auto supportsSurfaceHit = [](const MetalGPUPrimitive* prim) {
+        return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
+    };
     for (const auto* prim : mRootGroup->mCustomPrimitives) {
-        const auto* points = dynamic_cast<const MetalGPUPoints*>(prim);
-        if (!points || points->mMotionSamplesCount != 1 || points->mVolume ||
-            !points->mUserData) mSupportsRegular = false;
+        if (!supportsSurfaceHit(prim) ||
+            !(dynamic_cast<const MetalGPUPoints*>(prim) ||
+              dynamic_cast<const MetalGPUBox*>(prim) ||
+              dynamic_cast<const MetalGPUSphere*>(prim))) mSupportsRegular = false;
     }
     for (const auto* mesh : mRootGroup->mTriMeshes) {
-        if (mesh->mVolume || !mesh->mUserData) mSupportsRegular = false;
+        if (!supportsSurfaceHit(mesh)) mSupportsRegular = false;
+    }
+    for (const auto* mesh : mRootGroup->mTriMeshesMB) {
+        if (!supportsSurfaceHit(mesh)) mSupportsRegular = false;
     }
     if (!mSupportsRegular) {
-        scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal currently requires static surface meshes or points.");
+        scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry.");
     }
     mHasMotionBlur = GPU_MOTION_NONE;
     unsigned int baseID = 0;
@@ -1635,7 +1650,7 @@ MetalGPUAccelerator::regularRayBuffer(uint32_t index, uint32_t count) const
     if (!slot.cpuBuffer || !mRootGroup->mTopLevelIAS) return nullptr;
     if (!slot.regular) {
         discardEncoder(slot);
-        slot.regular = [mContext newBufferWithLength:mRaysBufSize * (sizeof(GPURegularRay) + sizeof(GPURayIsect))
+        slot.regular = [mContext newBufferWithLength:mRaysBufSize * (sizeof(GPURegularRay) + sizeof(GPURayIsect)) + sizeof(unsigned)
                                             options:MTLResourceStorageModeShared];
         if (!slot.regular) {
             scene_rdl2::logging::Logger::error("Metal closest-hit buffer unavailable. Using CPU.");
@@ -1665,7 +1680,11 @@ MetalGPUAccelerator::intersect(uint32_t index, uint32_t count, const GPURegularR
     params.mNumRays = count;
     params.mIsOccludedBuf = reinterpret_cast<unsigned char*>(slot.regular.gpuAddress +
                                                             mRaysBufSize * sizeof(GPURegularRay));
-    return dispatchRays(index);
+    const size_t errorOffset = mRaysBufSize * (sizeof(GPURegularRay) + sizeof(GPURayIsect));
+    auto* error = reinterpret_cast<unsigned*>(static_cast<char*>(slot.regular.contents) + errorOffset);
+    *error = 0;
+    params.mRegularError = reinterpret_cast<unsigned*>(slot.regular.gpuAddress + errorOffset);
+    return dispatchRays(index) && *error == 0;
 }
 
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000

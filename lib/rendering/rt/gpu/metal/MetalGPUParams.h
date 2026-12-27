@@ -21,6 +21,7 @@ struct MetalGPUParams
     uint64_t mCPURays;
     unsigned int mCPURayStride;
     bool mRegular;
+    unsigned __gpu_device__* mRegularError;
 #else
     OptixTraversableHandle mAccel;
 #endif

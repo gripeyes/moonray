@@ -58,6 +58,7 @@ struct HitGroupData
     intptr_t mUserData;
     bool mQuad;
     const float3 __gpu_device__ *mMeshVertices;
+    uint64_t mMeshVertexKeyStride; // in float3 elements, zero for static meshes
     const unsigned __gpu_device__ *mMeshIndices;
     int __gpu_device__ *mAssignmentIds;
  //   unsigned int mNumShadowLinkEntries;

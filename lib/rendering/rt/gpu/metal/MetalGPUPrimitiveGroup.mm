@@ -408,6 +408,7 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mUserData = triMesh->mUserData;
         rec.mData.mQuad = triMesh->mQuad;
         rec.mData.mMeshVertices = triMesh->mVertices.ptr();
+        rec.mData.mMeshVertexKeyStride = triMesh->mVerticesPtrs[1] / sizeof(float3);
         rec.mData.mMeshIndices = triMesh->mIndices.ptr();
         usedResources.push_back(triMesh->mVertices.deviceptr());
         usedResources.push_back(triMesh->mIndices.deviceptr());
