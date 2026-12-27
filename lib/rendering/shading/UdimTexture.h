@@ -30,7 +30,8 @@ public:
                 bool useDefaultColor,
                 const scene_rdl2::math::Color& defaultColor,
                 const scene_rdl2::math::Color& fatalColor,
-                std::string &errorMsg);
+                std::string &errorMsg,
+                int firstChannel = 0);   // first of the four channels sample() returns
 
 
     bool isValid() const;

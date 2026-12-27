@@ -135,7 +135,8 @@ public:
            bool useDefaultColor,
            const scene_rdl2::math::Color& defaultColor,
            const scene_rdl2::math::Color& fatalColor,
-           std::string &errorMsg)
+           std::string &errorMsg,
+           int firstChannel)
     {
         init();
         mSourceColorSpace = sourceColorSpace;
@@ -189,6 +190,7 @@ public:
             mTextureOpt[i].swrap = getOIIOWrap(wrapS);
             mTextureOpt[i].twrap = getOIIOWrap(wrapT);
             mTextureOpt[i].subimagename.clear();
+            mTextureOpt[i].firstchannel = firstChannel;
         }
 
         MNRY_ASSERT(mTextureHandles[0]);
@@ -204,6 +206,11 @@ public:
         OIIO::ImageSpec spec;
         OIIO::ustring ufilename(filename.c_str());
         textureSystem->get_imagespec(ufilename, 0, spec);
+        if (firstChannel > 0 && spec.nchannels <= firstChannel) {
+            errorMsg = "texture file \"" + filename + "\" has no channel " + std::to_string(firstChannel);
+            mIspc.mIsValid = false;
+            return false;
+        }
         mWidth = spec.width;
         mHeight = spec.height;
         mPixelAspectRatio = spec.get_float_attribute("PixelAspectRatio", 1.0f);
@@ -369,7 +376,8 @@ BasicTexture::update(const std::string &filename,
                      bool useDefaultColor,
                      const scene_rdl2::math::Color& defaultColor,
                      const scene_rdl2::math::Color& fatalColor,
-                     std::string &errorMsg)
+                     std::string &errorMsg,
+                     int firstChannel)
 {
     return mImpl->update(filename,
                          gammaMode,
@@ -379,7 +387,8 @@ BasicTexture::update(const std::string &filename,
                          useDefaultColor,
                          defaultColor,
                          fatalColor,
-                         errorMsg);
+                         errorMsg,
+                         firstChannel);
 }
 
 scene_rdl2::math::Color4
