@@ -327,6 +327,14 @@ createTextureProcessor(const std::string& filename,
 {
     ProcessorResult result;
 
+    // Utility maps never need an OCIO config. In particular, do not let
+    // missing or broken configs opt 8-bit data into legacy gamma.
+    if (isHardBypassToken(sourceColorSpace)) {
+        result.mDiagnostic = baseDiagnostic(filename, sourceColorSpace, "bypass") +
+            " conversionEnabled=0 fallback=none reason=explicit-data";
+        return result;
+    }
+
     if (ocioPath().empty()) {
         result.mUseLegacyFallback = true;
         result.mDiagnostic = baseDiagnostic(filename, sourceColorSpace, "disabled") +
