@@ -13,6 +13,12 @@
 // UdimTexture classes.
 // -------------------------------------------------
 
+namespace scene_rdl2 {
+namespace rdl2 {
+class Shader;
+}
+}
+
 namespace moonray {
 
 namespace texture {
@@ -45,6 +51,11 @@ bool checkTextureWindow(texture::TextureSampler* textureSampler,
                         texture::TextureHandle* handle,
                         const std::string &filename,
                         std::string &errorMsg);
+
+void logTextureSampleFailure(scene_rdl2::rdl2::Shader* shader,
+                             OIIO::TextureSystem* textureSystem,
+                             const texture::TextureHandle* handle,
+                             int unnamedTextureEvent);
 
 } // namespace shading
 } // namespace moonray

@@ -279,8 +279,9 @@ public:
         // dwa_texture *must* be given 4 floats for the result.
         ALIGN(16) float tmp[4];
 
+        const auto* handle = getTextureHandle();
         bool res = texSys->texture(
-            const_cast<texture::TextureHandle *>(getTextureHandle()),
+            const_cast<texture::TextureHandle *>(handle),
             tls->mOIIOThreadData,
             const_cast<OIIO::TextureOpt&>(options),
             st[0], st[1],
@@ -301,7 +302,7 @@ public:
             result[2] = tmp[2];
             result[3] = tmp[3];
         } else {
-            logEvent(mIspc.mBasicTextureStaticDataPtr->sErrorSampleFail);
+            logTextureSampleFailure(mShader, texSys, handle, mIspc.mBasicTextureStaticDataPtr->sErrorSampleFail);
             result[0] = result[1] = result[2] = result[3] = 0.f;
         }
 
@@ -332,12 +333,6 @@ public:
     getTextureHandle() const
     {
         return static_cast<const texture::TextureHandle *>(mTextureHandles[0]);
-    }
-
-    void
-    logEvent(int error) const
-    {
-        scene_rdl2::rdl2::Shader::getLogEventRegistry().log(mShader, error);
     }
 
     ispc::BASIC_TEXTURE_Data mIspc;
@@ -473,7 +468,7 @@ void CPP_oiioTexture(const ispc::BASIC_TEXTURE_Data *tx,
         texture_color_management::applyProcessor(tx->mOcioProcessor, result);
     } else {
         scene_rdl2::rdl2::Shader* const shader = reinterpret_cast<scene_rdl2::rdl2::Shader*>(tx->mShader);
-        scene_rdl2::rdl2::Shader::getLogEventRegistry().log(shader, tx->mBasicTextureStaticDataPtr->sErrorSampleFail);
+        logTextureSampleFailure(shader, texSys, textureHandle, tx->mBasicTextureStaticDataPtr->sErrorSampleFail);
         result[0] = result[1] = result[2] = result[3] = 0.f;
     }
 }
