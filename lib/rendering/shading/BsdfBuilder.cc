@@ -829,8 +829,14 @@ public:
                                              component.getEvalNormalFn(),
                                              component.getN(),
                                              component.getResolveSelfIntersections());
+        if (component.getWalkMode()) {
+            bssrdf->setWalkInputs(component.getAlbedo(), component.getRadius());
+            bssrdf->setWalkControls(component.getWalkMode(), component.getAnisotropy(),
+                                    component.getExitIor(), component.getExitRoughness());
+        }
 
         scene_rdl2::math::Color scale(weight);
+        if (component.getWalkMode()) scale *= component.getWalkScale();
 
         if (isUnder(combineBehavior)) {
             // account for the non-dielectric lobes above

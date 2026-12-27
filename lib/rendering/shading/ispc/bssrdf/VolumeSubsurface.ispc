@@ -31,6 +31,10 @@ VolumeSubsurface_init(varying VolumeSubsurface * uniform bssrdf,
                       varying Fresnel * uniform fresnel,
                       const uniform TraceSet * uniform traceSet)
 {
+    bssrdf->mWalkMode = 0;
+    bssrdf->mAnisotropy = 0.f;
+    bssrdf->mExitIor = 1.f;
+    bssrdf->mExitRoughness = 0.f;
     bssrdf->mScatteringColor = Color_ctor(max(0.001f, trlColor.r),
                                           max(0.001f, trlColor.g),
                                           max(0.001f, trlColor.b));

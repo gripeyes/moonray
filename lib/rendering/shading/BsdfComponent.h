@@ -939,6 +939,22 @@ private:
 class RandomWalkSubsurface : public BsdfComponent
 {
 public:
+    // 0 retains the original scene-unit mapping. 1 uses apparent albedo
+    // and diffusion length, 2 uses single-scatter albedo and mean free path.
+    void setWalkControls(int mode, float g, float ior, float roughness)
+    {
+        mWalkMode = mode;
+        mAnisotropy = g;
+        mExitIor = ior;
+        mExitRoughness = roughness;
+    }
+    void setWalkScale(const scene_rdl2::math::Color& scale) { mWalkScale = scale; }
+    const scene_rdl2::math::Color& getWalkScale() const { return mWalkScale; }
+    int getWalkMode() const { return mWalkMode; }
+    float getAnisotropy() const { return mAnisotropy; }
+    float getExitIor() const { return mExitIor; }
+    float getExitRoughness() const { return mExitRoughness; }
+
     // Constructor / Destructor
     RandomWalkSubsurface(
             const scene_rdl2::math::Vec3f &N,
@@ -962,6 +978,11 @@ public:
     finline scene_rdl2::rdl2::EvalNormalFunc getEvalNormalFn()  const { return mEvalNormalFn; }
 
 private:
+    scene_rdl2::math::Color mWalkScale{1.f};
+    int mWalkMode = 0;
+    float mAnisotropy = 0.f;
+    float mExitIor = 1.f;
+    float mExitRoughness = 0.f;
     const scene_rdl2::math::Vec3f &mN;
     const scene_rdl2::math::Color &mAlbedo;
     const scene_rdl2::math::Color &mRadius;

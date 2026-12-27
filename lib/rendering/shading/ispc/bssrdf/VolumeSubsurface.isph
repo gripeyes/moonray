@@ -23,6 +23,10 @@ struct VolumeSubsurface
     varying Color mScatteringRadius;
     // user specified fudge factor to attenuate over-bright creases caused by random walk zero-scatter rays
     varying float mCreaseAttenuation;
+    varying int mWalkMode;
+    varying float mAnisotropy;
+    varying float mExitIor;
+    varying float mExitRoughness;
     // volume extinction coefficient (sigmaT = sigmaA + sigmaS)
     varying Color mSigmaT;
     // extinction coeff for exiting the surface without scattering inside

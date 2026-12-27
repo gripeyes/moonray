@@ -2004,6 +2004,14 @@ BsdfBuilder_addRandomWalkSubsurface(
                                    sss.mResolveSelfIntersections,
                                    sss.mMaterial,
                                    sss.mEvalNormalFn);
+    if (sss.mWalkMode != 0) {
+        volume->mScatteringColor = sss.mAlbedo;
+        volume->mScatteringRadius = sss.mRadius;
+        volume->mWalkMode = sss.mWalkMode;
+        volume->mAnisotropy = sss.mAnisotropy;
+        volume->mExitIor = sss.mExitIor;
+        volume->mExitRoughness = sss.mExitRoughness;
+    }
 
     varying Color scale = Color_ctor(weight);
 
@@ -2022,6 +2030,7 @@ BsdfBuilder_addRandomWalkSubsurface(
         placeUnderPreviousLobes(me, volume);
     }
 
+    if (sss.mWalkMode != 0) scale = scale * sss.mWalkScale;
     volume->mScale = scale;
 
     cif (isOver(combineBehavior)) {
