@@ -1982,7 +1982,8 @@ BsdfBuilder_addRandomWalkSubsurface(
 
     if (!isSubsurfaceAllowed(*me.mState)) {
         LambertianBRDF diffuse;
-        LambertianBRDF_init(diffuse, sss.mN, sss.mAlbedo);
+        const varying Color albedo = sss.mWalkMode != 0 ? sss.mAlbedo * sss.mWalkScale : sss.mAlbedo;
+        LambertianBRDF_init(diffuse, sss.mN, albedo);
 
         BsdfBuilder_addLambertianBRDF(builder,
                                       diffuse,

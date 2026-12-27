@@ -811,8 +811,9 @@ public:
     {
         // Switch to Lambertian diffuse if max_subsurface_per_path has been reached
         if (!mState.isSubsurfaceAllowed()) {
-            LambertianBRDF diffuse(component.getN(),
-                                   component.getAlbedo());
+            const auto albedo = component.getWalkMode()
+                    ? component.getAlbedo() * component.getWalkScale() : component.getAlbedo();
+            LambertianBRDF diffuse(component.getN(), albedo);
             addComponent(diffuse,
                          weight,
                          combineBehavior,
