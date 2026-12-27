@@ -140,6 +140,7 @@ include(GNUInstallDirs)
 
 # Shared C++ and ISPC lobe math, also used by the public Fresnel interface.
 install(FILES bsdf/Eon.h bsdf/PigmentCoat.h bsdf/LayerResponse.h bsdf/LtcSheen.h bsdf/Microflake.h bsdf/VmfDiffuse.h bsdf/GgxLayer.h
+        bsdf/NormalFacets.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${installIncludeDir}/bsdf)
 
 # install the target

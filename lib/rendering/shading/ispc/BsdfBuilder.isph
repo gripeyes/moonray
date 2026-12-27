@@ -393,6 +393,11 @@ void BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const vary
 // Each lane selects its own shading arena table. The layout and lifetime match the scalar setter.
 void BsdfBuilder_setFilmResponse(varying BsdfBuilder& builder, varying intptr_t address);
 
+// Shade the bump of the microfacet reflections that follow as tiny grooves,
+// which keeps the light and the shape of strong relief. See
+// bsdf/NormalFacets.h.
+void BsdfBuilder_setNormalFacets(varying BsdfBuilder& builder, const varying bool on);
+
 void BsdfBuilder_setThinGeo(varying BsdfBuilder& builder);
 
 // Signal to the integrator that no light culling should be performed on

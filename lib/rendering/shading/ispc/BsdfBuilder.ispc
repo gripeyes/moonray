@@ -9,6 +9,7 @@
 #include "bsdf/Bsdf.isph"
 #include "bsdf/BsdfEyeCaustic.isph"
 #include "bsdf/BsdfIridescence.isph"
+#include "bsdf/BsdfNormalFacets.isph"
 #include "bsdf/BsdfLambert.isph"
 #include "bsdf/BsdfMirror.isph"
 #include "bsdf/BsdfOrenNayar.isph"
@@ -66,6 +67,7 @@ struct BsdfBuilderImpl
     varying Color mCurrentTransmittance;
     varying float mWeightAccum;
     varying intptr_t mFilmResponse;
+    varying bool mNormalFacets;
 
     uniform bool mIsThinGeo;
     uniform bool mPreventLightCulling;
@@ -98,6 +100,7 @@ BsdfBuilderImpl_init(
     me.mCurrentTransmittance = sWhite;
     me.mWeightAccum = 0.0f;
     me.mFilmResponse = 0;
+    me.mNormalFacets = false;
 
     me.mIsThinGeo = false;
     me.mPreventLightCulling = false;
@@ -172,6 +175,53 @@ hasIridescence(const varying Iridescence * const uniform layer)
     return !isZero(layer->mStrength);
 }
 
+
+// The same microfacet reflection around another normal
+static varying BsdfLobe * uniform
+aroundNormal(varying BsdfBuilderImpl& me,
+             const varying BsdfLobe * uniform lobe,
+             const varying Vec3f& N)
+{
+    if (lobe->mName == BSDF_LOBE_ANISO_COOK_TORRANCE) {
+        varying AnisoCookTorranceBsdfLobe * uniform copy = (varying AnisoCookTorranceBsdfLobe * uniform)
+            Arena_alloc(me.mTls->mArena, sizeof(varying AnisoCookTorranceBsdfLobe));
+        memcpy((void * uniform) copy, (void * uniform) lobe, sizeof(varying AnisoCookTorranceBsdfLobe));
+        const Vec3f X = copy->mFrame.mX;
+        ReferenceFrame_init(copy->mFrame, N, X);
+        return (varying BsdfLobe * uniform) copy;
+    }
+    // Beckmann and GGX share one layout
+    varying CookTorranceBsdfLobe * uniform copy = (varying CookTorranceBsdfLobe * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying CookTorranceBsdfLobe));
+    memcpy((void * uniform) copy, (void * uniform) lobe, sizeof(varying CookTorranceBsdfLobe));
+    ReferenceFrame_init(copy->mFrame, N);
+    return (varying BsdfLobe * uniform) copy;
+}
+
+// Keep the light and the shape of a strong bump, see bsdf/NormalFacets.h.
+// lobe is a microfacet reflection around the bent normal, bump is that normal
+// before it was bent.
+varying BsdfLobe * uniform
+handleBump(varying BsdfBuilderImpl& me, varying BsdfLobe * uniform lobe, const varying Vec3f& bump)
+{
+    if (!any(me.mNormalFacets)) { return lobe; }
+    const Vec3f wo = getWo(*me.mState);
+    NormalFacets facets;
+    const bool usable = me.mNormalFacets &&
+        initNormalFacets(bump, getN(*me.mState), wo, facets);
+    if (!any(usable)) { return lobe; }
+
+    Vec3f N = getN(*me.mState);
+    if (usable) { N = facets.mBump; }
+    varying BsdfLobe * uniform bumped = aroundNormal(me, lobe, N);
+    varying BsdfSlice view;
+    BsdfSlice_init(&view, getNg(*me.mState), wo, BSDF_LOBE_TYPE_ALL, true, isEntering(*me.mState),
+                   SHADOW_TERMINATOR_FIX_OFF);
+    varying NormalFacetsBsdfLobe * uniform wrapped = (varying NormalFacetsBsdfLobe * uniform)
+        Arena_alloc(me.mTls->mArena, sizeof(varying NormalFacetsBsdfLobe));
+    NormalFacetsBsdfLobe_init(wrapped, lobe, bumped, facets, usable, view);
+    return (varying BsdfLobe * uniform) wrapped;
+}
 
 varying BsdfLobe * uniform
 handleIridescence(varying BsdfBuilderImpl& me,
@@ -377,6 +427,7 @@ BsdfBuilder_addMicrofacetAnisotropicClearcoat(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -454,6 +505,7 @@ BsdfBuilder_addMicrofacetIsotropicClearcoat(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -820,6 +872,7 @@ BsdfBuilder_addMicrofacetAnisotropicBRDF(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -904,6 +957,7 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
                              weight,
                              lobe);
 
+    lobe = handleBump(me, lobe, brdf.mN);
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 
     cif (isUnder(combineBehavior)) {
@@ -1135,6 +1189,7 @@ BsdfBuilder_addMicrofacetAnisotropicBSDF(
                 reflWeight,
                 refl);
 
+        refl = handleBump(me, refl, bsdf.mN);
         refl = handleIridescence(me, refl, bsdf.mIridescence);
 
         if (trans) {
@@ -1317,6 +1372,7 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                 reflWeight,
                 refl);
 
+        refl = handleBump(me, refl, bsdf.mN);
         refl = handleIridescence(me, refl, bsdf.mIridescence);
 
         if (trans) {
@@ -2769,6 +2825,13 @@ BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying C
 {
     varying BsdfBuilderImpl& me = *builder.mImpl;
     me.mCurrentTransmittance = me.mCurrentTransmittance * fraction;
+}
+
+void
+BsdfBuilder_setNormalFacets(varying BsdfBuilder& builder, const varying bool on)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mNormalFacets = on;
 }
 
 void

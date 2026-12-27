@@ -12,6 +12,7 @@
 #include "bsdf/cook_torrance/BsdfCookTorrance.h"
 #include "bsdf/BsdfStochasticFlakes.h"
 #include "bsdf/BsdfIridescence.h"
+#include "bsdf/BsdfNormalFacets.h"
 #include "bsdf/Fresnel.h"
 #include "bsdf/hair/BsdfHairDiffuse.h"
 #include "bsdf/hair/BsdfHairLobes.h"
@@ -112,6 +113,7 @@ public:
     }
 
     finline void setFilmResponse(const float* table) { mFilmResponse = table; }
+    finline void setNormalFacets(bool on) { mNormalFacets = on; }
 
     finline void
     setEarlyTermination()
@@ -268,6 +270,22 @@ public:
         }
     }
 
+    // Keep the light and the shape of a strong bump, see bsdf/NormalFacets.h.
+    // lobe is a microfacet reflection around the bent normal, bump is that normal
+    // before it was bent.
+    finline BsdfLobe *
+    handleBump(BsdfLobe * lobe, const scene_rdl2::math::Vec3f& bump)
+    {
+        if (!mNormalFacets) { return lobe; }
+        const scene_rdl2::math::Vec3f& wo = mState.getWo();
+        NormalFacets facets;
+        if (!initNormalFacets(bump, mState.getN(), wo, facets)) { return lobe; }
+        const BsdfLobe * bumped =
+            static_cast<const CookTorranceBsdfLobe *>(lobe)->around(facets.mBump, mTls->mArena);
+        const BsdfSlice view(mState.getNg(), wo, true, mState.isEntering(), ispc::SHADOW_TERMINATOR_FIX_OFF);
+        return mTls->mArena->allocWithArgs<NormalFacetsBsdfLobe>(lobe, bumped, facets, view);
+    }
+
     finline BsdfLobe *
     handleIridescence(BsdfLobe * lobe,
                       const Iridescence * const iridescence)
@@ -322,6 +340,7 @@ public:
                                                  weight,
                                                  lobe);
 
+        lobe = handleBump(lobe, component.getN());
         lobe = handleIridescence(lobe, component.getIridescence());
 
         scene_rdl2::math::Color scale = scene_rdl2::math::sWhite;
@@ -388,6 +407,7 @@ public:
                                                  weight,
                                                  lobe);
 
+        lobe = handleBump(lobe, component.getN());
         lobe = handleIridescence(lobe, component.getIridescence());
 
         scene_rdl2::math::Color scale = scene_rdl2::math::sWhite;
@@ -902,6 +922,7 @@ public:
                                                  weight,
                                                  lobe);
 
+        lobe = handleBump(lobe, component.getN());
         lobe = handleIridescence(lobe, component.getIridescence());
 
         scene_rdl2::math::Color scale = scene_rdl2::math::sWhite;
@@ -1053,6 +1074,7 @@ public:
                                            reflWeight,
                                            refl);
 
+            refl = handleBump(refl, component.getN());
             refl = handleIridescence(refl, component.getIridescence());
 
             if (trans) {
@@ -1149,6 +1171,7 @@ public:
                                                  weight,
                                                  lobe);
 
+        lobe = handleBump(lobe, component.getN());
         lobe = handleIridescence(lobe, component.getIridescence());
 
         scene_rdl2::math::Color scale = scene_rdl2::math::sWhite;
@@ -1321,6 +1344,7 @@ public:
                                            reflWeight,
                                            refl);
 
+            refl = handleBump(refl, component.getN());
             refl = handleIridescence(refl, component.getIridescence());
 
             if (trans) {
@@ -2318,6 +2342,7 @@ private:
     scene_rdl2::math::Color mCurrentTransmittance;
     float mWeightAccum;
     const float* mFilmResponse = nullptr;
+    bool mNormalFacets = false;
 
     bool mIsThinGeo;
     bool mPreventLightCulling;
@@ -2441,6 +2466,12 @@ void
 BsdfBuilder::setFilmResponse(const float* table)
 {
     mImpl->setFilmResponse(table);
+}
+
+void
+BsdfBuilder::setNormalFacets(bool on)
+{
+    mImpl->setNormalFacets(on);
 }
 
 void

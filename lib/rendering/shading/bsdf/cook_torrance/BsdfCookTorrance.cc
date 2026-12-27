@@ -219,6 +219,14 @@ CookTorranceBsdfLobe::sample(const BsdfSlice &slice, float r1, float r2,
     return brdf;
 }
 
+CookTorranceBsdfLobe*
+CookTorranceBsdfLobe::around(const Vec3f& N, scene_rdl2::alloc::Arena* arena) const
+{
+    CookTorranceBsdfLobe* lobe = arena->allocWithArgs<CookTorranceBsdfLobe>(*this);
+    lobe->mFrame = ReferenceFrame(N);
+    return lobe;
+}
+
 float
 CookTorranceBsdfLobe::energyCompensationWeight() const
 {
@@ -402,6 +410,14 @@ GGXCookTorranceBsdfLobe::GGXCookTorranceBsdfLobe(const Vec3f &N,
     CookTorranceBsdfLobe(N, roughness, favg, favgInv,
                          etaI, etaT, coupledWithTransmission)
 {
+}
+
+CookTorranceBsdfLobe*
+GGXCookTorranceBsdfLobe::around(const Vec3f& N, scene_rdl2::alloc::Arena* arena) const
+{
+    GGXCookTorranceBsdfLobe* lobe = arena->allocWithArgs<GGXCookTorranceBsdfLobe>(*this);
+    lobe->mFrame = ReferenceFrame(N);
+    return lobe;
 }
 
 Color
@@ -794,6 +810,14 @@ AnisoCookTorranceBsdfLobe::AnisoCookTorranceBsdfLobe(const Vec3f &N,
     mFrame = ReferenceFrame(N, anisoDirection);
 }
 
+
+CookTorranceBsdfLobe*
+AnisoCookTorranceBsdfLobe::around(const Vec3f& N, scene_rdl2::alloc::Arena* arena) const
+{
+    AnisoCookTorranceBsdfLobe* lobe = arena->allocWithArgs<AnisoCookTorranceBsdfLobe>(*this);
+    lobe->mFrame = ReferenceFrame(N, mFrame.getX());
+    return lobe;
+}
 
 Color
 AnisoCookTorranceBsdfLobe::eval(const BsdfSlice &slice, const Vec3f &wi,

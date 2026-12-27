@@ -61,6 +61,9 @@ public:
         return computeScaleAndFresnel(cosThetaWo);
     }
 
+    /// The same lobe around another normal
+    virtual CookTorranceBsdfLobe* around(const scene_rdl2::math::Vec3f& N, scene_rdl2::alloc::Arena* arena) const;
+
     bool getProperty(Property property, float *dest) const override;
 
     void show(std::ostream& os, const std::string& indent) const override
@@ -252,6 +255,7 @@ public:
                             float etaT = 1.5f,
                             bool coupledWithTransmission = false);
     ~GGXCookTorranceBsdfLobe() {}
+    CookTorranceBsdfLobe* around(const scene_rdl2::math::Vec3f& N, scene_rdl2::alloc::Arena* arena) const override;
 
     // BsdfLobe API
     scene_rdl2::math::Color eval(const BsdfSlice &slice, const scene_rdl2::math::Vec3f &wi, float *pdf = NULL) const override;
@@ -379,6 +383,7 @@ public:
     AnisoCookTorranceBsdfLobe(const scene_rdl2::math::Vec3f &N, const scene_rdl2::math::Vec3f &anisoDirection,
             float roughnessU, float roughnessV);
     ~AnisoCookTorranceBsdfLobe() {}
+    CookTorranceBsdfLobe* around(const scene_rdl2::math::Vec3f& N, scene_rdl2::alloc::Arena* arena) const override;
 
     // BsdfLobe API
     scene_rdl2::math::Color eval(const BsdfSlice &slice, const scene_rdl2::math::Vec3f &wi, float *pdf = NULL) const override;

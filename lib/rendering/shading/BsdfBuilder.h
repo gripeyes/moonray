@@ -324,6 +324,11 @@ public:
     // followed by the RGB hemispheric average. Pass nullptr to reset.
     void setFilmResponse(const float* table);
 
+    // Shade the bump of the microfacet reflections that follow as tiny grooves,
+    // which keeps the light and the shape of strong relief. See
+    // bsdf/NormalFacets.h.
+    void setNormalFacets(bool on);
+
     // Set Thin Geometry
     void setThinGeo();
 

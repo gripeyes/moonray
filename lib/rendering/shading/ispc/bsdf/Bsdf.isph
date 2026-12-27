@@ -50,7 +50,8 @@ enum BsdfLobeName {
     BSDF_LOBE_HAIR_ONE_SAMPLER,
     BSDF_LOBE_STOCHASTIC_FLAKES,
     BSDF_LOBE_TOON,
-    BSDF_LOBE_HAIR_TOON
+    BSDF_LOBE_HAIR_TOON,
+    BSDF_LOBE_NORMAL_FACETS
 };
 
 /// Various lobe types. These flags allow us to take different actions 
