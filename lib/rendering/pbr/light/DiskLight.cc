@@ -53,6 +53,12 @@ void
 DiskLight::getSpreadSquare(const Vec3f& renderP, const float renderDistance, const float time,
         Vec3f& center, float& halfSideLength) const
 {
+    // Use the same local origin and size as intersect() for the circular proposal.
+    if (mEmissionFocus >= 0.f) {
+        center = xformVectorRender2Local(renderP - getPosition(time), time);
+        halfSideLength = math::abs(center.z) * mTanSpreadTheta;
+        return;
+    }
     // get center and half length of square region of influence
     center = xformPointRender2Local(renderP, time);
     float renderSpaceSpreadLength = renderDistance * mTanSpreadTheta;
@@ -139,15 +145,11 @@ DiskLight::update(const Mat4d& world2render)
 
     // mSpread: 1 = 90 degree cone angle, 0 = 0 degree cone angle (cross section is square).
     mSpread = math::clamp(mRdlLight->get<scene_rdl2::rdl2::Float>(sSpreadKey), math::sEpsilon, 1.f);
-    // PortalLight uses the RectLight implementation without the shaping attributes.
     const bool shaped = mRdlLight->getSceneClass().hasAttribute("use_shaping") &&
                         mRdlLight->get<rdl2::Bool>("use_shaping");
     mEmissionFocus = shaped ? math::max(0.f, mRdlLight->get<rdl2::Float>("emission_focus")) : -1.f;
     mConeSoftness = shaped ? math::clamp(mRdlLight->get<rdl2::Float>("cone_softness"), 0.f, 1.f) : 0.f;
     mConeAngle = math::clamp(mRdlLight->get<rdl2::Float>(sSpreadKey), 0.f, 1.f) * math::sHalfPi;
-    // Keep sample(), intersect() and eval() on the same full-area PDF.
-    if (shaped) mSpread = 1.f;
-    mTanSpreadTheta = math::tan(mSpread * math::sHalfPi);
 
     UPDATE_ATTRS_CLEAR_RADIUS
 
@@ -194,6 +196,13 @@ DiskLight::update(const Mat4d& world2render)
     if (!updateImageMap(Distribution2D::CIRCULAR)) {
         return false;
     }
+
+    // A circular cone fits inside the existing square proposal. Keep the
+    // image proposal intact and use full-area sampling for a zero-angle cone.
+    if (shaped && (mDistribution || mConeAngle <= 0.f)) {
+        mSpread = 1.f;
+    }
+    mTanSpreadTheta = math::tan(mSpread * math::sHalfPi);
 
     // Sidedness
     mSidedness = static_cast<LightSidednessType>(mRdlLight->get<scene_rdl2::rdl2::Int>(sSidednessKey));
@@ -366,24 +375,20 @@ DiskLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
     }
 
     if (mSpread < 1.f) {
-        // Reject if intersection is outside spread
-        Vec3f absLocalWi = scene_rdl2::math::abs(localWi);
-        if (max(absLocalWi.x, absLocalWi.y) > absLocalWi.z * mTanSpreadTheta) {
-            return false;
-        }
-
-        // compute pdf
-        // get half side length of square spread region
-        float spreadLength = math::abs(localP.z) * mTanSpreadTheta;
-        if (lightIsInsideSpread(localP, spreadLength)) {
+        const float spreadLength = math::abs(localP.z) * mTanSpreadTheta;
+        const bool insideSpread = max(math::abs(localWi.x), math::abs(localWi.y)) <=
+                                  math::abs(localWi.z) * mTanSpreadTheta;
+        Vec2f center;
+        float width, height;
+        if (insideSpread && lightIsInsideSpread(localP, spreadLength)) {
             isect.pdf = mInvArea;
-        } else {
-            Vec2f center;
-            float width, height;
-            if (!getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
-                return false;
-            }
+        } else if (insideSpread && getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
             isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
+        } else if (mEmissionFocus >= 0.f) {
+            // Keep the geometric hit for shaped lights, even outside the proposal.
+            isect.pdf = 0.f;
+        } else {
+            return false;
         }
     }
 

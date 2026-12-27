@@ -54,6 +54,12 @@ void getSpreadSquare(const uniform Light * uniform li,
 {
     const uniform LocalParamLight * uniform lpl = (const uniform LocalParamLight * uniform)li;
     const uniform DiskLight * uniform light = (const uniform DiskLight * uniform)li;
+    // Use the same local origin and size as intersect() for the circular proposal.
+    if (light->mEmissionFocus >= 0.f) {
+        center = LocalParamLight_xformVectorRender2Local(lpl, renderP - Light_getPosition(li, time), time);
+        halfSideLength = abs(center.z) * light->mTanSpreadTheta;
+        return;
+    }
     // get center and half length of square region of influence
     center = LocalParamLight_xformPointRender2Local(lpl, renderP, time);
     float renderSpaceSpreadLength = renderDistance * light->mTanSpreadTheta;
@@ -207,25 +213,21 @@ DiskLight_intersect(const uniform Light * uniform li,
     }
 
     if (light->mSpread < 1.f) {
-        // Reject if intersection is outside spread
-        Vec3f absLocalWi = abs(localWi);
-        if (max(absLocalWi.x, absLocalWi.y) > absLocalWi.z * light->mTanSpreadTheta) {
-            return false;
-        }
-
-        // compute pdf
-        // get half side length of square spread region
-        float spreadLength = abs(localP.z) * light->mTanSpreadTheta;
-        if (lightIsInsideSpread(localP, spreadLength)) {
+        const float spreadLength = abs(localP.z) * light->mTanSpreadTheta;
+        const bool insideSpread = max(abs(localWi.x), abs(localWi.y)) <=
+                                  abs(localWi.z) * light->mTanSpreadTheta;
+        Vec2f center;
+        float width, height;
+        if (insideSpread && lightIsInsideSpread(localP, spreadLength)) {
             isect.pdf = light->mInvArea;
-        } else {
-            Vec2f center;
-            float width, height;
-            if (!getOverlapBounds(Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height)) {
-                return false;
-            }
+        } else if (insideSpread && getOverlapBounds(Vec2f_ctor(localP.x, localP.y), spreadLength, center, width, height)) {
             isect.pdf = 1.f / (LocalParamLight_xformLocal2RenderScale(lpl, width, time) *
                                LocalParamLight_xformLocal2RenderScale(lpl, height, time));
+        } else if (light->mEmissionFocus >= 0.f) {
+            // Keep the geometric hit for shaped lights, even outside the proposal.
+            isect.pdf = 0.f;
+        } else {
+            return false;
         }
     }
 
@@ -432,7 +434,7 @@ DiskLight_eval(const uniform Light * uniform li, uniform ShadingTLState * unifor
 inline uniform float DiskLight_getThetaO(const uniform Light * uniform li)
 {
     const uniform DiskLight * uniform light = (const uniform DiskLight * uniform)li;
-    return sPi * 0.5f * light->mSpread; 
+    return sPi * 0.5f * (light->mEmissionFocus >= 0.f ? 1.f : light->mSpread);
 }
 inline uniform float DiskLight_getThetaE(const uniform Light * uniform li) { return sPi * 0.5f; }
 

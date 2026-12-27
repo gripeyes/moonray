@@ -175,9 +175,6 @@ RectLight::update(const Mat4d& world2render)
     mEmissionFocus = shaped ? math::max(0.f, mRdlLight->get<rdl2::Float>("emission_focus")) : -1.f;
     mConeSoftness = shaped ? math::clamp(mRdlLight->get<rdl2::Float>("cone_softness"), 0.f, 1.f) : 0.f;
     mConeAngle = math::clamp(mRdlLight->get<rdl2::Float>(sSpreadKey), 0.f, 1.f) * math::sHalfPi;
-    // Keep sample(), intersect() and eval() on the same full-area PDF.
-    if (shaped) mSpread = 1.f;
-    mTanSpreadTheta = math::tan(mSpread * math::sHalfPi);
 
     UPDATE_ATTRS_CLEAR_RADIUS
 
@@ -217,6 +214,13 @@ RectLight::update(const Mat4d& world2render)
     if (!updateImageMap(Distribution2D::PLANAR)) {
         return false;
     }
+
+    // A circular cone fits inside the existing square proposal. Keep the
+    // image proposal intact and use full-area sampling for a zero-angle cone.
+    if (shaped && (mDistribution || mConeAngle <= 0.f)) {
+        mSpread = 1.f;
+    }
+    mTanSpreadTheta = math::tan(mSpread * math::sHalfPi);
 
     // Sidedness
     mSidedness = static_cast<LightSidednessType>(mRdlLight->get<scene_rdl2::rdl2::Int>(sSidednessKey));
@@ -367,22 +371,19 @@ RectLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
     }
 
     if (mSpread < 1.f) {
-        // Reject if intersection point is outside spread
-        Vec3f absLocalWi = scene_rdl2::math::abs(localWi);
-        if (max(absLocalWi.x, absLocalWi.y) > absLocalWi.z * mTanSpreadTheta) {
-            return false;
-        }
-
-        // compute pdf
-        // get half side length of square spread region
-        float spreadLength = math::abs(localP.z) * mTanSpreadTheta;
+        const float spreadLength = math::abs(localP.z) * mTanSpreadTheta;
+        const bool insideSpread = max(math::abs(localWi.x), math::abs(localWi.y)) <=
+                                  math::abs(localWi.z) * mTanSpreadTheta;
         Vec2f center;
         float width, height;
-        if (!getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
+        if (insideSpread && getOverlapBounds(Vec2f(localP.x, localP.y), spreadLength, center, width, height)) {
+            isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
+        } else if (mEmissionFocus >= 0.f) {
+            // Keep the geometric hit for shaped lights, even outside the proposal.
+            isect.pdf = 0.f;
+        } else {
             return false;
         }
-        // store pdf if not rejected
-        isect.pdf = 1.f / (xformLocal2RenderScale(width, time) * xformLocal2RenderScale(height, time));
     }
 
     // Fill in isect members.
@@ -442,12 +443,11 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f& r,
     } else if (mSpread < 1.f) {
         // Uniformly sample the rectangular region of overlap between the spread region and the RectLight.
 
-        // get p in local space
-        Vec3f localP = xformPointRender2Local(p, time);
-
-        // get length of square region of influence
-        float spreadLength = distance * mTanSpreadTheta;
-        float localSpreadLength = xformRender2LocalScale(spreadLength, time);
+        const bool shaped = mEmissionFocus >= 0.f;
+        const Vec3f localP = shaped ? xformVectorRender2Local(p - getPosition(time), time)
+                                    : xformPointRender2Local(p, time);
+        const float localSpreadLength = shaped ? math::abs(localP.z) * mTanSpreadTheta
+                                               : xformRender2LocalScale(distance * mTanSpreadTheta, time);
 
         Vec2f center;
         float width, height;

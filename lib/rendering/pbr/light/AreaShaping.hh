@@ -8,7 +8,7 @@ namespace pbr {
 #endif
 
 // Local unit direction. Sidedness has already been tested by the light.
-// Full-area proposals retain their original density, even in the dark rim.
+// The sampling proposal may include points where this weight is zero.
 static inline float
 areaEmissionWeight(float x, float y, float z, float focus, float angle, float softness)
 {

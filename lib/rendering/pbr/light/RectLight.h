@@ -74,7 +74,9 @@ public:
             const PathVertex *pv, float rayDirFootprint, float *visibility, float *pdf) const override;
     virtual scene_rdl2::math::Vec3f getEquiAngularPivot(const scene_rdl2::math::Vec3f& r, float time) const override;
 
-    float getThetaO() const override { return scene_rdl2::math::sPi * 0.5f * mSpread; }
+    float getThetaO() const override {
+        return scene_rdl2::math::sHalfPi * (mEmissionFocus >= 0.f ? 1.f : mSpread);
+    }
     float getThetaE() const override { return scene_rdl2::math::sPi * 0.5f; }
 
 protected:
