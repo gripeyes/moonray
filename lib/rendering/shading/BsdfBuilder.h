@@ -319,6 +319,11 @@ public:
     // RGB flux remaining after physical layers, applied once to subsequent lower lobes.
     void applyLayerTransmission(const scene_rdl2::math::Color& fraction);
 
+    // Override Fresnel for subsequent conductor and dielectric lobes.
+    // The shading arena owns 65 interleaved RGB samples at cos(theta) = i/64,
+    // followed by the RGB hemispheric average. Pass nullptr to reset.
+    void setFilmResponse(const float* table);
+
     // Set Thin Geometry
     void setThinGeo();
 

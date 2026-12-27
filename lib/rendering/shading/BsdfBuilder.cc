@@ -111,6 +111,8 @@ public:
         mBsdf.setSelfEmission(mBsdf.getSelfEmission() + emission);
     }
 
+    finline void setFilmResponse(const float* table) { mFilmResponse = table; }
+
     finline void
     setEarlyTermination()
     {
@@ -178,13 +180,14 @@ public:
         if (isConductor) {
             // Currently, Moonray does not respect the "media IOR" for conductors.
             // Eventually we should compute *relative* IOR, using mCurrentMediumIor
-            return mTls->mArena->allocWithArgs<ConductorFresnel>(eta, k);
+            return mTls->mArena->allocWithArgs<ConductorFresnel>(eta, k, mFilmResponse);
         } else {
             shading::ShaderIor ior(mState,
                                    eta.r,
                                    mIsThinGeo);
             return mTls->mArena->allocWithArgs<DielectricFresnel>(ior.getIncident(),
-                                                                  ior.getTransmitted());
+                                                                  ior.getTransmitted(),
+                                                                  mFilmResponse);
         }
     }
 
@@ -1114,17 +1117,21 @@ public:
         // Adapt normal to prevent reflection ray from self-intersecting this geometry
         const scene_rdl2::math::Vec3f adaptedNormal = mState.adaptNormal(component.getN());
 
+        const scene_rdl2::math::Color favg = mFilmResponse && component.isConductor()
+                ? filmAverageReflectance(mFilmResponse)
+                : component.getFavg();
+
         BsdfLobe * lobe;
         if (component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_BECKMANN) {
             lobe = mTls->mArena->allocWithArgs<CookTorranceBsdfLobe>(
                     adaptedNormal,
                     component.getRoughness(),
-                    component.getFavg());
+                    favg);
         } else {
             lobe = mTls->mArena->allocWithArgs<GGXCookTorranceBsdfLobe>(
                     adaptedNormal,
                     component.getRoughness(),
-                    component.getFavg());
+                    favg);
         }
 
         Fresnel * fresnel = applyFresnelBehavior(component.getEta(),
@@ -1158,7 +1165,8 @@ public:
                         adaptedNormal,
                         component.getRoughness(),
                         fresnel,
-                        component.usesDirectionalAlbedo() && (mIsThinGeo || mState.isEntering()) &&
+                        !mFilmResponse && component.usesDirectionalAlbedo() &&
+                        (mIsThinGeo || mState.isEntering()) &&
                         component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_GGX &&
                         (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
                         mState.getMediumIor() == 1.f
@@ -1353,7 +1361,8 @@ public:
                         adaptedNormal,
                         component.getTransmissionRoughness(),
                         fresnel,
-                        component.usesDirectionalAlbedo() && (mIsThinGeo || mState.isEntering()) &&
+                        !mFilmResponse && component.usesDirectionalAlbedo() &&
+                        (mIsThinGeo || mState.isEntering()) &&
                         transWeight == 0.f &&
                         component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_GGX &&
                         (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
@@ -2287,6 +2296,7 @@ private:
     float mCurrentMediumIor;
     scene_rdl2::math::Color mCurrentTransmittance;
     float mWeightAccum;
+    const float* mFilmResponse = nullptr;
 
     bool mIsThinGeo;
     bool mPreventLightCulling;
@@ -2404,6 +2414,12 @@ void
 BsdfBuilder::applyLayerTransmission(const scene_rdl2::math::Color& fraction)
 {
     mImpl->applyLayerTransmission(fraction);
+}
+
+void
+BsdfBuilder::setFilmResponse(const float* table)
+{
+    mImpl->setFilmResponse(table);
 }
 
 void
