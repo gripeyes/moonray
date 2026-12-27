@@ -8,6 +8,7 @@
 #include "OpenSubdivMesh.h"
 
 #include <moonray/rendering/geom/prim/GeomTLState.h>
+#include <moonray/rendering/geom/prim/MeshDisplacement.h>
 #include <moonray/rendering/geom/prim/MeshTessellationUtil.h>
 #include <moonray/rendering/geom/prim/Util.h>
 
@@ -3581,6 +3582,7 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
                              const mcrt_common::Frustum& frustum,
                              const scene_rdl2::math::Mat4d& world2render)
 {
+    const scene_rdl2::math::Mat4d render2world = world2render.inverse();
     size_t motionSampleCount = getMotionSamplesCount();
     size_t tessellatedVertexCount = getTessellatedMeshVertexCount();
 
@@ -3616,8 +3618,6 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
     tbb::blocked_range<size_t> range = tbb::blocked_range<size_t>(0, tessellatedVertexCount);
     tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
         mcrt_common::ThreadLocalState *tls = mcrt_common::getFrameUpdateTLS();
-        shading::TLState *shadingTls = MNRY_VERIFY(tls->mShadingTls.get());
-        Intersection isect;
         for (size_t v = r.begin(); v < r.end(); ++v) {
             int assignmentId = limitSurfaceSamples[v].mAssignmentId;
             if (assignmentId == -1) {
@@ -3628,58 +3628,20 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
                 continue;
             }
 
-            // get primitive attribute table
-            const AttributeTable* table = nullptr;
-            if (displacement->hasExtension()) {
-                table = displacement->get<shading::RootShader>().getAttributeTable();
-            }
-
-            const scene_rdl2::rdl2::Geometry* geometry = pRdlLayer->lookupGeomAndPart(assignmentId).first;
             Vec2f st = mSurfaceSt(v);
             for (size_t t = 0; t < motionSampleCount; ++t) {
-                Vec3f position = mTessellatedVertices(v, t);
-                Vec3f normal = mSurfaceNormal(v, t);
-                Vec3f dPds = mSurfaceDpds(v, t);
-                Vec3f dPdt = mSurfaceDpdt(v, t);
-
-                if (getIsReference()) {
-                    // If this primitive is referenced by another geometry (i.e. instancing)
-                    // then these attributes are given to us in local/object space.   Our 
-                    // shaders expect all State attributes to be given in render space
-                    // so we transform them here by world2render.   The local2world transform
-                    // is assumed to be identity for references.
-                    position = scene_rdl2::math::transformPoint(world2render, position);
-                    dPds = scene_rdl2::math::transformVector(world2render, dPds);
-                    dPdt = scene_rdl2::math::transformVector(world2render, dPdt);
-                }
-
-                // st footprint along the control face u param
-                const Vec2f& dSt0 = displacementFootprints[v].mDst[0];
-
-                // st footprint along the control face v param
-                const Vec2f& dSt1 = displacementFootprints[v].mDst[1];
-
-                isect.initDisplacement(tls,
-                                       table,
-                                       geometry,
-                                       pRdlLayer,
-                                       assignmentId,
-                                       position,
-                                       normal,
-                                       dPds, dPdt,
-                                       st,
-                                       dSt0[0], dSt1[0],
-                                       dSt0[1], dSt1[1]);
-
-                fillDisplacementAttributes(vidToFaceId[v],
-                                           vidToFVIndex[v],
-                                           isect);
-
-                Vec3f displace;
-                shading::displace(displacement,
-                                  shadingTls,
-                                  shading::State(&isect),
-                                  &displace);
+                // the st footprint is along the control face u and v params
+                const Vec3f displace = evalMeshDisplacement(
+                    tls, displacement, pRdlLayer, assignmentId,
+                    { mTessellatedVertices(v, t), mSurfaceNormal(v, t),
+                      mSurfaceDpds(v, t), mSurfaceDpdt(v, t), st,
+                      displacementFootprints[v].mDst[0],
+                      displacementFootprints[v].mDst[1] },
+                    getIsReference() ? &world2render : nullptr,
+                    getIsReference() ? &render2world : nullptr,
+                    [&](Intersection& isect) {
+                        fillDisplacementAttributes(vidToFaceId[v], vidToFVIndex[v], isect);
+                    });
 
                 mTessellatedVertices(v, t) += Vec3fa(displace, 0.f);
                 isDisplaced[v] = true;
