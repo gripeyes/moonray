@@ -8,6 +8,7 @@
 
 #include <moonray/rendering/shading/ispc/bsdf/BsdfUtil.isph>
 #include "Fresnel.hh"
+#include <moonray/rendering/shading/bsdf/LtcSheen.h>
 #include "fabric/VelvetAlbedo.isph"
 
 #include <moonray/rendering/mcrt_common/Util.isph>
@@ -1070,6 +1071,9 @@ OneMinusVelvetFresnel_eval(const varying Fresnel * uniform fresnel,
     const varying OneMinusVelvetFresnel * uniform oms =
         (const varying OneMinusVelvetFresnel * uniform) fresnel;
 
+    if (oms->mUseLtc != 0) {
+        return Color_ctor(1.f - oms->mWeight * ltcAlbedo(nDotWo, oms->mRoughness));
+    }
     float matteComponent = (1.0f - VelvetAlbedo_at(nDotWo, oms->mRoughness) * oms->mWeight);
     /* The paper includes the following terms for bidirectionality.
      * However, for the current multi-sample BSDF sampling approach, coupled with the
@@ -1127,6 +1131,7 @@ OneMinusVelvetFresnel_init(varying OneMinusVelvetFresnel * uniform fresnel,
                  OneMinusVelvetFresnel_show,
                  weight);
 
+    fresnel->mUseLtc = 0;
     fresnel->mRoughness = roughness;
 }
 

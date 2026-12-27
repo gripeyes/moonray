@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <moonray/rendering/shading/bsdf/Eon.h>
 #include <moonray/rendering/shading/bsdf/BsdfOrenNayar.h>
 #include <moonray/rendering/shading/bsdf/Bsdf.h>
 #include <moonray/rendering/shading/bsdf/BsdfSlice.h>
@@ -79,9 +80,56 @@ public:
         mFlatnessFalloff(flatnessFalloff)
     {}
 
+    void setUseEon(bool enabled) { mUseEon = enabled; }
+
+    scene_rdl2::math::Color albedo(const BsdfSlice& slice) const override
+    {
+        if (!mUseEon) return OrenNayarBsdfLobe::albedo(slice);
+        using namespace scene_rdl2::math;
+        const float mu = dot(mFrame.getN(), slice.getWo());
+        if (mu <= 0.f) return sBlack;
+        const auto response = eonDirectional(mu, mRoughness);
+        return computeScaleAndFresnel(mu) *
+               Color(eonTint(response, mAlbedo.r), eonTint(response, mAlbedo.g), eonTint(response, mAlbedo.b));
+    }
+
+    scene_rdl2::math::Color sample(const BsdfSlice& slice, float r1, float r2,
+                                    scene_rdl2::math::Vec3f& wi, float& pdf) const override
+    {
+        if (!mUseEon) return OrenNayarBsdfLobe::sample(slice, r1, r2, wi, pdf);
+        using namespace scene_rdl2::math;
+        const Vec3f& n = mFrame.getN();
+        const float mu = dot(n, slice.getWo());
+        const Vec3f t = cross(n, slice.getWo());
+        const Vec3f x = dot(t, t) > 1.e-12f ? normalize(cross(t, n)) : mFrame.getX();
+        float u, v, w;
+        eonSample(mu, mRoughness, r1, r2, u, v, w);
+        wi = u * x + v * cross(n, x) + w * n;
+        return eval(slice, wi, &pdf);
+    }
+
     // BsdfLobe API
     finline scene_rdl2::math::Color eval(const BsdfSlice &slice, const scene_rdl2::math::Vec3f &wi, float *pdf = NULL) const override
     {
+        if (mUseEon) {
+            using namespace scene_rdl2::math;
+            const Vec3f& n = mFrame.getN();
+            const Vec3f& wo = slice.getWo();
+            const float mu = dot(n, wo), z = dot(n, wi);
+            const float t = dot(wo - mu * n, wi - z * n);
+            if (pdf) {
+                const Vec3f side = cross(n, slice.getWo());
+                const Vec3f x = dot(side, side) > 1.e-12f ? normalize(cross(side, n)) : mFrame.getX();
+                *pdf = eonPdf(mu, z, dot(wi, x), mRoughness);
+            }
+            if (mu <= 0.f || z <= 0.f) return sBlack;
+            const auto response = eonEval(mu, z, t, mRoughness);
+            const Color f(eonTint(response, mAlbedo.r), eonTint(response, mAlbedo.g),
+                          eonTint(response, mAlbedo.b));
+            return f * computeScaleAndFresnel(mu) * slice.computeShadowTerminatorFix(n, wi) *
+                   (slice.getIncludeCosineTerm() ? z : 1.f);
+        }
+
         // When flatness approaches 1.0 it tends to produce an extremely harsh terminator,
         // which can lead to polygonal artifacts where self-shadowing occurs.  This remapping
         // attempts to apply a targeted softening effect at the terminator - similar to the
@@ -169,6 +217,7 @@ public:
     }
 
 private:
+    bool mUseEon = false;
     float mTerminatorShift;
     float mFlatness;
     float mFlatnessFalloff;

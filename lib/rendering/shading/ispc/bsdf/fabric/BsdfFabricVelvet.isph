@@ -25,6 +25,7 @@ struct FabricVelvetBsdfLobe
 {
     BSDF_LOBE_BASE;
     varying ReferenceFrame mFrame;
+    varying bool mUseLtc;
     varying float mRoughness;
     varying float mSpecularExponent;
     varying Color mColor;

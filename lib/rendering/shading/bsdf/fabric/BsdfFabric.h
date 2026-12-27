@@ -228,6 +228,12 @@ public:
                          const float roughness,
                          const scene_rdl2::math::Color& color = scene_rdl2::math::sWhite);
 
+    void setLtcRoughness(float roughness)
+    {
+        mUseLtc = true;
+        mRoughness = scene_rdl2::math::clamp(roughness, 0.f, 1.f);
+    }
+
     ~FabricVelvetBsdfLobe() override {}
 
     // BsdfLobe API
@@ -312,6 +318,7 @@ protected:
 
     scene_rdl2::math::ReferenceFrame mFrame;
     scene_rdl2::math::Color mColor;
+    bool mUseLtc = false;
     float mRoughness;
     float mSpecularExponent;
     float mNormalizationFactor;

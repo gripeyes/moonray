@@ -10,6 +10,7 @@
 
 #include <moonray/rendering/shading/ispc/bsdf/Fresnel.hh>
 #include <moonray/rendering/shading/PbrValidity.h>
+#include "LtcSheen.h"
 #include "fabric/VelvetAlbedo.h"
 
 #include <moonray/rendering/shading/ispc/bsdf/Fresnel_ispc_stubs.h>
@@ -271,6 +272,12 @@ public:
         mInterpolator = fresnelv->mInterpolator[lane];
     }
 
+    void setDirectionalTransmission(float t)
+    {
+        mOneMinusFresnelAt0 = scene_rdl2::math::Color(t);
+        mInterpolator = 1.f;
+    }
+
     /// This approximation works well when passing nDotWo instead of hDotWi
     finline scene_rdl2::math::Color eval(float nDotWo) const override
     {
@@ -402,9 +409,9 @@ private:
 class OneMinusVelvetFresnel : public Fresnel
 {
 public:
-    OneMinusVelvetFresnel(const float roughness) :
+    OneMinusVelvetFresnel(const float roughness, bool useLtc = false) :
         Fresnel(PROPERTY_ROUGHNESS),
-        mRoughness(roughness)
+        mRoughness(roughness), mUseLtc(useLtc)
         {  }
 
     OneMinusVelvetFresnel(scene_rdl2::alloc::Arena *arena,
@@ -413,10 +420,14 @@ public:
       : Fresnel(arena, (const Fresnelv *)fresnelv, lane)
     {
         mRoughness = fresnelv->mRoughness[lane];
+        mUseLtc = fresnelv->mUseLtc[lane];
     }
 
     finline scene_rdl2::math::Color eval(float cosThetaWo) const override
     {
+        if (mUseLtc) {
+            return scene_rdl2::math::Color(1.f - mWeight * ltcAlbedo(cosThetaWo, mRoughness));
+        }
         float matteComponent = 1.0f - VelvetAlbedo::at(cosThetaWo, mRoughness) * mWeight;
         /* The paper includes the following terms for bidirectionality.
          * However, for the current multi-sample BSDF sampling approach, coupled with the

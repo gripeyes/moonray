@@ -4,6 +4,7 @@
 
 /// @file LobeAttenuator.ispc
 
+#include <moonray/rendering/shading/bsdf/GgxLayer.h>
 #include "LobeAttenuator.isph"
 
 #include <moonray/rendering/shading/ispc/BsdfComponent.isph>
@@ -221,7 +222,8 @@ SimpleAttenuator_init(
         uniform Arena * uniform arena,
         const varying Vec3f& N,
         const varying float roughness,
-        const varying Fresnel * uniform fresnel)
+        const varying Fresnel * uniform fresnel,
+        varying float eta, varying float mu, varying float reflectionRoughness)
 {
     // in the vector version of this attenuator we cannot choose
     // a uniform Fresnel based on a varying conditional (roughness),
@@ -230,6 +232,12 @@ SimpleAttenuator_init(
     varying OneMinusRoughFresnel * uniform omFresnel = (varying OneMinusRoughFresnel * uniform)
         Arena_alloc(arena, sizeof(varying OneMinusRoughFresnel));
     OneMinusRoughFresnel_init(omFresnel, fresnel, roughness);
+    if (eta > 0.f) {
+        const Color legacy = OneMinusRoughFresnel_eval((const varying Fresnel * uniform) omFresnel, mu);
+        omFresnel->mOneMinusFresnelAt0 = Color_ctor(ggxLayerTransmission(mu, reflectionRoughness, eta, legacy.r,
+                                                                          fresnel->mWeight));
+        omFresnel->mInterpolator = 1.f;
+    }
 
     LobeAttenuator_init((varying LobeAttenuator * uniform) me, N,
                         (const varying Fresnel * uniform) omFresnel,
@@ -279,6 +287,7 @@ VelvetAttenuator_init(
     varying OneMinusVelvetFresnel * uniform fresnel = (varying OneMinusVelvetFresnel * uniform)
         Arena_alloc(arena, sizeof(varying OneMinusVelvetFresnel));
     OneMinusVelvetFresnel_init(fresnel, velvet.mRoughness, weight);
+    fresnel->mUseLtc = velvet.mUseLtc ? 1 : 0;
 
     LobeAttenuator_init((varying LobeAttenuator * uniform) me,
                         velvet.mN,

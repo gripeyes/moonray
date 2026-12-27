@@ -658,6 +658,8 @@ public:
                 component.getFlatnessFalloff(),
                 true); // true for reflection, false for transmission
 
+        static_cast<FlatDiffuseBsdfLobe*>(lobe)->setUseEon(component.getUseEon());
+
         if (mPreventLightCulling) {
             // Force lobe to be "spherical" to prevent culling
             // when light sample is on backside
@@ -1149,7 +1151,13 @@ public:
                         mTls->mArena,
                         adaptedNormal,
                         component.getRoughness(),
-                        fresnel);
+                        fresnel,
+                        component.usesDirectionalAlbedo() && (mIsThinGeo || mState.isEntering()) &&
+                        component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_GGX &&
+                        (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
+                        mState.getMediumIor() == 1.f
+                            ? component.getEta().r : 0.f,
+                        dot(adaptedNormal, mState.getWo()), component.getRoughness());
 
                 stageAttenuator(atten);
             }
@@ -1338,7 +1346,15 @@ public:
                         mTls->mArena,
                         adaptedNormal,
                         component.getTransmissionRoughness(),
-                        fresnel);
+                        fresnel,
+                        component.usesDirectionalAlbedo() && (mIsThinGeo || mState.isEntering()) &&
+                        transWeight == 0.f &&
+                        component.getMicrofacetDistribution() == ispc::MICROFACET_DISTRIBUTION_GGX &&
+                        (!component.getIridescence() || scene_rdl2::math::isZero(component.getIridescence()->getStrength())) &&
+                        mState.getMediumIor() == 1.f &&
+                        component.getEta() == component.getRefractionEta()
+                            ? component.getEta() : 0.f,
+                        dot(adaptedNormal, mState.getWo()), component.getRoughness());
 
                 stageAttenuator(atten);
             }
@@ -2155,6 +2171,10 @@ public:
                     component.getN(),
                     component.getRoughness(),
                     component.getColor());
+
+        if (component.getUseLtc()) {
+            static_cast<FabricVelvetBsdfLobe*>(lobe)->setLtcRoughness(component.getRoughness());
+        }
 
         lobe = handleIridescence(lobe, component.getIridescence());
 

@@ -3,6 +3,7 @@
 
 /// @file BsdfFlatDiffuse.ispc
 
+#include <moonray/rendering/shading/bsdf/Eon.h>
 #include <moonray/rendering/shading/ispc/bsdf/BsdfOrenNayar.isph>
 #include "BsdfFlatDiffuse.isph"
 #include <moonray/rendering/shading/ispc/bsdf/BsdfSlice.isph>
@@ -45,6 +46,24 @@ FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
 {
     const varying FlatDiffuseBsdfLobe * uniform flatDiffuse =
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
+
+    if (flatDiffuse->mUseEon) {
+        const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
+        const float mu = dot(n, slice.mWo), z = dot(n, wi);
+        const float t = dot(slice.mWo - mu * n, wi - z * n);
+        const float r = flatDiffuse->mOrenNayar.mRoughness;
+        const Color a = flatDiffuse->mOrenNayar.mAlbedo;
+        if (pdf != NULL) {
+            const Vec3f side = cross(n, slice.mWo);
+            const Vec3f x = dot(side, side) > 1.e-12f ? normalize(cross(side, n)) : flatDiffuse->mOrenNayar.mFrame.mX;
+            *pdf = eonPdf(mu, z, dot(wi, x), r);
+        }
+        if (mu <= 0.f || z <= 0.f) return sBlack;
+        const EonResponse response = eonEval(mu, z, t, r);
+        const Color f = Color_ctor(eonTint(response, a.r), eonTint(response, a.g), eonTint(response, a.b));
+        return f * BsdfLobe_computeScaleAndFresnel(lobe, mu) *
+               BsdfSlice_computeShadowTerminatorFix(&slice, n, wi) * (slice.mIncludeCosineTerm ? z : 1.f);
+    }
 
     // When flatness approaches 1.0 it tends to produce an extremely harsh terminator,
     // which can lead to polygonal artifacts where self-shadowing occurs.  This remapping
@@ -118,7 +137,17 @@ FlatDiffuseBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
     const varying FlatDiffuseBsdfLobe * uniform flatDiffuse =
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
 
-    wi = localToGlobal(flatDiffuse->mOrenNayar.mFrame, sampleLocalHemisphereCosine(r1, r2));
+    if (flatDiffuse->mUseEon) {
+        const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
+        const float mu = dot(n, slice.mWo);
+        const Vec3f t = cross(n, slice.mWo);
+        const Vec3f x = dot(t, t) > 1.e-12f ? normalize(cross(t, n)) : flatDiffuse->mOrenNayar.mFrame.mX;
+        float u, v, w;
+        eonSample(mu, flatDiffuse->mOrenNayar.mRoughness, r1, r2, u, v, w);
+        wi = u * x + v * cross(n, x) + w * n;
+    } else {
+        wi = localToGlobal(flatDiffuse->mOrenNayar.mFrame, sampleLocalHemisphereCosine(r1, r2));
+    }
     return FlatDiffuseBsdfLobe_eval(lobe, slice, wi, &pdf);
 }
 
@@ -126,6 +155,15 @@ varying Color
 FlatDiffuseBsdfLobe_albedo(const varying BsdfLobe * uniform lobe,
                            const varying BsdfSlice &slice)
 {
+    const varying FlatDiffuseBsdfLobe * uniform flat = (const varying FlatDiffuseBsdfLobe * uniform) lobe;
+    if (flat->mUseEon) {
+        const float mu = dot(getN(flat->mOrenNayar.mFrame), slice.mWo);
+        if (mu <= 0.f) return sBlack;
+        const EonResponse response = eonDirectional(mu, flat->mOrenNayar.mRoughness);
+        const Color a = flat->mOrenNayar.mAlbedo;
+        return BsdfLobe_computeScaleAndFresnel(lobe, mu) *
+               Color_ctor(eonTint(response, a.r), eonTint(response, a.g), eonTint(response, a.b));
+    }
     return OrenNayarBsdfLobe_albedo(lobe, slice);
 }
 

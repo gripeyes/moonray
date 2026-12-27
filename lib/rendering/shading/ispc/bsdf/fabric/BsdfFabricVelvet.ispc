@@ -3,6 +3,7 @@
 
 /// @file BsdfFabricVelvet.ispc
 
+#include <moonray/rendering/shading/bsdf/LtcSheen.h>
 #include "BsdfFabricVelvet.isph"
 #include "VelvetAlbedo.isph"
 #include <moonray/rendering/shading/ispc/bsdf/BsdfUtil.isph>
@@ -45,6 +46,16 @@ FabricVelvetBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
     float cosNI = dot(N, wi);
     if (cosNI <= sEpsilon) return sBlack;
 
+    if (fab->mUseLtc) {
+        const Vec3f t = cross(N, slice.mWo);
+        const Vec3f x = dot(t, t) > 1.e-12f ? normalize(cross(t, N)) : fab->mFrame.mX;
+        float density;
+        const float f = ltcEval(cosNO, cosNI, dot(x, wi), fab->mRoughness, density);
+        if (pdf != NULL) *pdf = density;
+        return BsdfLobe_computeScaleAndFresnel(lobe, cosNO) * fab->mColor * f *
+               (slice.mIncludeCosineTerm ? cosNI : 1.f);
+    }
+
     Vec3f H;
     if (!computeNormalizedHalfVector(slice.mWo, wi, H)) {
         return sBlack;
@@ -83,7 +94,17 @@ FabricVelvetBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
 {
     const varying FabricVelvetBsdfLobe * uniform fab =
         (const varying FabricVelvetBsdfLobe * uniform) lobe;
-    wi = localToGlobal(fab->mFrame, sampleLocalHemisphereCosine(r1, r2));
+    if (fab->mUseLtc) {
+        const Vec3f n = getN(fab->mFrame);
+        const float mu = dot(n, slice.mWo);
+        const Vec3f t = cross(n, slice.mWo);
+        const Vec3f x = dot(t, t) > 1.e-12f ? normalize(cross(t, n)) : fab->mFrame.mX;
+        float u, v, w;
+        ltcSample(mu, fab->mRoughness, r1, r2, u, v, w);
+        wi = u * x + v * cross(n, x) + w * n;
+    } else {
+        wi = localToGlobal(fab->mFrame, sampleLocalHemisphereCosine(r1, r2));
+    }
     return FabricVelvetBsdfLobe_eval(lobe, slice, wi, &pdf);
 }
 
@@ -96,7 +117,7 @@ FabricVelvetBsdfLobe_albedo(const varying BsdfLobe * uniform lobe,
 
     float cosThetaWo = max(dot(getN(fab->mFrame), slice.mWo), 0.0f);
     return  BsdfLobe_computeScaleAndFresnel(lobe, cosThetaWo) * fab->mColor *
-            VelvetAlbedo_at(cosThetaWo, fab->mRoughness);
+            (fab->mUseLtc ? ltcAlbedo(cosThetaWo, fab->mRoughness) : VelvetAlbedo_at(cosThetaWo, fab->mRoughness));
 }
 
 void
@@ -210,6 +231,7 @@ FabricVelvetBsdfLobe_init(varying FabricVelvetBsdfLobe * uniform lobe,
                   /* getPropertyFn = */ FabricVelvetBsdfLobe_getProperty,
                   /* showFn = */ FabricVelvetBsdfLobe_show);
 
+    lobe->mUseLtc = false;
     lobe->mRoughness = clamp(roughness, 0.05f, 1.0f);
     lobe->mColor = color;
     // Init FabricVelvetBsdfLobe components

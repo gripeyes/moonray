@@ -163,6 +163,13 @@ applyFresnelBehavior(varying BsdfBuilderImpl& me,
 
     return fresnel;
 }
+static inline varying bool
+hasIridescence(const varying Iridescence * const uniform layer)
+{
+    if (!layer) { return false; }
+    return !isZero(layer->mStrength);
+}
+
 
 varying BsdfLobe * uniform
 handleIridescence(varying BsdfBuilderImpl& me,
@@ -913,7 +920,13 @@ BsdfBuilder_addMicrofacetIsotropicBRDF(
                                   me.mTls->mArena,
                                   adaptedNormal,
                                   brdf.mRoughness,
-                                  fresnel);
+                                  fresnel,
+                                  brdf.mDirectionalAlbedo && (me.mIsThinGeo || isEntering(*me.mState)) &&
+                                  brdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_GGX &&
+                                  !hasIridescence(brdf.mIridescence) &&
+                                  getMediumIor(*me.mState) == 1.f
+                                      ? brdf.mEta.r : 0.f,
+                                  dot(adaptedNormal, getWo(*me.mState)), brdf.mRoughness);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
         }
@@ -1348,7 +1361,15 @@ BsdfBuilder_addMicrofacetIsotropicBSDF(
                                   me.mTls->mArena,
                                   adaptedNormal,
                                   bsdf.mTransmissionRoughness,
-                                  fresnel);
+                                  fresnel,
+                                  bsdf.mDirectionalAlbedo && (me.mIsThinGeo || isEntering(*me.mState)) &&
+                                  transWeight == 0.f &&
+                                  bsdf.mMicrofacetDistribution == MICROFACET_DISTRIBUTION_GGX &&
+                                  !hasIridescence(bsdf.mIridescence) &&
+                                  getMediumIor(*me.mState) == 1.f &&
+                                  bsdf.mEta == bsdf.mRefractionEta
+                                      ? bsdf.mEta : 0.f,
+                                  dot(adaptedNormal, getWo(*me.mState)), bsdf.mRoughness);
 
             stageAttenuator(me, (varying LobeAttenuator * uniform) atten);
         }
@@ -1743,6 +1764,8 @@ BsdfBuilder_addFlatDiffuseBRDF(
                              brdf.mFlatnessFalloff,
                              true); // true for reflection, false for transmission
 
+    ((varying FlatDiffuseBsdfLobe * uniform) lobe)->mUseEon = brdf.mUseEon;
+
     if (me.mPreventLightCulling) {
         // Force lobe to be "spherical" to prevent culling
         // when light sample is on backside
@@ -2107,6 +2130,12 @@ BsdfBuilder_addVelvetBRDF(
                               brdf.mN,
                               brdf.mRoughness,
                               brdf.mColor);
+
+    if (brdf.mUseLtc) {
+        varying FabricVelvetBsdfLobe * uniform velvet = (varying FabricVelvetBsdfLobe * uniform) lobe;
+        velvet->mUseLtc = true;
+        velvet->mRoughness = clamp(brdf.mRoughness, 0.f, 1.f);
+    }
 
     lobe = handleIridescence(me, lobe, brdf.mIridescence);
 

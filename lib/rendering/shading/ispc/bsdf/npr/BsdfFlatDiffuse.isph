@@ -14,6 +14,7 @@
 struct FlatDiffuseBsdfLobe
 {
     struct OrenNayarBsdfLobe mOrenNayar;
+    varying bool mUseEon;
     float mTerminatorShift;
     float mFlatness;
     float mFlatnessFalloff;
@@ -121,6 +122,7 @@ FlatDiffuseBsdfLobe_init(varying FlatDiffuseBsdfLobe * uniform lobe,
     lobe->mOrenNayar.mA = 1.0f - (0.5f * (s / (s + 0.33f)));
     lobe->mOrenNayar.mB = 0.45f * (s / (s + 0.09f));
 
+    lobe->mUseEon = false;
     lobe->mTerminatorShift = terminatorShift;
     lobe->mFlatness = flatness;
     lobe->mFlatnessFalloff = flatnessFalloff;

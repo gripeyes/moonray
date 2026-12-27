@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <moonray/rendering/shading/bsdf/GgxLayer.h>
 #include "bsdf/Bsdf.h"
 #include "bsdf/Fresnel.h"
 #include "bsdf/under/BsdfUnderClearcoat.h"
@@ -98,13 +99,19 @@ public:
     SimpleAttenuator(scene_rdl2::alloc::Arena *arena,
                      const scene_rdl2::math::Vec3f& N,
                      float roughness,
-                     Fresnel * fresnel) :
+                     Fresnel * fresnel,
+                     float eta = 0.f, float mu = 0.f, float reflectionRoughness = 0.f) :
         LobeAttenuator(N)
     {
-        if (scene_rdl2::math::isZero(roughness)) {
+        if (scene_rdl2::math::isZero(roughness) && eta == 0.f) {
             mOneMinusFresnel = arena->allocWithArgs<OneMinusFresnel>(fresnel);
         } else {
-            mOneMinusFresnel = arena->allocWithArgs<OneMinusRoughFresnel>(fresnel, roughness);
+            auto *under = arena->allocWithArgs<OneMinusRoughFresnel>(fresnel, roughness);
+            if (eta > 0.f) {
+                under->setDirectionalTransmission(ggxLayerTransmission(mu, reflectionRoughness, eta, under->eval(mu).r,
+                                                                     fresnel->getWeight()));
+            }
+            mOneMinusFresnel = under;
         }
     }
 
@@ -174,7 +181,7 @@ public:
                                 c.b));
         }
         mOneMinusFresnel =
-            arena->allocWithArgs<OneMinusVelvetFresnel>(velvet.getRoughness());
+            arena->allocWithArgs<OneMinusVelvetFresnel>(velvet.getRoughness(), velvet.getUseLtc());
 
         mOneMinusFresnel->setWeight(weight);
     }
