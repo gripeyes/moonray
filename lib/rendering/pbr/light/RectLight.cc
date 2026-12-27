@@ -4,6 +4,7 @@
 
 #include "AreaShaping.hh"
 #include "RectLight.h"
+#include "SphericalRectangle.hh"
 #include "IesSampling.hh"
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/core/RayState.h>
@@ -391,6 +392,12 @@ RectLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
         } else {
             return false;
         }
+    } else if (!mDistribution) {
+        SphericalRectangle rect;
+        sphericalRectangleInit(rect, localP.x, localP.y, localP.z, mHalfWidth, mHalfHeight);
+        // Stored per area like the other proposals. eval() converts it back.
+        isect.pdf = rect.solidAngle > 0.f ?
+            math::abs(localWi.z) / (rect.solidAngle * renderDistance * renderDistance) : mInvArea;
     }
 
     // Fill in isect members.
@@ -436,11 +443,14 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random
 
     Vec3f localHit;
 
-    // There are 3 possible sampling modes:
+    float solidAngle = 0.f;
+
+    // There are 4 possible sampling modes:
     // 1) If there is an image distribution, sample that.
     // 2) If there is no image distribution, and the spread parameter is less than 1 and
     //    we are in a good region to sample the spread, then sample that region.
-    // 3) Otherwise, sample the shape of the light.
+    // 3) If the light is close, sample the solid angle it covers.
+    // 4) Otherwise, sample the shape of the light.
     if (mDistribution) {
         // sample the image distribution if any
         mDistribution->sample(r[0], r[1], 0, &isect.uv, nullptr, mTextureFilter);
@@ -492,11 +502,22 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random
         }
 
     } else {
-        // Otherwise uniformly distribute samples on rectangle area
         isect.uv = zero;
-        localHit = Vec3f((0.5f - r[0]) * mWidth,
-                         (0.5f - r[1]) * mHeight,
-                          0.0f);
+        const Vec3f localP = xformVectorRender2Local(p - getPosition(time), time);
+        SphericalRectangle rect;
+        sphericalRectangleInit(rect, localP.x, localP.y, localP.z, mHalfWidth, mHalfHeight);
+        solidAngle = rect.solidAngle;
+        if (solidAngle > 0.f) {
+            float x, y;
+            sphericalRectangleSample(rect, 1.f - r[0], 1.f - r[1], x, y);
+            localHit = Vec3f(localP.x + x, localP.y + y, 0.0f);
+        } else {
+            // Otherwise uniformly distribute samples on rectangle area
+            localHit = Vec3f((0.5f - r[0]) * mWidth,
+                             (0.5f - r[1]) * mHeight,
+                              0.0f);
+            isect.pdf = mInvArea;
+        }
     }
 
     Vec3f renderHit = xformPointLocal2Render(localHit, time);
@@ -518,6 +539,9 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random
     // i.e. the ray's direction has negative dot product with it.
     Vec3f normal = getDirection(time);
     isect.N = (dot(normal, wi) < 0.0f) ? normal : -normal;
+    if (solidAngle > 0.f) {
+        isect.pdf = math::abs(dot(normal, wi)) / (solidAngle * isect.distance * isect.distance);
+    }
 
     return true;
 }
@@ -568,12 +592,9 @@ RectLight::eval(mcrt_common::ThreadLocalState* tls, const Vec3f &wi, const Vec3f
         if (mDistribution) {
             // we sampled the image distribution
             *pdf = mInvArea * mDistribution->pdf(isect.uv[0], isect.uv[1], 0, mTextureFilter);
-        } else if (mSpread < 1.f) {
-            // we sampled the spread region, grab the stored pdf.
-            *pdf = isect.pdf;
         } else {
-            // we uniformly sampled the rectangle
-            *pdf = mInvArea;
+            // we sampled the spread region, the solid angle or the area, grab the stored pdf.
+            *pdf = isect.pdf;
         }
         *pdf *= areaToSolidAngleScale(wi, isect.N, isect.distance);
     }
