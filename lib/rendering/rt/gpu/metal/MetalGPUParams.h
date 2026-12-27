@@ -12,6 +12,18 @@
 namespace moonray {
 namespace rt {
 
+// The root IAS and leaf GAS occupy two of the available acceleration levels.
+#define MLI_MAX_LEVELS_COUNT 16
+enum : unsigned int { kMaxSceneInstanceDepth = MLI_MAX_LEVELS_COUNT - 2 };
+enum : unsigned int { kMetalShadowRayMask = 1u };
+enum : unsigned int { kMetalRegularRayMask = 2u };
+
+struct MetalGPUHitInstancePath
+{
+    unsigned int mCount;
+    unsigned int mUserIDs[kMaxSceneInstanceDepth];
+};
+
 // Global parameters passed to the GPU
 
 struct MetalGPUParams
@@ -21,7 +33,8 @@ struct MetalGPUParams
     uint64_t mCPURays;
     unsigned int mCPURayStride;
     bool mRegular;
-    unsigned __gpu_device__* mRegularError;
+    unsigned int mHitGroupCount;
+    MetalGPUHitInstancePath __gpu_device__* mRegularInstancePaths;
 #else
     OptixTraversableHandle mAccel;
 #endif

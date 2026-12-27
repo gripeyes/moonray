@@ -52,7 +52,7 @@ struct HitGroupData
     bool mIsSingleSided;
     bool mIsNormalReversed;
     bool mVisibleShadow;
-    unsigned char mUserInstanceID; 
+    bool mIsSceneInstance;
     unsigned mVisibility;
     unsigned mGeomID;
     intptr_t mUserData;

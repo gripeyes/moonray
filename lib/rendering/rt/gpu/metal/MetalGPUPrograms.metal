@@ -6,8 +6,6 @@
 #define __arm__
 #endif
 
-#define MLI_MAX_LEVELS_COUNT 16
-
 // we use Constexpr if
 #pragma clang diagnostic ignored "-Wc++17-extensions"
 
@@ -25,6 +23,8 @@ using namespace metal::raytracing;
 #define __gpu_thread__ thread
 #define __constant__ constant
 
+#include "MetalGPUParams.h"
+
 typedef intersection_function_table<curve_data, triangle_data, instancing, max_levels<MLI_MAX_LEVELS_COUNT>> ift_type_base;
 typedef metal::raytracing::intersector<curve_data, triangle_data, instancing, max_levels<MLI_MAX_LEVELS_COUNT>> intersector_type_base;
 
@@ -38,7 +38,6 @@ typedef intersection_function_table<curve_data, triangle_data, instancing, insta
 typedef metal::raytracing::intersector<curve_data, triangle_data, instancing, instance_motion, primitive_motion, max_levels<MLI_MAX_LEVELS_COUNT>> intersector_type_im_pm;
 
 #include "MetalGPUMath.h"
-#include "MetalGPUParams.h"
 #include "../GPURay.h"
 #include "MetalGPUSBTRecord.h"
 
@@ -67,6 +66,8 @@ struct PerRayData
     uint64_t mLightId;  // used for shadow linking (input)
     bool regular;
     uint mask;
+    uint hitGroupCount;
+    bool badInstancePath;
 
     float3 customNormal;
     float2 customUV;
@@ -96,17 +97,38 @@ void recordCustomHit(ray_data PerRayData& prd,
     }
 }
 
-void markRegularError(constant MetalGPUParams& params)
-{
-    atomic_store_explicit(reinterpret_cast<device atomic_uint*>(params.mRegularError),
-                          1u, memory_order_relaxed);
-}
 
 float3 meshVertex(const device HitGroupData& mesh, uint index, float time)
 {
     const float3 key0 = mesh.mMeshVertices[index];
     if (mesh.mMeshVertexKeyStride == 0) return key0;
     return mix(key0, mesh.mMeshVertices[mesh.mMeshVertexKeyStride + index], time);
+}
+
+
+// The leaf record carries primitive visibility. Each enclosing instance must
+// independently match the full MoonRay ray mask, as in Embree.
+static bool
+instancePathVisible(const device void* hgData, ray_data PerRayData& prd,
+                    array_ref<uint> instanceIDs)
+{
+    if (!prd.regular) return true;
+    const device auto* records = static_cast<const device HitGroupData*>(hgData);
+    const uint count = instanceIDs.size();
+    if (!count || count > kMaxSceneInstanceDepth + 1) {
+        prd.badInstancePath = true;
+        return false;
+    }
+    for (uint level = 0; level < count; ++level) {
+        const uint id = instanceIDs[level];
+        const bool isEnclosingInstance = level + 1 < count;
+        if (id >= prd.hitGroupCount || records[id].mIsSceneInstance != isEnclosingInstance) {
+            prd.badInstancePath = true;
+            return false;
+        }
+        if (isEnclosingInstance && !(records[id].mVisibility & prd.mask)) return false;
+    }
+    return true;
 }
 
 // The __anyhit__ program is called for all intersections reported by optixReportIntersection().
@@ -207,6 +229,7 @@ void raygen(constant MetalGPUParams &params,
     prd.regular = params.mRegular;
     if (prd.regular) {
         prd.mask = reinterpret_cast<const device GPURegularRay*>(cpuRay)->mMask;
+        prd.hitGroupCount = params.mHitGroupCount;
     } else {
         const device auto* ray = params.mRaysBuf + idx;
         prd.mShadowReceiverId = ray->mShadowReceiverId;
@@ -220,7 +243,7 @@ void raygen(constant MetalGPUParams &params,
     intersector_type metalrt_intersect;
     metalrt_intersect.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
     if (prd.regular) metalrt_intersect.force_opacity(forced_opacity::non_opaque);
-    uint ray_mask = 255;
+    uint ray_mask = prd.regular ? kMetalRegularRayMask : kMetalShadowRayMask;
     const float time = prd.regular ? clamp(cpuRay[8], 0.f, 1.f) : cpuRay[8];
     if constexpr (use_motion) {
         intersection = metalrt_intersect.intersect(r,
@@ -247,9 +270,29 @@ void raygen(constant MetalGPUParams &params,
     hit.mTFar = cpuRay[7];
     hit.mEmbreeGeomID = ~0u;
     hit.mL2R[0][0] = hit.mL2R[1][1] = hit.mL2R[2][2] = 1.f;
+    device auto& path = params.mRegularInstancePaths[idx];
+    path.mCount = ~0u;
+    if (prd.badInstancePath) return;
+    if (intersection.type == intersection_type::none) {
+        path.mCount = 0;
+        reinterpret_cast<device GPURayIsect*>(params.mIsOccludedBuf)[idx] = hit;
+        return;
+    }
+
+    const uint instanceCount = intersection.instance_count;
+    if (!instanceCount || instanceCount > kMaxSceneInstanceDepth + 1) return;
+    const device auto* records = static_cast<const device HitGroupData*>(hgData);
+    const uint leafId = intersection.user_instance_id[instanceCount - 1];
+    if (leafId >= params.mHitGroupCount || records[leafId].mIsSceneInstance ||
+        !records[leafId].mUserData || records[leafId].mGeomID == ~0u) return;
+    for (uint level = 0; level + 1 < instanceCount; ++level) {
+        const uint id = intersection.user_instance_id[level];
+        if (id >= params.mHitGroupCount || !records[id].mIsSceneInstance) return;
+        path.mUserIDs[level] = id;
+    }
+
     if (intersection.type == intersection_type::triangle) {
-        const uint leafId = intersection.user_instance_id[0];
-        const device auto& mesh = static_cast<const device HitGroupData*>(hgData)[leafId];
+        const device auto& mesh = records[leafId];
         const uint tri = intersection.primitive_id;
         const device auto* indices = mesh.mMeshIndices + 3 * tri;
         const float3 a = meshVertex(mesh, indices[0], time);
@@ -270,12 +313,10 @@ void raygen(constant MetalGPUParams &params,
         hit.mEmbreeUserData = mesh.mUserData;
     }
     if (intersection.type == intersection_type::bounding_box) {
-        const uint leafId = intersection.user_instance_id[0];
-        const device auto& custom = static_cast<const device HitGroupData*>(hgData)[leafId];
+        const device auto& custom = records[leafId];
         if (!prd.hasCustomHit || prd.ambiguousCustomHit ||
             prd.customLeaf != leafId || prd.customPrimitive != intersection.primitive_id ||
             prd.customDistance != intersection.distance) {
-            markRegularError(params);
             return;
         }
         hit.mTFar = intersection.distance;
@@ -288,11 +329,13 @@ void raygen(constant MetalGPUParams &params,
         hit.mU = prd.customUV.x;
         hit.mV = prd.customUV.y;
     }
+    if (hit.mEmbreeGeomID == ~0u) return;
+    path.mCount = instanceCount - 1;
     reinterpret_cast<device GPURayIsect*>(params.mIsOccludedBuf)[idx] = hit;
 }
 
 kernel
-void __raygen_v2__base(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v3__base(constant MetalGPUParams &params [[buffer(0)]],
                     acceleration_structure<instancing> accel [[buffer(1)]],
                     ift_type_base intersection_functions [[buffer(2)]],
                     const __gpu_device__ void* hgData [[buffer(3)]],
@@ -307,7 +350,7 @@ void __raygen_v2__base(constant MetalGPUParams &params [[buffer(0)]],
 }
 
 kernel
-void __raygen_v2__im(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v3__im(constant MetalGPUParams &params [[buffer(0)]],
                   acceleration_structure<instancing, instance_motion> accel [[buffer(1)]],
                   ift_type_im intersection_functions [[buffer(2)]],
                   const __gpu_device__ void* hgData [[buffer(3)]],
@@ -322,7 +365,7 @@ void __raygen_v2__im(constant MetalGPUParams &params [[buffer(0)]],
 }
 
 kernel
-void __raygen_v2__pm(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v3__pm(constant MetalGPUParams &params [[buffer(0)]],
                   acceleration_structure<instancing, primitive_motion> accel [[buffer(1)]],
                   ift_type_pm intersection_functions [[buffer(2)]],
                   const __gpu_device__ void* hgData [[buffer(3)]],
@@ -337,7 +380,7 @@ void __raygen_v2__pm(constant MetalGPUParams &params [[buffer(0)]],
 }
 
 kernel
-void __raygen_v2__im_pm(constant MetalGPUParams &params [[buffer(0)]],
+void __raygen_v3__im_pm(constant MetalGPUParams &params [[buffer(0)]],
                      acceleration_structure<instancing, instance_motion, primitive_motion> accel [[buffer(1)]],
                      ift_type_im_pm intersection_functions [[buffer(2)]],
                      const __gpu_device__ void* hgData [[buffer(3)]],
@@ -366,7 +409,8 @@ __intersection__triangle(const __gpu_device__ void* hgData [[buffer(0)]],
                          array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
+    result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
+        __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     result.continue_search = prd.regular || !result.accept;
     return result;
 }
@@ -380,7 +424,8 @@ __intersection__triangle_im(const __gpu_device__ void* hgData [[buffer(0)]],
                             array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
+    result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
+        __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     result.continue_search = prd.regular || !result.accept;
     return result;
 }
@@ -395,7 +440,8 @@ __intersection__triangle_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                             array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
+    result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
+        __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     result.continue_search = prd.regular || !result.accept;
     return result;
 }
@@ -409,7 +455,8 @@ __intersection__triangle_im_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                                array_ref<uint> instanceIdx [[user_instance_id]])
 {
     TriangleIntersectionResult result;
-    result.accept = __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
+    result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
+        __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
     result.continue_search = prd.regular || !result.accept;
     return result;
 }
@@ -550,6 +597,7 @@ __intersection__box(const __gpu_device__ void* hgData [[buffer(0)]],
                     const float rayTfar [[max_distance]],
                     array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionBox(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTnear, rayTfar, instanceIdx[instanceIdx.size() - 1]);
 }
 
@@ -564,6 +612,7 @@ __intersection__box_im(const __gpu_device__ void* hgData [[buffer(0)]],
                        const float rayTfar [[max_distance]],
                        array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionBox(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTnear, rayTfar, instanceIdx[instanceIdx.size() - 1]);
 }
 
@@ -578,6 +627,7 @@ __intersection__box_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                        const float rayTfar [[max_distance]],
                        array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionBox(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTnear, rayTfar, instanceIdx[instanceIdx.size() - 1]);
 }
 
@@ -592,6 +642,7 @@ __intersection__box_im_pm(const __gpu_device__ void* hgData [[buffer(0)]],
                           const float rayTfar [[max_distance]],
                           array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionBox(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTnear, rayTfar, instanceIdx[instanceIdx.size() - 1]);
 }
 
@@ -688,6 +739,7 @@ __intersection__points(__gpu_device__ void* hgData [[buffer(0)]],
                        const float rayTmax [[max_distance]],
                        array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionPoints(hgData, prd, primIdx, rayOrg, rayDir, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], 0.0f);
 }
 
@@ -702,6 +754,7 @@ __intersection__points_im(__gpu_device__ void* hgData [[buffer(0)]],
                           const float rayTmax [[max_distance]],
                           array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionPoints(hgData, prd, primIdx, rayOrg, rayDir, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], 0.0f);
 }
 
@@ -717,6 +770,7 @@ __intersection__points_pm(__gpu_device__ void* hgData [[buffer(0)]],
                           array_ref<uint> instanceIdx [[user_instance_id]],
                           const float time [[time]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionPoints(hgData, prd, primIdx, rayOrg, rayDir, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], time);
 }
 
@@ -732,6 +786,7 @@ __intersection__points_im_pm(__gpu_device__ void* hgData [[buffer(0)]],
                              array_ref<uint> instanceIdx [[user_instance_id]],
                              const float time [[time]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionPoints(hgData, prd, primIdx, rayOrg, rayDir, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], time);
 }
 
@@ -859,6 +914,7 @@ __intersection__sphere(__gpu_device__ void* hgData [[buffer(0)]],
                        const float rayTmax [[max_distance]],
                        array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionSphere(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], 0.0f);
 }
 
@@ -873,6 +929,7 @@ __intersection__sphere_im(__gpu_device__ void* hgData [[buffer(0)]],
                           const float rayTmax [[max_distance]],
                           array_ref<uint> instanceIdx [[user_instance_id]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionSphere(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], 0.0f);
 }
 
@@ -888,6 +945,7 @@ __intersection__sphere_pm(__gpu_device__ void* hgData [[buffer(0)]],
                           array_ref<uint> instanceIdx [[user_instance_id]],
                           const float time [[time]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionSphere(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], time);
 }
 
@@ -903,5 +961,6 @@ __intersection__sphere_im_pm(__gpu_device__ void* hgData [[buffer(0)]],
                              array_ref<uint> instanceIdx [[user_instance_id]],
                              const float time [[time]])
 {
+    if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionSphere(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], time);
 }

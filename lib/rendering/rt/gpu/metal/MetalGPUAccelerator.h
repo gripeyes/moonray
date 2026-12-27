@@ -122,6 +122,7 @@ private:
     void releaseScene();
     bool finishStructure(std::string* error);
     SharedGroupMap mSharedGroups;
+    std::vector<const MetalGPUInstance*> mInstanceByUserID;
     std::vector<id<MTLAccelerationStructure>> mBottomLevelAS;
 
     // The Shader Binding Table provides data (records) for each of the GPUPrimitives that is

@@ -45,6 +45,8 @@ MetalGPUPrimitiveGroup::setAccelStructBaseID(unsigned int& baseID)
     baseID += mTriMeshes.size() + mTriMeshesMB.size() +
               mRoundCurves.size() + mRoundCurvesMB.size() +
               mCustomPrimitives.size();
+    mFirstSceneInstanceID = baseID;
+    baseID += mInstances.size();
 }
 
 void
@@ -193,11 +195,12 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
     addPrimitives(mCustomPrimitives, mCustomPrimitivesGAS);
 
     for (const auto& inst : mInstances) {
-        if (!inst->mGroup->mTopLevelIAS) {
-            // nothing in the referenced group casts a shadow
-            continue;
-        }
-        AccelData instance(inst->mGroup->mTopLevelIAS, userID++);
+        const auto instanceID = userID++;
+        if (!inst->mGroup->mTopLevelIAS) continue;
+
+        AccelData instance(inst->mGroup->mTopLevelIAS, instanceID);
+        instance.mask = kMetalRegularRayMask;
+        if (inst->mVisibleShadow) instance.mask |= kMetalShadowRayMask;
         if (inst->mHasMotionBlur) {
             instance.motionKeys = inst->mXforms;
             instance.numMotionKeys = MetalGPUInstance::sNumMotionKeys;
@@ -261,7 +264,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
 
                 desc.accelerationStructureIndex = currIndex;
                 desc.userID = inst.userID;
-                desc.mask = 255;
+                desc.mask = inst.mask;
                 desc.options = inst.options;
                 desc.motionStartTime = 0.0f;
                 desc.motionEndTime = 1.0f;
@@ -288,7 +291,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
                 
                 desc.accelerationStructureIndex = currIndex;
                 desc.userID = inst.userID;
-                desc.mask = 255;
+                desc.mask = inst.mask;
                 desc.intersectionFunctionTableOffset = 0;
                 desc.options = inst.options;
                 desc.transformationMatrix = inst.xForm;
@@ -367,8 +370,6 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
     // so the differing properties are efficiently packed via an anonymous union.
     // See GPUSBTRecord.h.
     
-    int userInstanceID = mAccelStructBaseID;
-
     for (size_t i = 0; i < mTriMeshes.size(); i++) {
         HitGroupRecord rec = {};
         MetalGPUTriMesh* triMesh = mTriMeshes[i];
@@ -388,7 +389,6 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mShadowLinkLights = triMesh->mShadowLinkLights.ptr();
         rec.mData.mNumShadowLinkReceivers = triMesh->mShadowLinkReceivers.count();
         rec.mData.mShadowLinkReceivers = triMesh->mShadowLinkReceivers.ptr();
-        rec.mData.mUserInstanceID = userInstanceID++;
 
         usedResources.push_back(triMesh->mAssignmentIds.deviceptr());
         usedResources.push_back(triMesh->mShadowLinkReceivers.deviceptr());
@@ -417,7 +417,6 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mShadowLinkLights = triMesh->mShadowLinkLights.ptr();
         rec.mData.mNumShadowLinkReceivers = triMesh->mShadowLinkReceivers.count();
         rec.mData.mShadowLinkReceivers = triMesh->mShadowLinkReceivers.ptr();
-        rec.mData.mUserInstanceID = userInstanceID++;
 
         usedResources.push_back(triMesh->mAssignmentIds.deviceptr());
         usedResources.push_back(triMesh->mShadowLinkReceivers.deviceptr());
@@ -437,7 +436,6 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mShadowLinkLights = curves->mShadowLinkLights.ptr();
         rec.mData.mNumShadowLinkReceivers = curves->mShadowLinkReceivers.count();
         rec.mData.mShadowLinkReceivers = curves->mShadowLinkReceivers.ptr();
-        rec.mData.mUserInstanceID = userInstanceID++;
 
         usedResources.push_back(curves->mAssignmentIds.deviceptr());
         usedResources.push_back(curves->mShadowLinkReceivers.deviceptr());
@@ -458,7 +456,6 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mNumShadowLinkReceivers = curves->mShadowLinkReceivers.count();
         rec.mData.mShadowLinkReceivers = curves->mShadowLinkReceivers.ptr();
 
-        rec.mData.mUserInstanceID = userInstanceID++;
 
         usedResources.push_back(curves->mAssignmentIds.deviceptr());
         usedResources.push_back(curves->mShadowLinkReceivers.deviceptr());
@@ -483,7 +480,6 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         rec.mData.mShadowLinkLights = prim->mShadowLinkLights.ptr();
         rec.mData.mNumShadowLinkReceivers = prim->mShadowLinkReceivers.count();
         rec.mData.mShadowLinkReceivers = prim->mShadowLinkReceivers.ptr();
-        rec.mData.mUserInstanceID = userInstanceID++;
 
         usedResources.push_back(prim->mAssignmentIds.deviceptr());
         usedResources.push_back(prim->mShadowLinkReceivers.deviceptr());
@@ -528,6 +524,13 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
             rec.mData.box.mWidth = box->mWidth;
         }
 
+        hitgroupRecs.push_back(rec);
+    }
+    for (const auto* inst : mInstances) {
+        HitGroupRecord rec = {};
+        rec.mData.mIsSceneInstance = true;
+        rec.mData.mVisibility = inst->mVisibility;
+        rec.mData.mVisibleShadow = inst->mVisibleShadow;
         hitgroupRecs.push_back(rec);
     }
 }
