@@ -905,6 +905,7 @@ struct FlatDiffuseBRDF
     varying float mFlatnessFalloff;
     varying intptr_t mLayerResponse;
     varying bool mUseEon;
+    varying bool mUsePorous;
     varying float mPigmentEta, mPigmentCoverage, mPigmentThickness;
     varying Color mPigmentColor;
 };

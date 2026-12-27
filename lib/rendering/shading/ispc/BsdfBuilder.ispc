@@ -1783,6 +1783,8 @@ BsdfBuilder_addFlatDiffuseBRDF(
         flat->mCoat.red = pigmentBand(n, brdf.mAlbedo.r, brdf.mPigmentColor.r, d);
         flat->mCoat.green = pigmentBand(n, brdf.mAlbedo.g, brdf.mPigmentColor.g, d);
         flat->mCoat.blue = pigmentBand(n, brdf.mAlbedo.b, brdf.mPigmentColor.b, d);
+    } else if (brdf.mUsePorous && brdf.mLayerResponse == 0) {
+        FlatDiffuseBsdfLobe_setPorous(flat);
     }
 
     if (me.mPreventLightCulling) {

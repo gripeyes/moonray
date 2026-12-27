@@ -12,6 +12,7 @@
 #include <moonray/rendering/shading/bsdf/PigmentCoat.h>
 
 #include <moonray/rendering/shading/bsdf/Eon.h>
+#include <moonray/rendering/shading/bsdf/VmfDiffuse.h>
 #include <moonray/rendering/shading/bsdf/BsdfOrenNayar.h>
 #include <moonray/rendering/shading/bsdf/Bsdf.h>
 #include <moonray/rendering/shading/bsdf/BsdfSlice.h>
@@ -86,6 +87,17 @@ public:
     void setLayerResponse(const float* table) { mLayerResponse = table; }
     void setUseEon(bool enabled) { mUseEon = enabled; }
 
+    // Roughness becomes porosity and the albedo stays the color of the surface.
+    void setPorous()
+    {
+        mUseEon = false;
+        mUsePorous = true;
+        vmfInit(mPorous, mRoughness);
+        mPorousR = vmfColor(mPorous, mAlbedo.r);
+        mPorousG = vmfColor(mPorous, mAlbedo.g);
+        mPorousB = vmfColor(mPorous, mAlbedo.b);
+    }
+
     void setPigmentCoat(float n, float coverage, float thickness, const scene_rdl2::math::Color& color)
     {
         mUseEon = false;
@@ -112,6 +124,14 @@ public:
             if (mu <= 0.f) return scene_rdl2::math::sBlack;
             return computeScaleAndFresnel(mu) * pigmentColor(mu, mu, true);
         }
+        if (mUsePorous) {
+            const float mu = dot(mFrame.getN(), slice.getWo());
+            if (mu <= 0.f) return scene_rdl2::math::sBlack;
+            const VmfSide side = vmfSide(mPorous, mu);
+            return computeScaleAndFresnel(mu) * scene_rdl2::math::Color(vmfReflectance(side, mPorousR),
+                                                                        vmfReflectance(side, mPorousG),
+                                                                        vmfReflectance(side, mPorousB));
+        }
         if (!mUseEon) return OrenNayarBsdfLobe::albedo(slice);
         using namespace scene_rdl2::math;
         const float mu = dot(mFrame.getN(), slice.getWo());
@@ -124,6 +144,12 @@ public:
     scene_rdl2::math::Color sample(const BsdfSlice& slice, float r1, float r2,
                                     scene_rdl2::math::Vec3f& wi, float& pdf) const override
     {
+        if (mUsePorous) {
+            scene_rdl2::math::Vec3f local;
+            vmfSample(mPorous, r1, r2, local.x, local.y, local.z);
+            wi = mFrame.localToGlobal(local);
+            return eval(slice, wi, &pdf);
+        }
         if (!mUseEon) return OrenNayarBsdfLobe::sample(slice, r1, r2, wi, pdf);
         using namespace scene_rdl2::math;
         const Vec3f& n = mFrame.getN();
@@ -158,6 +184,19 @@ public:
             if (mu <= 0.f || z <= 0.f) return sBlack;
             return pigmentColor(mu, z, false) * computeScaleAndFresnel(mu) *
                    slice.computeShadowTerminatorFix(n, wi) * (slice.getIncludeCosineTerm() ? z : 1.f) * sOneOverPi;
+        }
+        if (mUsePorous) {
+            using namespace scene_rdl2::math;
+            const Vec3f& n = mFrame.getN();
+            const Vec3f& wo = slice.getWo();
+            const float mu = dot(n, wo), z = dot(n, wi);
+            if (pdf) *pdf = vmfPdf(mPorous, z);
+            if (mu <= 0.f || z <= 0.f) return sBlack;
+            const VmfValue v = vmfEval(mPorous, vmfSide(mPorous, mu), vmfSide(mPorous, z),
+                                       dot(wo - mu * n, wi - z * n));
+            const Color f(vmfTint(v, mPorousR), vmfTint(v, mPorousG), vmfTint(v, mPorousB));
+            return f * computeScaleAndFresnel(mu) * slice.computeShadowTerminatorFix(n, wi) *
+                   (slice.getIncludeCosineTerm() ? z : 1.f);
         }
         if (mUseEon) {
             using namespace scene_rdl2::math;
@@ -266,6 +305,9 @@ public:
 
 private:
     bool mUseEon = false;
+    bool mUsePorous = false;
+    VmfDiffuse mPorous;
+    VmfColor mPorousR, mPorousG, mPorousB;
     const float* mLayerResponse = nullptr;
     PigmentCoat mCoat = {};
     float mTerminatorShift;

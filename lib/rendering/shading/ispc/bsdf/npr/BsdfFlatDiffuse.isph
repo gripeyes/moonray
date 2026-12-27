@@ -9,6 +9,8 @@
 #include <moonray/rendering/shading/ispc/bsdf/Bsdf.isph>
 #include <moonray/rendering/shading/ispc/bsdf/BsdfUtil.isph>
 
+#include <moonray/rendering/shading/bsdf/VmfDiffuse.h>
+
 /// @class FlatDiffuseBsdfLobe BsdfFlatDiffuse.isph <rendering/shading/Bsdf/npr/BsdfFlatDiffuse.isph>
 /// @brief  This is a totally made-up NPR "flat diffuse" BRDF that
 ///         matches Lambert when flatness = 0.  It works by bending
@@ -18,11 +20,18 @@ struct FlatDiffuseBsdfLobe
     struct OrenNayarBsdfLobe mOrenNayar;
     varying intptr_t mLayerResponse;
     varying bool mUseEon;
+    varying bool mUsePorous;
+    VmfDiffuse mPorous;
+    VmfColor mPorousR, mPorousG, mPorousB;
     PigmentCoat mCoat;
     float mTerminatorShift;
     float mFlatness;
     float mFlatnessFalloff;
 };
+
+/// @brief roughness becomes porosity and the albedo stays the color of the surface
+void
+FlatDiffuseBsdfLobe_setPorous(varying FlatDiffuseBsdfLobe * uniform lobe);
 
 varying Color
 FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
@@ -128,6 +137,7 @@ FlatDiffuseBsdfLobe_init(varying FlatDiffuseBsdfLobe * uniform lobe,
 
     lobe->mLayerResponse = 0;
     lobe->mUseEon = false;
+    lobe->mUsePorous = false;
     lobe->mCoat.eta = 0.f;
     lobe->mTerminatorShift = terminatorShift;
     lobe->mFlatness = flatness;
