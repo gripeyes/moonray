@@ -276,6 +276,23 @@ private:
     float mFlatness;
     float mFlatnessFalloff;
     bool mUseEon = false;
+
+    // Optional smooth coat inputs. Zero eta selects ordinary diffuse.
+    float mPigmentEta = 0.f;
+    float mPigmentCoverage, mPigmentThickness;
+    scene_rdl2::math::Color mPigmentColor;
+public:
+    void setPigmentCoat(float eta, float coverage, float thickness, const scene_rdl2::math::Color& color)
+    {
+        mPigmentEta = eta;
+        mPigmentCoverage = coverage;
+        mPigmentThickness = thickness;
+        mPigmentColor = color;
+    }
+    float pigmentEta() const { return mPigmentEta; }
+    float pigmentCoverage() const { return mPigmentCoverage; }
+    float pigmentThickness() const { return mPigmentThickness; }
+    const scene_rdl2::math::Color& pigmentColor() const { return mPigmentColor; }
 };
 
 // Represents a stand-alone mirror-smooth reflection,

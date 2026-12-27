@@ -38,6 +38,17 @@ getOrenNayarFalloffIntensity(const varying Vec3f& n,
     return nl * (a + b * s/t);
 }
 
+static inline Color
+pigmentColor(const varying FlatDiffuseBsdfLobe * uniform flat, float mu, float z, bool integrated)
+{
+    const PigmentCoat& coat = flat->mCoat;
+    const Color a = flat->mOrenNayar.mAlbedo;
+    const CoatRay v = coatRay(coat.eta, mu), l = coatRay(coat.eta, z);
+    return Color_ctor(pigmentResponse(coat.red, a.r, coat.coverage, v, l, integrated),
+                      pigmentResponse(coat.green, a.g, coat.coverage, v, l, integrated),
+                      pigmentResponse(coat.blue, a.b, coat.coverage, v, l, integrated));
+}
+
 varying Color
 FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
                          const varying BsdfSlice &slice,
@@ -47,6 +58,14 @@ FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
     const varying FlatDiffuseBsdfLobe * uniform flatDiffuse =
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
 
+    if (flatDiffuse->mCoat.eta > 0.f) {
+        const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
+        const float mu = dot(n, slice.mWo), z = dot(n, wi);
+        if (pdf != NULL) *pdf = max(z, 0.f) * sOneOverPi;
+        if (mu <= 0.f || z <= 0.f) return sBlack;
+        return pigmentColor(flatDiffuse, mu, z, false) * BsdfLobe_computeScaleAndFresnel(lobe, mu) *
+               BsdfSlice_computeShadowTerminatorFix(&slice, n, wi) * (slice.mIncludeCosineTerm ? z : 1.f) * sOneOverPi;
+    }
     if (flatDiffuse->mUseEon) {
         const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
         const float mu = dot(n, slice.mWo), z = dot(n, wi);
@@ -156,6 +175,11 @@ FlatDiffuseBsdfLobe_albedo(const varying BsdfLobe * uniform lobe,
                            const varying BsdfSlice &slice)
 {
     const varying FlatDiffuseBsdfLobe * uniform flat = (const varying FlatDiffuseBsdfLobe * uniform) lobe;
+    if (flat->mCoat.eta > 0.f) {
+        const float mu = dot(getN(flat->mOrenNayar.mFrame), slice.mWo);
+        if (mu <= 0.f) return sBlack;
+        return BsdfLobe_computeScaleAndFresnel(lobe, mu) * pigmentColor(flat, mu, mu, true);
+    }
     if (flat->mUseEon) {
         const float mu = dot(getN(flat->mOrenNayar.mFrame), slice.mWo);
         if (mu <= 0.f) return sBlack;

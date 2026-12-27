@@ -658,7 +658,12 @@ public:
                 component.getFlatnessFalloff(),
                 true); // true for reflection, false for transmission
 
-        static_cast<FlatDiffuseBsdfLobe*>(lobe)->setUseEon(component.getUseEon());
+        auto* flat = static_cast<FlatDiffuseBsdfLobe*>(lobe);
+        flat->setUseEon(component.getUseEon());
+        if (component.pigmentEta() > 0.f) {
+            flat->setPigmentCoat(component.pigmentEta(), component.pigmentCoverage(),
+                                 component.pigmentThickness(), component.pigmentColor());
+        }
 
         if (mPreventLightCulling) {
             // Force lobe to be "spherical" to prevent culling

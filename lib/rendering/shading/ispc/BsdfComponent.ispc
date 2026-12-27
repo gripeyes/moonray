@@ -739,6 +739,7 @@ FlatDiffuseBRDF_init(
     me.mTerminatorShift = terminatorShift;
     me.mFlatness        = flatness;
     me.mUseEon = false;
+    me.mPigmentEta = 0.f;
     me.mFlatnessFalloff = flatnessFalloff;
 }
 

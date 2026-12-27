@@ -1764,7 +1764,17 @@ BsdfBuilder_addFlatDiffuseBRDF(
                              brdf.mFlatnessFalloff,
                              true); // true for reflection, false for transmission
 
-    ((varying FlatDiffuseBsdfLobe * uniform) lobe)->mUseEon = brdf.mUseEon;
+    varying FlatDiffuseBsdfLobe * uniform flat = (varying FlatDiffuseBsdfLobe * uniform) lobe;
+    flat->mUseEon = brdf.mUseEon;
+    if (brdf.mPigmentEta > 0.f) {
+        flat->mUseEon = false;
+        const float n = brdf.mPigmentEta, d = brdf.mPigmentThickness;
+        flat->mCoat.eta = n;
+        flat->mCoat.coverage = brdf.mPigmentCoverage;
+        flat->mCoat.red = pigmentBand(n, brdf.mAlbedo.r, brdf.mPigmentColor.r, d);
+        flat->mCoat.green = pigmentBand(n, brdf.mAlbedo.g, brdf.mPigmentColor.g, d);
+        flat->mCoat.blue = pigmentBand(n, brdf.mAlbedo.b, brdf.mPigmentColor.b, d);
+    }
 
     if (me.mPreventLightCulling) {
         // Force lobe to be "spherical" to prevent culling

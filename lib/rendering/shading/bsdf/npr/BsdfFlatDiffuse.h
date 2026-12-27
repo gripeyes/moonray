@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <moonray/rendering/shading/bsdf/PigmentCoat.h>
+
 #include <moonray/rendering/shading/bsdf/Eon.h>
 #include <moonray/rendering/shading/bsdf/BsdfOrenNayar.h>
 #include <moonray/rendering/shading/bsdf/Bsdf.h>
@@ -82,8 +84,32 @@ public:
 
     void setUseEon(bool enabled) { mUseEon = enabled; }
 
+    void setPigmentCoat(float n, float coverage, float thickness, const scene_rdl2::math::Color& color)
+    {
+        mUseEon = false;
+        mCoat.eta = n;
+        mCoat.coverage = coverage;
+        mCoat.red = pigmentBand(n, mAlbedo.r, color.r, thickness);
+        mCoat.green = pigmentBand(n, mAlbedo.g, color.g, thickness);
+        mCoat.blue = pigmentBand(n, mAlbedo.b, color.b, thickness);
+    }
+
+    scene_rdl2::math::Color pigmentColor(float mu, float z, bool integrated) const
+    {
+        const CoatRay v = coatRay(mCoat.eta, mu), l = coatRay(mCoat.eta, z);
+        return scene_rdl2::math::Color(
+            pigmentResponse(mCoat.red, mAlbedo.r, mCoat.coverage, v, l, integrated),
+            pigmentResponse(mCoat.green, mAlbedo.g, mCoat.coverage, v, l, integrated),
+            pigmentResponse(mCoat.blue, mAlbedo.b, mCoat.coverage, v, l, integrated));
+    }
+
     scene_rdl2::math::Color albedo(const BsdfSlice& slice) const override
     {
+        if (mCoat.eta > 0.f) {
+            const float mu = dot(mFrame.getN(), slice.getWo());
+            if (mu <= 0.f) return scene_rdl2::math::sBlack;
+            return computeScaleAndFresnel(mu) * pigmentColor(mu, mu, true);
+        }
         if (!mUseEon) return OrenNayarBsdfLobe::albedo(slice);
         using namespace scene_rdl2::math;
         const float mu = dot(mFrame.getN(), slice.getWo());
@@ -111,6 +137,15 @@ public:
     // BsdfLobe API
     finline scene_rdl2::math::Color eval(const BsdfSlice &slice, const scene_rdl2::math::Vec3f &wi, float *pdf = NULL) const override
     {
+        if (mCoat.eta > 0.f) {
+            using namespace scene_rdl2::math;
+            const Vec3f& n = mFrame.getN();
+            const float mu = dot(n, slice.getWo()), z = dot(n, wi);
+            if (pdf) *pdf = max(0.f, z) * sOneOverPi;
+            if (mu <= 0.f || z <= 0.f) return sBlack;
+            return pigmentColor(mu, z, false) * computeScaleAndFresnel(mu) *
+                   slice.computeShadowTerminatorFix(n, wi) * (slice.getIncludeCosineTerm() ? z : 1.f) * sOneOverPi;
+        }
         if (mUseEon) {
             using namespace scene_rdl2::math;
             const Vec3f& n = mFrame.getN();
@@ -218,6 +253,7 @@ public:
 
 private:
     bool mUseEon = false;
+    PigmentCoat mCoat = {};
     float mTerminatorShift;
     float mFlatness;
     float mFlatnessFalloff;

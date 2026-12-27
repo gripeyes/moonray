@@ -904,6 +904,8 @@ struct FlatDiffuseBRDF
     varying float mFlatness;
     varying float mFlatnessFalloff;
     varying bool mUseEon;
+    varying float mPigmentEta, mPigmentCoverage, mPigmentThickness;
+    varying Color mPigmentColor;
 };
 
 struct OrenNayarBRDF
