@@ -808,6 +808,21 @@ void TestSampler::testSamplePartition()
         ids.insert(buildID(ssp));
     }
     CPPUNIT_ASSERT_EQUAL(kTestDimensions*kTestDimensions, static_cast<int>(ids.size()));
+
+    // The time partition repeats every 29*29 frames, including preroll.
+    constexpr int period = 29 * 29;
+    std::vector<float> times(period);
+    for (int i = 0; i < period; ++i) times[i] = (i + 1) / 2048.f;
+    SamplePartition<float, period, 1> time(times.begin(), times.end());
+    for (int frame : {-1, -29, -period, std::numeric_limits<int>::min(),
+                      std::numeric_limits<int>::max()}) {
+        time.rotate(frame);
+        const int wrapped = (frame % period + period) % period;
+        const int x = (13 * wrapped) % 29;
+        const int y = (11 * (wrapped / 29)) % 29;
+        const float sample = times[y * 29 + x];
+        CPPUNIT_ASSERT_EQUAL((x & 1) ? 1.f - sample : sample, time(0, 0, 0));
+    }
 }
 
 } // namespace pbr
