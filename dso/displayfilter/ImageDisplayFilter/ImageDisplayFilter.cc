@@ -6,6 +6,7 @@
 #include "ImageDisplayFilter_ispc_stubs.h"
 
 #include <moonray/rendering/displayfilter/DisplayFilter.h>
+#include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/displayfilter/InputBuffer.h>
 
 #include <scene_rdl2/common/math/MathUtil.h>
@@ -201,6 +202,21 @@ bool ImageDisplayFilter::loadImageFile(int renderWidth, int renderHeight)
 
     if (!src.read(0, 0, true, OIIO::TypeDesc::FLOAT)){
         return false;
+    }
+
+    namespace color = shading::texture_color_management;
+    const auto& source = get(attrSourceColorSpace);
+    if (!color::isAuto(source) && src.nchannels() >= 3) {
+        const auto result = color::createTextureProcessor(filename, source,
+                                                          color::bakedColorSpace(src.spec()));
+        if (result.mProcessor) {
+            // Transform once before filtering. Keep alpha and auxiliary channels intact.
+            for (OIIO::ImageBuf::Iterator<float> pixel(src); !pixel.done(); ++pixel) {
+                float rgb[] = {pixel[0], pixel[1], pixel[2]};
+                result.mProcessor->applyRGB(rgb);
+                for (int c = 0; c < 3; ++c) pixel[c] = rgb[c];
+            }
+        }
     }
 
     mIspc.mChannels = src.nchannels();

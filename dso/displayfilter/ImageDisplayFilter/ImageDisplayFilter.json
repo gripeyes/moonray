@@ -13,6 +13,13 @@
             "interface": "INTERFACE_RENDEROUTPUT | INTERFACE_DISPLAYFILTER",
             "comment": "RenderOutput to use in the ImageDisplayFilter"
         },
+        "attrSourceColorSpace": {
+            "name": "source_color_space",
+            "label": "source color space",
+            "type": "String",
+            "default": "\"auto\"",
+            "comment": "Auto preserves the original display image. Use Linear for a working-space bake or Raw for data."
+        },
         "attrImagePath": {
             "name": "image_path",
             "type": "String",

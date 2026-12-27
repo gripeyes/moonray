@@ -4,6 +4,7 @@
 moonray_ispc_dso(ImageDisplayFilter
     DEPENDENCIES
         Moonray::rendering_displayfilter
+        Moonray::rendering_shading
         OpenImageIO::OpenImageIO
         SceneRdl2::common_math
         SceneRdl2::scene_rdl2)
