@@ -1095,6 +1095,14 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
     }
 
     mEncoderStates.resize(numCPUThreads);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        const char* request = std::getenv("MOONRAY_METAL4");
+        mUseMetal4 = request && std::string(request) == "1" &&
+                     [mContext supportsFamily:MTLGPUFamilyMetal4];
+        if (mUseMetal4) scene_rdl2::logging::Logger::info("GPU: Metal 4 shadow dispatch");
+    }
+#endif
 
     const std::string moonrayRootPath = scene_rdl2::util::getenv<std::string>("REZ_MOONRAY_ROOT");
     const std::string metalLibPath = moonrayRootPath + "/shaders/default.metallib";
@@ -1169,6 +1177,15 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
             encoderState.cpuBuffer = nil;
         }
         discardEncoder(encoderState);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        if (@available(macOS 26.0, *)) {
+            [encoderState.queue4 release];
+            [encoderState.allocator release];
+            [encoderState.commands release];
+            [encoderState.arguments release];
+            [encoderState.residency release];
+        }
+#endif
         if (encoderState.mQueue) {
             [encoderState.mQueue release];
             encoderState.mQueue = nil;
@@ -1513,6 +1530,79 @@ MetalGPUAccelerator::intersect(const uint32_t queueIdx,
     // not yet implemented
 }
 
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+bool
+MetalGPUAccelerator::dispatchMetal4(uint32_t index, uint32_t count) const
+{
+    auto& slot = mEncoderStates[index];
+    if (!slot.queue4) {
+        slot.queue4 = [mContext newMTL4CommandQueue];
+        slot.allocator = [mContext newCommandAllocator];
+        slot.commands = [mContext newCommandBuffer];
+        auto* desc = [[MTL4ArgumentTableDescriptor alloc] init];
+        desc.maxBufferBindCount = 5;
+        slot.arguments = [mContext newArgumentTableWithDescriptor:desc error:nullptr];
+        [desc release];
+        auto* resources = [[MTLResidencySetDescriptor alloc] init];
+        slot.residency = [mContext newResidencySetWithDescriptor:resources error:nullptr];
+        [resources release];
+        for (auto object : mBottomLevelAS) [slot.residency addAllocation:object];
+        for (auto object : mUsedIndirectResources) [slot.residency addAllocation:object];
+        [slot.residency addAllocation:mRootGroup->mTopLevelIAS];
+        [slot.residency addAllocation:mIntersectFuncTable];
+        [slot.residency addAllocation:mHitGroupRecordBuf.deviceptr()];
+        [slot.residency addAllocation:mParamsBuf[index].deviceptr()];
+        [slot.residency addAllocation:mRaysBuf[index].deviceptr()];
+        [slot.residency addAllocation:mIsOccludedBuf[index].deviceptr()];
+        [slot.queue4 addResidencySet:slot.residency];
+    }
+    if (!slot.queue4 || !slot.allocator || !slot.commands || !slot.arguments || !slot.residency) {
+        scene_rdl2::logging::Logger::error("GPU: Metal 4 queue initialization failed");
+        return false;
+    }
+    if (![slot.residency containsAllocation:slot.cpuBuffer]) {
+        [slot.residency addAllocation:slot.cpuBuffer];
+        [slot.residency commit];
+    }
+    // Only the owning render worker can reuse this allocator after completion.
+    [slot.allocator reset];
+    [slot.commands beginCommandBufferWithAllocator:slot.allocator];
+    auto encoder = [slot.commands computeCommandEncoder];
+    if (!encoder) {
+        [slot.commands endCommandBuffer];
+        return false;
+    }
+    [slot.arguments setAddress:[mParamsBuf[index].deviceptr() gpuAddress] atIndex:0];
+    [slot.arguments setResource:[mRootGroup->mTopLevelIAS gpuResourceID] atBufferIndex:1];
+    [slot.arguments setResource:[mIntersectFuncTable gpuResourceID] atBufferIndex:2];
+    [slot.arguments setAddress:[mHitGroupRecordBuf.deviceptr() gpuAddress] atIndex:3];
+    [slot.arguments setAddress:0 atIndex:4];
+    [encoder setComputePipelineState:mRayGenPSO];
+    [encoder setArgumentTable:slot.arguments];
+    [encoder dispatchThreadgroups:MTLSizeMake((count + 127) / 128, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [encoder endEncoding];
+    [slot.commands endCommandBuffer];
+
+    __block bool success = false;
+    auto done = dispatch_semaphore_create(0);
+    auto* options = [[MTL4CommitOptions alloc] init];
+    [options addFeedbackHandler:^(id<MTL4CommitFeedback> feedback) {
+        success = feedback.error == nil;
+        if (!success) {
+            scene_rdl2::logging::Logger::error("GPU: Metal 4 dispatch failed: ",
+                [[feedback.error localizedDescription] UTF8String]);
+        }
+        dispatch_semaphore_signal(done);
+    }];
+    [slot.queue4 commit:&slot.commands count:1 options:options];
+    [options release];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    dispatch_release(done);
+    return success;
+}
+#endif
+
 bool
 MetalGPUAccelerator::occluded(const uint32_t queueIdx,
                               const uint32_t numRays,
@@ -1544,6 +1634,11 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     params.mRaysBuf = mRaysBuf[queueIdx].ptr();
     params.mIsOccludedBuf = mIsOccludedBuf[queueIdx].ptr();
 
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) {
+        if (mUseMetal4) return dispatchMetal4(queueIdx, numRays);
+    }
+#endif
     if (!mEncoderStates[queueIdx].encoder) {
         prepareEncoder(queueIdx);
     }

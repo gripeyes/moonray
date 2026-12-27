@@ -132,12 +132,23 @@ private:
     mutable MetalGPUBuffer<float> mDebugBuf;
     
     struct CommandEncodingState {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+        id<MTL4CommandQueue> queue4 = nil;
+        id<MTL4CommandAllocator> allocator = nil;
+        id<MTL4CommandBuffer> commands = nil;
+        id<MTL4ArgumentTable> arguments = nil;
+        id<MTLResidencySet> residency = nil;
+#endif
         id<MTLCommandQueue> mQueue = nil;
         id<MTLCommandBuffer> commandBuffer = nil;
         id<MTLComputeCommandEncoder> encoder = nil;
         id<MTLBuffer> cpuBuffer = nil;
     };
 
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    bool mUseMetal4 = false;
+    bool dispatchMetal4(uint32_t index, uint32_t count) const API_AVAILABLE(macos(26.0));
+#endif
     static void discardEncoder(CommandEncodingState& state);
     
     // This is stores a GPU state for each CPU thread, allowning a lockless and
