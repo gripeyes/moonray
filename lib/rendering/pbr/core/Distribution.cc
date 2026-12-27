@@ -818,7 +818,7 @@ ImageDistribution::init(const std::string &mapFilename,
     OIIO::ImageSpec inputImageSpec = in->spec();
 
     OCIO::ConstCPUProcessorRcPtr colorProcessor;
-    if (!sourceColorSpace.empty() && sourceColorSpace != "auto") {
+    if (!shading::texture_color_management::isAuto(sourceColorSpace)) {
         const auto result = shading::texture_color_management::createTextureProcessor(
             mapFilename, sourceColorSpace,
             shading::texture_color_management::bakedColorSpace(inputImageSpec));
