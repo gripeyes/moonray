@@ -96,7 +96,7 @@ Light::getBounds() const
 
 
 void
-Light::updateVisibilityFlags()
+Light::updateIes(bool invalidate)
 {
     // Keep an unchanged profile across transform edits. Removing the asset
     // releases both tables before the next render pass.
@@ -105,7 +105,7 @@ Light::updateVisibilityFlags()
         const float scale = mRdlLight->get<rdl2::Float>("ies_angle_scale");
         const bool normalize = mRdlLight->get<rdl2::Bool>("ies_normalize");
         const bool enabled = mRdlLight->get<rdl2::Bool>("use_ies") && !file.empty();
-        if (mIesData && (!enabled || file != *mIesPath || mIesData[3] != scale || normalize != mIesNormalized)) {
+        if (mIesData && (invalidate || !enabled || file != *mIesPath || mIesData[3] != scale || normalize != mIesNormalized)) {
             delete[] mIesData;
             delete mIesDistribution;
             delete mIesPath;
@@ -130,7 +130,12 @@ Light::updateVisibilityFlags()
             }
         }
     }
+}
 
+void
+Light::updateVisibilityFlags()
+{
+    updateIes(false);
     // visible in camera flag
     VisibleInCamera visible = static_cast<VisibleInCamera>(
                     mRdlLight->get(scene_rdl2::rdl2::Light::sVisibleInCameraKey));

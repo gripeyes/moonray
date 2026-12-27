@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -737,6 +738,7 @@ private:
     std::atomic_bool mRenderPrepRun;
     bool mRendering; // Are we actively rendering?
     bool mFirstFrame; // Is this the first frame the context has rendered?
+    std::atomic<bool> mReloadPhotometry{false};
     bool mSceneUpdated; // Has the scene been updated since the last render?
     bool mHasBeenInit; // Has the scene been initialized?
     bool mSceneLoaded; // Has the scene been loaded?
