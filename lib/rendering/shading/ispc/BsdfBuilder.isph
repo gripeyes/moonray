@@ -388,6 +388,7 @@ void BsdfBuilder_setEarlyTermination(varying BsdfBuilder& builder);
 // Marking such geometry as "thin" is important as it informs the renderer
 // and materials so they can behave properly with respect to reflections
 // and refractions .
+void BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying Color& fraction);
 void BsdfBuilder_setThinGeo(varying BsdfBuilder& builder);
 
 // Signal to the integrator that no light culling should be performed on

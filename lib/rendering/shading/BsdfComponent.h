@@ -289,6 +289,8 @@ public:
         mPigmentThickness = thickness;
         mPigmentColor = color;
     }
+    // Shading arena storage, valid for the lifetime of the lobe.
+    const float* mLayerResponse = nullptr;
     float pigmentEta() const { return mPigmentEta; }
     float pigmentCoverage() const { return mPigmentCoverage; }
     float pigmentThickness() const { return mPigmentThickness; }

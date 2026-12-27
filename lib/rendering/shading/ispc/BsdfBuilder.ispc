@@ -63,7 +63,7 @@ struct BsdfBuilderImpl
     uniform uint32_t mStagedAttenuatorCount;
 
     varying float mCurrentMediumIor;
-    varying float mCurrentTransmittance;
+    varying Color mCurrentTransmittance;
     varying float mWeightAccum;
 
     uniform bool mIsThinGeo;
@@ -94,7 +94,7 @@ BsdfBuilderImpl_init(
     me.mStagedAttenuatorCount = 0;
 
     me.mCurrentMediumIor = 1.0f;
-    me.mCurrentTransmittance = 1.0f;
+    me.mCurrentTransmittance = sWhite;
     me.mWeightAccum = 0.0f;
 
     me.mIsThinGeo = false;
@@ -236,7 +236,7 @@ accumulateAttenuation(varying BsdfBuilderImpl& me)
 
     // apply the recently accumulated weight to transmittance for
     // attenuating subsequent lobes
-    me.mCurrentTransmittance *= (1.0f - me.mWeightAccum);
+    me.mCurrentTransmittance = me.mCurrentTransmittance * (1.0f - me.mWeightAccum);
     me.mWeightAccum = 0.f;
 }
 
@@ -259,7 +259,7 @@ testForVisibility(const varying BsdfBuilderImpl& me,
                   const varying BsdfBuilderBehavior combineBehavior)
 {
     if (weight < sEpsilon) { return false; }
-    return (!isUnder(combineBehavior) || me.mCurrentTransmittance > 0.f);
+    return (!isUnder(combineBehavior) || (me.mCurrentTransmittance.r > 0.f || me.mCurrentTransmittance.g > 0.f || me.mCurrentTransmittance.b > 0.f));
 }
 
 inline bool
@@ -1765,6 +1765,7 @@ BsdfBuilder_addFlatDiffuseBRDF(
                              true); // true for reflection, false for transmission
 
     varying FlatDiffuseBsdfLobe * uniform flat = (varying FlatDiffuseBsdfLobe * uniform) lobe;
+    flat->mLayerResponse = brdf.mLayerResponse;
     flat->mUseEon = brdf.mUseEon;
     if (brdf.mPigmentEta > 0.f) {
         flat->mUseEon = false;
@@ -2743,6 +2744,13 @@ BsdfBuilder_setEarlyTermination(varying BsdfBuilder& builder)
     varying BsdfBuilderImpl& me = *builder.mImpl;
 
     Bsdf_setEarlyTermination(me.mBsdf, lanemask());
+}
+
+void
+BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying Color& fraction)
+{
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mCurrentTransmittance = me.mCurrentTransmittance * fraction;
 }
 
 void

@@ -4,6 +4,7 @@
 /// @file BsdfFlatDiffuse.ispc
 
 #include <moonray/rendering/shading/bsdf/Eon.h>
+#include <moonray/rendering/shading/bsdf/LayerResponse.h>
 #include <moonray/rendering/shading/ispc/bsdf/BsdfOrenNayar.isph>
 #include "BsdfFlatDiffuse.isph"
 #include <moonray/rendering/shading/ispc/bsdf/BsdfSlice.isph>
@@ -58,6 +59,18 @@ FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
     const varying FlatDiffuseBsdfLobe * uniform flatDiffuse =
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
 
+    if (flatDiffuse->mLayerResponse != 0) {
+        const ReferenceFrame& frame = flatDiffuse->mOrenNayar.mFrame;
+        const Vec3f n = getN(frame);
+        const float z = dot(n, wi);
+        if (pdf != NULL) *pdf = max(z, 0.f) * sOneOverPi;
+        if (z <= 0.f) return sBlack;
+        const LayerLookup l = layerLookup(dot(frame.mX, wi), dot(frame.mY, wi), z);
+        uniform float * varying t = (uniform float * varying)flatDiffuse->mLayerResponse;
+        const Color flux = Color_ctor(layerValue(t,l,0), layerValue(t,l,1), layerValue(t,l,2));
+        return flux * lobe->mScale * BsdfSlice_computeShadowTerminatorFix(&slice, n, wi) *
+               (slice.mIncludeCosineTerm ? z : 1.f) * sOneOverPi;
+    }
     if (flatDiffuse->mCoat.eta > 0.f) {
         const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
         const float mu = dot(n, slice.mWo), z = dot(n, wi);
