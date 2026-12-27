@@ -339,7 +339,7 @@ linearBake(const std::string& filename, const std::string& baked)
 {
     ProcessorResult result;
     result.mDiagnostic = baseDiagnostic(filename, "scene_linear", "identity");
-    if (baked.empty()) return result;
+    if (baked.empty() || isHardBypassToken(baked)) return result;
     try {
         if (!ocioPath().empty()) {
             const auto config = OCIO::GetCurrentConfig();
@@ -368,6 +368,19 @@ linearBake(const std::string& filename, const std::string& baked)
 
 } // namespace
 
+bool
+isAuto(const std::string& token)
+{
+    const auto key = normalized(trim(token));
+    return key.empty() || key == "auto";
+}
+
+bool
+isSceneLinear(const std::string& token)
+{
+    return normalized(trim(token)) == "scene_linear";
+}
+
 ProcessorResult
 createTextureProcessor(const std::string& filename,
                        const std::string& sourceColorSpace)
@@ -380,7 +393,7 @@ createTextureProcessor(const std::string& filename,
                        const std::string& sourceColorSpace,
                        const std::string& bakedColorSpace)
 {
-    if (normalized(trim(sourceColorSpace)) == "scene_linear") {
+    if (isSceneLinear(sourceColorSpace)) {
         return linearBake(filename, bakedColorSpace);
     }
     ProcessorResult result;

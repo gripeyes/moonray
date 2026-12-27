@@ -12,6 +12,9 @@ namespace OCIO = OCIO_NAMESPACE;
 namespace moonray {
 namespace shading {
 namespace texture_color_management {
+bool isAuto(const std::string& token);
+bool isSceneLinear(const std::string& token);
+
 // TIFF-backed TX files can discard custom attributes but preserve the description.
 template <class Spec>
 std::string bakedColorSpace(const Spec& spec)

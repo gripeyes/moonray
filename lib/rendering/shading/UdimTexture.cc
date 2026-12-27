@@ -280,7 +280,7 @@ public:
         }
         texture_color_management::ProcessorResult processor =
             texture_color_management::createTextureProcessor(filename, mSourceColorSpace);
-        if (mSourceColorSpace != "scene_linear") {
+        if (!texture_color_management::isSceneLinear(mSourceColorSpace)) {
             std::fill(mOcioProcessors.begin(), mOcioProcessors.end(), processor.mProcessor);
         }
         for (size_t i = 0; i < mOcioProcessors.size(); ++i) {
@@ -553,7 +553,7 @@ private:
 #       endif
         textureSystem->get_imagespec(ufilename, 0, spec);
         mIs8bit = (spec.format == OIIO::TypeDesc::UINT8);
-        if (mSourceColorSpace == "scene_linear") {
+        if (texture_color_management::isSceneLinear(mSourceColorSpace)) {
             mOcioProcessors[idx] = texture_color_management::createTextureProcessor(
                 udimFileName, mSourceColorSpace,
                 texture_color_management::bakedColorSpace(spec)).mProcessor;
