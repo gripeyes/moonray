@@ -4,6 +4,8 @@
 /// @file BsdfFlatDiffuse.isph
 #pragma once
 
+#include <moonray/rendering/shading/bsdf/PigmentCoat.h>
+
 #include <moonray/rendering/shading/ispc/bsdf/Bsdf.isph>
 #include <moonray/rendering/shading/ispc/bsdf/BsdfUtil.isph>
 
@@ -15,6 +17,7 @@ struct FlatDiffuseBsdfLobe
 {
     struct OrenNayarBsdfLobe mOrenNayar;
     varying bool mUseEon;
+    PigmentCoat mCoat;
     float mTerminatorShift;
     float mFlatness;
     float mFlatnessFalloff;
@@ -123,6 +126,7 @@ FlatDiffuseBsdfLobe_init(varying FlatDiffuseBsdfLobe * uniform lobe,
     lobe->mOrenNayar.mB = 0.45f * (s / (s + 0.09f));
 
     lobe->mUseEon = false;
+    lobe->mCoat.eta = 0.f;
     lobe->mTerminatorShift = terminatorShift;
     lobe->mFlatness = flatness;
     lobe->mFlatnessFalloff = flatnessFalloff;
