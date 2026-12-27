@@ -318,9 +318,10 @@ testLightIntersection(const uniform Light * uniform light,
 //----------------------------------------------------------------------------
 
 export uniform bool
-testAreaLightSpreadPdf(const uniform Light * uniform light, const uniform Vec3f &p,
+testAreaLightSpreadPdf(const uniform Light * uniform light, const uniform Vec3f &point,
         uniform float expectedAreaPdf, uniform bool checkDarkHit)
 {
+    Vec3f p = point;
     Vec3f cullingNormal;
     setInvalidCullingNormal(&cullingNormal);
     const Vec3f r = Vec3f_ctor(0.75f, 0.65f, 0.f);
