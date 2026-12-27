@@ -39,77 +39,20 @@ namespace pbr {
 namespace {
 
 unsigned
-computeXPUOcclusionQueriesOnGPU(mcrt_common::ThreadLocalState *tls,
-                                unsigned numRays,
-                                BundledOcclRay* rays,
-                                const rt::GPURay* gpuRays,
-                                BundledRadiance *results,
-                                std::atomic<int>& threadsUsingGPU)
+processGPUOcclusionResults(pbr::TLState *pbrTls,
+                           unsigned numRays,
+                           BundledOcclRay *rays,
+                           const unsigned char *isOccluded,
+                           BundledRadiance *results)
 {
-    pbr::TLState *pbrTls = tls->mPbrTls.get();
-    scene_rdl2::alloc::Arena *arena = &tls->mArena;
-
     // Update ray stats.
     pbrTls->mStatistics.addToCounter(STATS_OCCLUSION_RAYS, numRays);
     pbrTls->mStatistics.addToCounter(STATS_BUNDLED_OCCLUSION_RAYS, numRays);
     pbrTls->mStatistics.addToCounter(STATS_BUNDLED_GPU_OCCLUSION_RAYS, numRays);
 
     const FrameState &fs = *pbrTls->mFs;
-    rt::GPUAccelerator *accel = const_cast<rt::GPUAccelerator*>(fs.mGPUAccel);
     const bool disableShadowing = !fs.mIntegrator->getEnableShadowing();
 
-    threadsUsingGPU++;
-    {
-        EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_GPU_OCCLUSION);
-
-        // Call the GPU and wait for it to finish processing these rays.
-        accel->occluded(tls->mThreadIdx, numRays, gpuRays, rays, sizeof(rays[0]));
-    }
-    threadsUsingGPU--;
-
-    unsigned char *isOccluded = accel->getOutputOcclusionBuf(tls->mThreadIdx);
-
-/*
-    {
-        // SW debug mode for comparison
-        unsigned numIncorrect = 0;
-
-        for (size_t i = 0; i < numRays; ++i) {
-            const BundledOcclRay &occlRay = raysCopy[i];
-            MNRY_ASSERT(occlRay.isValid());
-
-            occlRaysCopy[i] = occlRay;
-
-            mcrt_common::Ray rtRay;
-
-            rtRay.org[0]  = occlRay.mOrigin.x;
-            rtRay.org[1]  = occlRay.mOrigin.y;
-            rtRay.org[2]  = occlRay.mOrigin.z;
-            rtRay.dir[0]  = occlRay.mDir.x;
-            rtRay.dir[1]  = occlRay.mDir.y;
-            rtRay.dir[2]  = occlRay.mDir.z;
-            rtRay.tnear   = occlRay.mMinT;
-            rtRay.tfar    = occlRay.mMaxT;
-            rtRay.time    = occlRay.mTime;
-            rtRay.mask    = scene_rdl2::rdl2::SHADOW;
-            rtRay.geomID  = RT_INVALID_RAY_ID;
-            rtRay.ext.instance0OrLight = static_cast<BundledOcclRayData *>(
-                pbrTls->getListItem(occlRay.mDataPtrHandle, 0))->mLight->getRdlLight();
-
-            //isOccluded[i] = accel->occluded(rtRay);
-            if (isOccluded[i] != accel->occluded(rtRay)) {
-                 numIncorrect++;
-            }
-        }
-
-        if (numIncorrect > 0) {
-            std::cout << "numIncorrect: " << numIncorrect << std::endl;
-        }
-    }
-*/
-
-    // Create the BundledRadiance objects as required based on the occlusion
-    // test results.
     unsigned numRadiancesFilled = 0;
     for (unsigned i = 0; i < numRays; ++i) {
         BundledOcclRay &occlRay = rays[i];
@@ -727,7 +670,7 @@ xpuRayBundleHandler(mcrt_common::ThreadLocalState *tls,
     }
 }
 
-void
+bool
 xpuOcclusionQueryBundleHandler(mcrt_common::ThreadLocalState *tls,
                                unsigned numRays,
                                BundledOcclRay *rays,
@@ -738,24 +681,31 @@ xpuOcclusionQueryBundleHandler(mcrt_common::ThreadLocalState *tls,
 
     EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_OCCL_QUERY_HANDLER);
 
+    const rt::GPUAccelerator *accel = pbrTls->mFs->mGPUAccel;
+    bool succeeded;
+    ++threadsUsingGPU;
+    {
+        EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_GPU_OCCLUSION);
+        succeeded = accel->occluded(tls->mThreadIdx, numRays, gpuRays, rays, sizeof(rays[0]));
+    }
+    --threadsUsingGPU;
+    if (!succeeded) {
+        return false;
+    }
+
     scene_rdl2::alloc::Arena *arena = &tls->mArena;
     SCOPED_MEM(arena);
 
     BundledRadiance *results = arena->allocArray<BundledRadiance>(numRays, CACHE_LINE_SIZE);
-
-    unsigned numRadiancesFilled =
-        computeXPUOcclusionQueriesOnGPU(tls,
-                                        numRays,
-                                        rays,
-                                        gpuRays,
-                                        results,
-                                        threadsUsingGPU);
+    const unsigned char *isOccluded = accel->getOutputOcclusionBuf(tls->mThreadIdx);
+    const unsigned numRadiancesFilled = processGPUOcclusionResults(pbrTls, numRays, rays, isOccluded, results);
 
     MNRY_ASSERT(numRadiancesFilled <= numRays);
 
-    CHECK_CANCELLATION(pbrTls, return);
+    CHECK_CANCELLATION(pbrTls, return true);
 
     pbrTls->addRadianceQueueEntries(numRadiancesFilled, results);
+    return true;
 }
 
 #pragma warning pop
