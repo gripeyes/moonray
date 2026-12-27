@@ -68,6 +68,10 @@ public:
     }
 
 private:
+    virtual void getHitTriangle(const mcrt_common::Ray& ray,
+                                uint32_t id1, uint32_t id2, uint32_t id3,
+                                HitTriangle& triangle) const override;
+
     virtual void getNeighborVertices(int baseFaceId,
                                      int tessFaceId,
                                      int tessFaceVIndex,

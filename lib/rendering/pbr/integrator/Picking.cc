@@ -152,6 +152,7 @@ computeLightContributions(mcrt_common::ThreadLocalState *tls, const Scene* scene
     // will typically be > 1, and would cause the ray differentials to be larger
     // than necessary.
     isect.transferAndComputeDerivatives(tls, &ray, textureFilterScale);
+    geom::applyAutobump(isect, tls, ray, ray, textureFilterScale);
 
     isect.setMediumIor(1.f);
 

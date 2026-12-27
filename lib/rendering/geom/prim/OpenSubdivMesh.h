@@ -199,6 +199,10 @@ private:
                                       float time,
                                       shading::Intersection& intersection) const;
 
+    virtual void getHitTriangle(const mcrt_common::Ray& ray,
+                                uint32_t id1, uint32_t id2, uint32_t id3,
+                                HitTriangle& triangle) const override;
+
     void displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
                       const std::vector<LimitSurfaceSample>& limitSurfaceSamples,
                       const std::vector<DisplacementFootprint>& displacementFootprints,

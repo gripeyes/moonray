@@ -3266,6 +3266,27 @@ OpenSubdivMesh::postIntersect(mcrt_common::ThreadLocalState& tls,
     }
 }
 
+void
+OpenSubdivMesh::getHitTriangle(const mcrt_common::Ray& ray,
+                               uint32_t id1, uint32_t id2, uint32_t id3,
+                               HitTriangle& tri) const
+{
+    tri.mU = ray.u;
+    tri.mV = ray.v;
+    tri.mW = 1.0f - ray.u - ray.v;
+    tri.mIsFirst = tri.mW > 0.0f;
+    if (!tri.mIsFirst) {
+        tri.mU = 1.0f - tri.mU;
+        tri.mV = 1.0f - tri.mV;
+        tri.mW = -tri.mW;
+    }
+    const uint32_t ids[3] = { id1, id2, id3 };
+    for (int i = 0; i < 3; ++i) {
+        tri.mSt[i] = mSurfaceSt(ids[i]);
+        tri.mP[i] = mTessellatedVertices(ids[i]).asVec3f();
+    }
+}
+
 bool
 OpenSubdivMesh::computeIntersectCurvature(const mcrt_common::Ray& ray,
                                           const Intersection& intersection,
@@ -3605,6 +3626,16 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
         int vid3 = mTessellatedIndices[sQuadVertexCount * f + 3];
         vidToFaceId[vid3] = f;
         vidToFVIndex[vid3] = 3;
+    }
+
+    setupAutobump(pRdlLayer, world2render, tessellatedVertexCount, motionSampleCount);
+    if (mAutobump) {
+        for (size_t v = 0; v < tessellatedVertexCount; ++v) {
+            for (size_t t = 0; t < motionSampleCount; ++t) {
+                mAutobump->mP(v, t) = mTessellatedVertices(v, t).asVec3f();
+                mAutobump->mN(v, t) = mSurfaceNormal(v, t);
+            }
+        }
     }
 
     // Displacement of Geometry....

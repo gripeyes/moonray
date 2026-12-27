@@ -158,6 +158,32 @@ void initIntersectionPhase2(shading::Intersection &isect,
     isect.setUseAdaptNormal(true);
 }
 
+bool hasAutobump(const mcrt_common::Ray &hit)
+{
+    return static_cast<const internal::BVHUserData*>(hit.ext.userData)->mPrimitive->hasAutobump();
+}
+
+void applyAutobump(shading::Intersection &isect,
+                   mcrt_common::ThreadLocalState *tls,
+                   const mcrt_common::Ray &hit,
+                   const mcrt_common::RayDifferential &ray,
+                   float textureDiffScale)
+{
+    // a ray without differentials has a footprint too wide to see the detail
+    if (!hasAutobump(hit) || !ray.hasDifferentials() || isect.hasExplicitAttributes()) {
+        return;
+    }
+    const internal::Primitive* primitive =
+        static_cast<const internal::BVHUserData*>(hit.ext.userData)->mPrimitive;
+    scene_rdl2::math::Vec3f normal;
+    if (primitive->computeAutobumpNormal(*tls, hit,
+                                         textureDiffScale * ray.getdPdx(),
+                                         textureDiffScale * ray.getdPdy(),
+                                         isect, normal)) {
+        isect.setN(normal);
+    }
+}
+
 void initIntersectionFull(shading::Intersection &isect,
                           mcrt_common::ThreadLocalState *tls,
                           const mcrt_common::Ray         &ray,

@@ -290,6 +290,7 @@ void shadeBundleHandler(mcrt_common::ThreadLocalState *tls, unsigned numEntries,
             // than necessary.
             isect->transferAndComputeDerivatives(tls, ray,
                 rs->mSubpixel.mTextureDiffScale);
+            geom::applyAutobump(*isect, tls, *ray, *ray, rs->mSubpixel.mTextureDiffScale);
 
             sortedEntries[i].mSortKey = isect->computeShadingSortKey();
 

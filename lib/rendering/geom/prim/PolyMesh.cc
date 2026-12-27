@@ -1111,6 +1111,22 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
     PolygonMesh::VertexBuffer displacementResult(vertexCount,
                                                  motionSampleCount);
 
+    // smooth normal of the surface before displacement
+    auto smoothNormal = [&](size_t v, size_t t) {
+        return displacementNormals ? (*displacementNormals)(v, t).asVec3f() :
+                                     *(const Vec3f*)mPolyMeshCalcNv->getVn(v, t);
+    };
+
+    setupAutobump(pRdlLayer, world2render, vertexCount, motionSampleCount);
+    if (mAutobump) {
+        for (size_t v = 0; v < vertexCount; ++v) {
+            for (size_t t = 0; t < motionSampleCount; ++t) {
+                mAutobump->mP(v, t) = mVertices(v, t).asVec3f();
+                mAutobump->mN(v, t) = smoothNormal(v, t);
+            }
+        }
+    }
+
     tbb::blocked_range<size_t> range = tbb::blocked_range<size_t>(0, vertexCount);
 
     tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
@@ -1144,15 +1160,10 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
                 Vec3f p3 = mVertices(vid3, t);
 
 
-                // smooth normal of the surface before displacement
-                const Vec3f normal = displacementNormals ?
-                    (*displacementNormals)(vid, t).asVec3f() :
-                    *(const Vec3f*)mPolyMeshCalcNv->getVn(vid, t);
-
                 Vec3f dpdst[2];
                 if (!computeTrianglePartialDerivatives(
                     p1, p2, p3, st1, st2, st3, dpdst)) {
-                    scene_rdl2::math::ReferenceFrame frame(normal);
+                    scene_rdl2::math::ReferenceFrame frame(smoothNormal(vid, t));
                     dpdst[0] = frame.getX();
                     dpdst[1] = frame.getY();
                 }
@@ -1161,7 +1172,7 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
 
                 const Vec3f displace = evalMeshDisplacement(
                     tls, displacement, pRdlLayer, assignmentId,
-                    { mVertices(vid, t), normal, dpdst[0], dpdst[1], st, dSt0, dSt1 },
+                    { mVertices(vid, t), smoothNormal(vid, t), dpdst[0], dpdst[1], st, dSt0, dSt1 },
                     getIsReference() ? &world2render : nullptr,
                     getIsReference() ? &render2world : nullptr,
                     [&](Intersection& isect) {
