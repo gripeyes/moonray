@@ -9,6 +9,7 @@
 #include "PolyMesh.h"
 
 #include <moonray/rendering/geom/prim/GeomTLState.h>
+#include <moonray/rendering/geom/prim/MeshDisplacement.h>
 #include <moonray/rendering/geom/prim/MeshTessellationUtil.h>
 #include <moonray/rendering/shading/AttributeKey.h>
 #include <moonray/rendering/shading/Attributes.h>
@@ -98,6 +99,8 @@ PolyMesh::tessellate(const TessellationParams& tessellationParams,
     size_t baseVertexCount = mVertices.size();
 
     const scene_rdl2::rdl2::Layer* pRdlLayer = tessellationParams.mRdlLayer;
+    // smooth normals to displace a tessellated mesh along
+    PolygonMesh::VertexBuffer displacementNormals;
     if (shouldTessellate(tessellationParams.mEnableDisplacement, pRdlLayer)) {
 
         PolyTopologyIdLookup topologyIdLookup(mVertices.size(),
@@ -158,7 +161,19 @@ PolyMesh::tessellate(const TessellationParams& tessellationParams,
                                                                              mIndices,
                                                                              surfaceSamples);
 
-        stats.mMemoryUsed += tessellatedVertices.size() * sizeof(Vec3fa);
+        // The tessellated mesh still has the flat faces of the base mesh, so
+        // interpolate the smooth normals of the base mesh over them.
+        displacementNormals = generateVertexBuffer(computeSmoothNormals(mVertices, mIndices),
+                                                   mIndices,
+                                                   surfaceSamples);
+        for (size_t v = 0; v < displacementNormals.size(); ++v) {
+            for (size_t t = 0; t < displacementNormals.get_time_steps(); ++t) {
+                const Vec3f n = normalize(displacementNormals(v, t).asVec3f());
+                displacementNormals(v, t) = Vec3fa(isFinite(n) ? n : Vec3f(0, 0, 1), 0.f);
+            }
+        }
+
+        stats.mMemoryUsed += 2 * tessellatedVertices.size() * sizeof(Vec3fa);
 
         mBaseIndices = std::move(mIndices);
         mIndices = std::move(tessellatedIndices);
@@ -174,7 +189,8 @@ PolyMesh::tessellate(const TessellationParams& tessellationParams,
                               tessellationParams.mEnableDisplacement,
                               tessellationParams.mFastGeomUpdate,
                               tessellationParams.mIsBaking,
-                              tessellationParams.mWorld2Render);
+                              tessellationParams.mWorld2Render,
+                              mIsTessellated ? &displacementNormals : nullptr);
 
     // reverse normals reverses orientation and negates normals
     if (mIsNormalReversed) {
@@ -722,6 +738,26 @@ PolyMesh::setupRecomputeVertexNormals(bool fixInvalid)
     }
 }
 
+PolygonMesh::VertexBuffer
+PolyMesh::computeSmoothNormals(const PolygonMesh::VertexBuffer& vertices,
+                               const PolygonMesh::IndexBuffer& indices) const
+{
+    std::unique_ptr<PolyMeshCalcNv> calcNv;
+    if (getBaseFaceType() == MeshIndexType::QUAD) {
+        calcNv.reset(new QuadMeshCalcNv(true));
+    } else {
+        calcNv.reset(new TriMeshCalcNv(true));
+    }
+    calcNv->set(vertices, indices);
+    PolygonMesh::VertexBuffer normals(vertices.size(), vertices.get_time_steps());
+    for (size_t v = 0; v < vertices.size(); ++v) {
+        for (size_t t = 0; t < vertices.get_time_steps(); ++t) {
+            normals(v, t) = Vec3fa(*(const Vec3f*)calcNv->getVn(v, t), 0.f);
+        }
+    }
+    return normals;
+}
+
 void
 PolyMesh::recomputeVertexNormals()
 {
@@ -946,7 +982,8 @@ PolyMesh::initAttributesAndDisplace(const scene_rdl2::rdl2::Layer *pRdlLayer,
                                     bool enableDisplacement,
                                     bool realtimeMode,
                                     bool isBaking,
-                                    const scene_rdl2::math::Mat4d& world2render)
+                                    const scene_rdl2::math::Mat4d& world2render,
+                                    const PolygonMesh::VertexBuffer* displacementNormals)
 {
     auto& primitiveAttributeTable = mPolyMeshData->mPrimitiveAttributeTable;
     MeshIndexType baseFaceType = getBaseFaceType();
@@ -1014,7 +1051,7 @@ PolyMesh::initAttributesAndDisplace(const scene_rdl2::rdl2::Layer *pRdlLayer,
     }
 
     if (hasDisplacement) {
-        displaceMesh(pRdlLayer, world2render);
+        displaceMesh(pRdlLayer, world2render, displacementNormals);
     }
 
     // if it's not real time mode, we don't need the smooth normal utility
@@ -1032,8 +1069,11 @@ PolyMesh::initAttributesAndDisplace(const scene_rdl2::rdl2::Layer *pRdlLayer,
 
 void
 PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
-                       const scene_rdl2::math::Mat4d& world2render)
+                       const scene_rdl2::math::Mat4d& world2render,
+                       const PolygonMesh::VertexBuffer* displacementNormals)
 {
+    const scene_rdl2::math::Mat4d render2world = world2render.inverse();
+
     struct VertexToDisplace {
         VertexToDisplace(): mAssignmentId(-1), mFaceId(0), mVIndex(0)
         {}
@@ -1076,8 +1116,6 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
     tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
 
         mcrt_common::ThreadLocalState *tls = mcrt_common::getFrameUpdateTLS();
-        shading::TLState *shadingTls = MNRY_VERIFY(tls->mShadingTls.get());
-        Intersection isect;
 
         for (size_t v = r.begin(); v < r.end(); ++v) {
             int assignmentId = toDisplace[v].mAssignmentId;
@@ -1086,14 +1124,6 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
             }
 
             const scene_rdl2::rdl2::Displacement* displacement = pRdlLayer->lookupDisplacement(assignmentId);
-            const scene_rdl2::rdl2::Geometry* geometry = pRdlLayer->lookupGeomAndPart(assignmentId).first;
-
-            // get primitive attribute table
-            const AttributeTable* table = nullptr;
-            if (displacement->hasExtension()) {
-                const shading::RootShader& rootShader = displacement->get<shading::RootShader>();
-                table = rootShader.getAttributeTable();
-            }
 
             int tessFaceId = toDisplace[v].mFaceId;
             int baseFaceId = getBaseFaceId(tessFaceId);
@@ -1109,20 +1139,15 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
                                 st, st1, st2, st3);
 
             for (size_t t = 0; t < motionSampleCount; ++t) {
-                Vec3f position = mVertices(vid, t);
                 Vec3f p1 = mVertices(vid1, t);
                 Vec3f p2 = mVertices(vid2, t);
                 Vec3f p3 = mVertices(vid3, t);
 
 
-                Vec3f normal = scene_rdl2::math::normalize(scene_rdl2::math::cross(p2 - p1,
-                                                                                   p3 - p1));
-
-                // degenerated surface, assign a valid but meaningless
-                // value as fallback
-                if (!scene_rdl2::math::isFinite(normal)) {
-                    normal = Vec3f(0, 0, 1);
-                }
+                // smooth normal of the surface before displacement
+                const Vec3f normal = displacementNormals ?
+                    (*displacementNormals)(vid, t).asVec3f() :
+                    *(const Vec3f*)mPolyMeshCalcNv->getVn(vid, t);
 
                 Vec3f dpdst[2];
                 if (!computeTrianglePartialDerivatives(
@@ -1134,38 +1159,14 @@ PolyMesh::displaceMesh(const scene_rdl2::rdl2::Layer* pRdlLayer,
                 Vec2f dSt0 = 0.5f * (st2 - st1);
                 Vec2f dSt1 = 0.5f * (st3 - st1);
 
-                if (getIsReference()) {
-                    // If this primitive is referenced by another geometry (i.e. instancing)
-                    // then these attributes are given to us in local/object space.   Our
-                    // shaders expect all State attributes to be given in render space
-                    // so we transform them here by world2render.   The local2world transform
-                    // is assumed to be identity for references.
-                    position = scene_rdl2::math::transformPoint(world2render, position);
-                    dpdst[0] = scene_rdl2::math::transformVector(world2render, dpdst[0]);
-                    dpdst[1] = scene_rdl2::math::transformVector(world2render, dpdst[1]);
-                }
-
-                isect.initDisplacement(tls,
-                                       table,
-                                       geometry,
-                                       pRdlLayer,
-                                       assignmentId,
-                                       position,
-                                       normal,
-                                       dpdst[0], dpdst[1],
-                                       st,
-                                       dSt0[0], dSt1[0],
-                                       dSt0[1], dSt1[1]);
-
-                fillDisplacementAttributes(tessFaceId,
-                                           vIndex,
-                                           isect);
-
-                Vec3f displace;
-                shading::displace(displacement,
-                                  shadingTls,
-                                  shading::State(&isect),
-                                  &displace);
+                const Vec3f displace = evalMeshDisplacement(
+                    tls, displacement, pRdlLayer, assignmentId,
+                    { mVertices(vid, t), normal, dpdst[0], dpdst[1], st, dSt0, dSt1 },
+                    getIsReference() ? &world2render : nullptr,
+                    getIsReference() ? &render2world : nullptr,
+                    [&](Intersection& isect) {
+                        fillDisplacementAttributes(tessFaceId, vIndex, isect);
+                    });
 
                 // can't add this result directly to vertex buffer here...
                 // otherwise it will cause wrong dpds/dpdt calculation since

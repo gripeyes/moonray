@@ -239,7 +239,11 @@ protected:
                                    bool enableDisplacement,
                                    bool realtimeMode,
                                    bool isBaking,
-                                   const scene_rdl2::math::Mat4d& world2render);
+                                   const scene_rdl2::math::Mat4d& world2render,
+                                   const PolygonMesh::VertexBuffer* displacementNormals);
+
+    PolygonMesh::VertexBuffer computeSmoothNormals(const PolygonMesh::VertexBuffer& vertices,
+                                                   const PolygonMesh::IndexBuffer& indices) const;
 
     template <typename T> T
     getFaceVaryingAttribute(shading::TypedAttributeKey<T> key,
@@ -292,8 +296,11 @@ protected:
         }
     }
 
+    // displacementNormals are the smooth normals of a tessellated mesh. Without
+    // them the smooth vertex normals of the mesh itself are used.
     void displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
-                      const scene_rdl2::math::Mat4d& world2render);
+                      const scene_rdl2::math::Mat4d& world2render,
+                      const PolygonMesh::VertexBuffer* displacementNormals);
 
     // helper for displaceMesh to query:
     // for a tessellated vertex with face id tessFaceId and
