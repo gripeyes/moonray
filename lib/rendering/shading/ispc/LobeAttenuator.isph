@@ -74,6 +74,12 @@ void VelvetAttenuator_init(
         const varying VelvetBRDF& velvet,
         varying float weight);
 
+// A microflake layer brings its own transmission
+void VelvetAttenuator_setTransmission(
+        varying VelvetAttenuator * uniform attenuator,
+        varying float weight,
+        const varying Color& transmission);
+
 // For lobes following clearcoat lobes
 struct ClearcoatAttenuator
 {

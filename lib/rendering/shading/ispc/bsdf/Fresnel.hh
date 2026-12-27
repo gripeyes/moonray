@@ -36,7 +36,9 @@
 
 #define ONE_MINUS_VELVET_FRESNEL_MEMBERS                \
     HVD_MEMBER(float, mRoughness);                            \
-    HVD_MEMBER(int, mUseLtc)
+    HVD_MEMBER(int, mUseLtc);                                 \
+    HVD_MEMBER(int, mUseTransmission);                        \
+    HVD_MEMBER(HVD_NAMESPACE(scene_rdl2::math, Color), mTransmission)
 
 #define ONE_MINUS_ROUGH_FRESNEL_MEMBERS                             \
     HVD_REAL_PTR(const Fresnel *, mTopFresnel);                     \

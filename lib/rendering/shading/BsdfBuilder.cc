@@ -2194,7 +2194,13 @@ public:
                     component.getRoughness(),
                     component.getColor());
 
-        if (component.getUseLtc()) {
+        const bool microflake = component.getStructure() != VelvetBRDF::SHEEN;
+        scene_rdl2::math::Color transmission = scene_rdl2::math::sWhite;
+        if (microflake) {
+            transmission = static_cast<FabricVelvetBsdfLobe*>(lobe)->setMicroflake(
+                    component.getStructure() == VelvetBRDF::THREADS, component.getRoughness(),
+                    component.getDensity(), component.getTangent(), mState.getWo());
+        } else if (component.getUseLtc()) {
             static_cast<FabricVelvetBsdfLobe*>(lobe)->setLtcRoughness(component.getRoughness());
         }
 
@@ -2213,7 +2219,13 @@ public:
         }
 
         if (isOver(combineBehavior)) {
-            VelvetAttenuator * atten = mTls->mArena->allocWithArgs<VelvetAttenuator>(
+            VelvetAttenuator * atten = microflake ?
+                mTls->mArena->allocWithArgs<VelvetAttenuator>(
+                    mTls->mArena,
+                    component,
+                    weight,
+                    transmission) :
+                mTls->mArena->allocWithArgs<VelvetAttenuator>(
                     mTls->mArena,
                     component,
                     weight);

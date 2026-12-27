@@ -186,6 +186,17 @@ public:
         mOneMinusFresnel->setWeight(weight);
     }
 
+    VelvetAttenuator(scene_rdl2::alloc::Arena *arena,
+                     const VelvetBRDF& velvet,
+                     float weight,
+                     const scene_rdl2::math::Color& transmission) :
+        LobeAttenuator(velvet.getN())
+    {
+        mOneMinusFresnel =
+            arena->allocWithArgs<OneMinusVelvetFresnel>(velvet.getRoughness(), transmission);
+        mOneMinusFresnel->setWeight(weight);
+    }
+
     VelvetAttenuator(const VelvetAttenuator& other) =delete;
     VelvetAttenuator& operator=(const VelvetAttenuator& other) =delete;
 

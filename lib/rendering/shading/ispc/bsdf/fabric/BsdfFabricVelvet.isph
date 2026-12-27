@@ -4,6 +4,8 @@
 /// @file BsdfFabricVelvet.isph
 #pragma once
 
+#include <moonray/rendering/shading/bsdf/Microflake.h>
+
 #include <moonray/rendering/shading/ispc/bsdf/Bsdf.isph>
 #include <moonray/rendering/shading/ispc/bsdf/BsdfSlice.isph>
 
@@ -26,6 +28,10 @@ struct FabricVelvetBsdfLobe
     BSDF_LOBE_BASE;
     varying ReferenceFrame mFrame;
     varying bool mUseLtc;
+    varying bool mUseMicroflake;
+    varying Microflake mFlake;
+    varying MicroflakeResponse mResponse;
+    varying float mPick;    // chance of sampling a flake instead of the diffuse part
     varying float mRoughness;
     varying float mSpecularExponent;
     varying Color mColor;
@@ -68,6 +74,15 @@ uniform bool
 FabricVelvetBsdfLobe_getProperty(const varying BsdfLobe * uniform lobe,
                                  uniform BsdfLobeProperty property,
                                  varying float * uniform dest);
+
+/// @brief replace the sheen with a layer of flakes or threads, returns the weight of the lobes below it
+varying Color
+FabricVelvetBsdfLobe_setMicroflake(varying FabricVelvetBsdfLobe * uniform lobe,
+                                   const varying bool threads,
+                                   const varying float roughness,
+                                   const varying float density,
+                                   const varying Vec3f &tangent,
+                                   const varying Vec3f &wo);
 
 /// @brief allocate and add a diffuse fabric lobe to a bsdf
 void

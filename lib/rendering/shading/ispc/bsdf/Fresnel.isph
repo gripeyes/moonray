@@ -1113,6 +1113,9 @@ OneMinusVelvetFresnel_eval(const varying Fresnel * uniform fresnel,
     const varying OneMinusVelvetFresnel * uniform oms =
         (const varying OneMinusVelvetFresnel * uniform) fresnel;
 
+    if (oms->mUseTransmission != 0) {
+        return sWhite - oms->mWeight * (sWhite - oms->mTransmission);
+    }
     if (oms->mUseLtc != 0) {
         return Color_ctor(1.f - oms->mWeight * ltcAlbedo(nDotWo, oms->mRoughness));
     }
@@ -1174,6 +1177,8 @@ OneMinusVelvetFresnel_init(varying OneMinusVelvetFresnel * uniform fresnel,
                  weight);
 
     fresnel->mUseLtc = 0;
+    fresnel->mUseTransmission = 0;
+    fresnel->mTransmission = sWhite;
     fresnel->mRoughness = roughness;
 }
 

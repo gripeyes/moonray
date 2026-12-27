@@ -411,7 +411,13 @@ class OneMinusVelvetFresnel : public Fresnel
 public:
     OneMinusVelvetFresnel(const float roughness, bool useLtc = false) :
         Fresnel(PROPERTY_ROUGHNESS),
-        mRoughness(roughness), mUseLtc(useLtc)
+        mRoughness(roughness), mUseLtc(useLtc), mUseTransmission(0), mTransmission(scene_rdl2::math::sWhite)
+        {  }
+
+    // A microflake layer knows its transmission for the current view.
+    explicit OneMinusVelvetFresnel(const float roughness, const scene_rdl2::math::Color& transmission) :
+        Fresnel(PROPERTY_ROUGHNESS),
+        mRoughness(roughness), mUseLtc(0), mUseTransmission(1), mTransmission(transmission)
         {  }
 
     OneMinusVelvetFresnel(scene_rdl2::alloc::Arena *arena,
@@ -421,10 +427,17 @@ public:
     {
         mRoughness = fresnelv->mRoughness[lane];
         mUseLtc = fresnelv->mUseLtc[lane];
+        mUseTransmission = fresnelv->mUseTransmission[lane];
+        mTransmission = scene_rdl2::math::Color(fresnelv->mTransmission.r[lane],
+                                                fresnelv->mTransmission.g[lane],
+                                                fresnelv->mTransmission.b[lane]);
     }
 
     finline scene_rdl2::math::Color eval(float cosThetaWo) const override
     {
+        if (mUseTransmission) {
+            return scene_rdl2::math::sWhite - mWeight * (scene_rdl2::math::sWhite - mTransmission);
+        }
         if (mUseLtc) {
             return scene_rdl2::math::Color(1.f - mWeight * ltcAlbedo(cosThetaWo, mRoughness));
         }

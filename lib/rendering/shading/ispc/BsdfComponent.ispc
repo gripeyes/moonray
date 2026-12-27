@@ -854,6 +854,9 @@ VelvetBRDF_init(
     me.mRoughness           = roughness;
     me.mColor               = color;
     me.mUseLtc = false;
+    me.mStructure = 0;
+    me.mDensity = 1.f;
+    me.mTangent = Vec3f_ctor(1.f, 0.f, 0.f);
     me.mUseAbsorbingFibers  = useAbsorbingFibers;
     me.mIridescence         = iridescence;
 }
