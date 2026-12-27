@@ -35,6 +35,7 @@
 #include <moonray/rendering/shading/bsdf/Fresnel.h>
 #include <moonray/rendering/shading/bssrdf/Bssrdf.h>
 #include <moonray/rendering/shading/bssrdf/VolumeSubsurface.h>
+#include <moonray/rendering/shading/WalkInterior.h>
 #include <moonray/rendering/shading/Material.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 
@@ -1264,6 +1265,12 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         }
     }
     const VolumePhase phase(g);
+    // The state of the entry point, moved to where the walk scatters.
+    const shading::WalkInterior* interior = controlled ? volumeSubsurface.getWalkInterior() : nullptr;
+    Intersection interiorHit;
+    if (interior) {
+        interiorHit = isect;
+    }
     const scene_rdl2::math::Color sigmaS = sigmaT * albedo;
 
     // Dwivedi Sampling Params
@@ -1352,6 +1359,12 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
             SequenceType::BssrdfGlobal,
             SequenceType::VolumeScattering,
             s, sssSampleID));
+        // sample sequence for telling real from null collisions
+        IntegratorSample1D collisionSamples(SequenceIDIntegrator(
+            sp.mPixel, sp.mSubpixelIndex,
+            SequenceType::BssrdfLocalChannel,
+            SequenceType::VolumePhase,
+            s, sssSampleID));
 #if 0
         // NOT using RR at the moment
         // sample sequence for russian roulette
@@ -1366,6 +1379,7 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
             directionSamples.setUsePseudoRandom(true);
             channelSamples.setUsePseudoRandom(true);
             distanceSamples.setUsePseudoRandom(true);
+            collisionSamples.setUsePseudoRandom(true);
         }
         // setup initial path throughput
         scene_rdl2::math::Color pt = volumeSubsurface.getScale() * pv.pathThroughput *
@@ -1732,7 +1746,29 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                                       channelSamplingWeights.g * density.g +
                                       channelSamplingWeights.b * density.b;
                     if (!(pdf > 0.f)) { pt = scene_rdl2::math::sBlack; break; }
-                    pt *= (density * albedo) / pdf;
+                    if (interior) {
+                        SCOPED_MEM(arena);
+                        shading::TLState* shadingTls = pbrTls->mTopLevelTls->mShadingTls.get();
+                        interiorHit.setP(org);
+                        const shading::State state(&interiorHit);
+                        pt *= density / pdf;
+                        // The medium is nowhere denser than sigmaT. Where it is
+                        // thinner some collisions are null and the ray goes on.
+                        // The density is the same for all channels, so this
+                        // needs no weight.
+                        float uCollision;
+                        collisionSamples.getSample(&uCollision, pv.nonMirrorDepth);
+                        if (uCollision >= interior->density(shadingTls, state)) {
+                            continue;
+                        }
+                        const scene_rdl2::math::Color color =
+                            volumeSubsurface.getScatteringColor() * interior->color(shadingTls, state);
+                        for (int c = 0; c < 3; ++c) {
+                            pt[c] *= walkSingleAlbedo(color[c], g, mode == 2);
+                        }
+                    } else {
+                        pt *= (density * albedo) / pdf;
+                    }
                     directionSamples.getSample(&uDir[0], pv.nonMirrorDepth);
                     dir = phase.sample(-sssRay.dir, uDir[0], uDir[1]);
                     continue;

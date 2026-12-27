@@ -21,6 +21,8 @@ namespace shading {
 
 ISPC_UTIL_TYPEDEF_STRUCT(VolumeSubsurface, VolumeSubsurfacev);
 
+struct WalkInterior;
+
 
 /// VolumeSubsurface is a bssrdf/bsdf like shading time allocated object
 /// storing volume coefficients for path trace subsurface scattering
@@ -41,6 +43,9 @@ public:
         mScatteringColor = albedo;
         mScatteringRadius = distanceMm;
     }
+    // null if the medium is uniform
+    void setWalkInterior(const WalkInterior* interior) { mWalkInterior = interior; }
+    const WalkInterior* getWalkInterior() const { return mWalkInterior; }
     int getWalkMode() const { return mWalkMode; }
     float getAnisotropy() const { return mAnisotropy; }
     float getExitIor() const { return mExitIor; }
@@ -166,6 +171,7 @@ private:
     float mAnisotropy = 0.f;
     float mExitIor = 1.f;
     float mExitRoughness = 0.f;
+    const WalkInterior* mWalkInterior = nullptr;
     // user specified albedo color
     // (the multiple scattering integration result on semi-infinite slab case)
     scene_rdl2::math::Color mScatteringColor;

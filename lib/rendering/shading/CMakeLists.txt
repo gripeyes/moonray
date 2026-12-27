@@ -103,6 +103,7 @@ set_property(TARGET ${component}
         TextureColorManagement.h
         UdimTexture.h
         Util.h
+        WalkInterior.h
         Xform.h
 )
 
