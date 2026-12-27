@@ -467,7 +467,7 @@ inline scene_rdl2::math::Color
 evalFilmResponse(const float* table, float cosTheta)
 {
     using namespace scene_rdl2::math;
-    const float position = clamp(abs(cosTheta), 0.0f, 1.0f) * FRESNEL_FILM_INTERVALS;
+    const float position = clamp(std::abs(cosTheta), 0.0f, 1.0f) * FRESNEL_FILM_INTERVALS;
     const int lower = min(static_cast<int>(position), FRESNEL_FILM_INTERVALS - 1);
     const float* sample = table + 3 * lower;
     return lerp(Color(sample[0], sample[1], sample[2]),

@@ -2754,7 +2754,8 @@ BsdfBuilder_applyLayerTransmission(varying BsdfBuilder& builder, const varying C
 void
 BsdfBuilder_setFilmResponse(varying BsdfBuilder& builder, varying intptr_t address)
 {
-    builder.mImpl->mFilmResponse = address;
+    varying BsdfBuilderImpl& me = *builder.mImpl;
+    me.mFilmResponse = address;
 }
 
 void
