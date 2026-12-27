@@ -378,8 +378,10 @@ DiskLight_eval(const uniform Light * uniform li, uniform ShadingTLState * unifor
 
     if (light->mEmissionFocus >= 0.f) {
         const Vec3f d = LocalParamLight_xformVectorRender2LocalRot(lpl, wi, time);
-        radiance = radiance * areaEmissionWeight(d.x, d.y, d.z, light->mEmissionFocus,
-                                                  light->mConeAngle, light->mConeSoftness);
+        float tintWeight;
+        const float white = areaEmissionWeight(d.x, d.y, d.z, light->mEmissionFocus,
+                                                light->mConeAngle, light->mConeSoftness, tintWeight);
+        radiance = radiance * (Color_ctor(white) + light->mFocusTint * tintWeight);
     } else if (light->mSpread < 1.f) {
         // modify radiance as if it were physically blocked by an eggcrate light filter.
         Vec3f localWi = LocalParamLight_xformVectorRender2LocalRot(lpl, wi, time);

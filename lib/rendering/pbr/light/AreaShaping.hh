@@ -10,7 +10,8 @@ namespace pbr {
 // Local unit direction. Sidedness has already been tested by the light.
 // The sampling proposal may include points where this weight is zero.
 static inline float
-areaEmissionWeight(float x, float y, float z, float focus, float angle, float softness)
+areaEmissionWeight(float x, float y, float z, float focus, float angle, float softness,
+                   float& tintWeight)
 {
 #ifndef ISPC
     using std::abs;
@@ -20,13 +21,16 @@ areaEmissionWeight(float x, float y, float z, float focus, float angle, float so
 #endif
     const float cosine = abs(z) > 1.0f ? 1.0f : abs(z);
     const float weight = focus > 0.0f ? pow(cosine, focus) : 1.0f;
-    if (angle <= 0.0f) return 0.0f;
+    // UsdLux interpolates from focus tint to white. Both terms share the cone.
+    tintWeight = 1.0f - weight;
+    if (angle <= 0.0f) { tintWeight = 0.0f; return 0.0f; }
     if (angle >= 1.57079632679f && softness == 0.0f) return weight;
     const float theta = atan2(sqrt(x*x + y*y), cosine);
-    if (theta > angle) return 0.0f;
+    if (theta > angle) { tintWeight = 0.0f; return 0.0f; }
     const float width = angle * softness;
     if (width <= 0.0f || theta <= angle - width) return weight;
     const float t = (angle - theta) / width;
+    tintWeight = tintWeight * t * t * (3.0f - 2.0f * t);
     return weight * t * t * (3.0f - 2.0f * t);
 }
 

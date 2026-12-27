@@ -246,6 +246,7 @@ enum LightSidednessType
     HUD_MEMBER(float, mEmissionFocus);                          \
     HUD_MEMBER(float, mConeAngle);                              \
     HUD_MEMBER(float, mConeSoftness);                           \
+    HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mFocusTint);                           \
     HUD_MEMBER(float, mTanSpreadTheta);                         \
     /* cached plane at rayTime = 0 */                           \
     HUD_MEMBER(Plane, mRenderPlane)
@@ -258,6 +259,7 @@ enum LightSidednessType
     HUD_VALIDATE(DiskLight, mEmissionFocus);        \
     HUD_VALIDATE(DiskLight, mConeAngle);            \
     HUD_VALIDATE(DiskLight, mConeSoftness);         \
+    HUD_VALIDATE(DiskLight, mFocusTint);         \
     HUD_VALIDATE(DiskLight, mTanSpreadTheta);       \
     HUD_VALIDATE(DiskLight, mRenderPlane);          \
     HUD_END_VALIDATION
@@ -367,6 +369,7 @@ enum LightSidednessType
     HUD_MEMBER(float, mEmissionFocus);              \
     HUD_MEMBER(float, mConeAngle);                  \
     HUD_MEMBER(float, mConeSoftness);               \
+    HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mFocusTint);               \
     HUD_MEMBER(float, mTanSpreadTheta);             \
                                                     \
     /* Used in canIlluminate() */                   \
@@ -385,6 +388,7 @@ enum LightSidednessType
     HUD_VALIDATE(RectLight, mEmissionFocus);        \
     HUD_VALIDATE(RectLight, mConeAngle);            \
     HUD_VALIDATE(RectLight, mConeSoftness);         \
+    HUD_VALIDATE(RectLight, mFocusTint);         \
     HUD_VALIDATE(RectLight, mTanSpreadTheta);       \
     HUD_VALIDATE(RectLight, mRenderPlane);          \
     HUD_VALIDATE(RectLight, mRenderCorners);        \
