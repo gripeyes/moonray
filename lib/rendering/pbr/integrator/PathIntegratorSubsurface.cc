@@ -1425,7 +1425,11 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
         // https://link.springer.com/content/pdf/10.1007%2F978-1-4842-4427-2_6.pdf has more insight on this
         // TODO: do the random walk in volumesubsurface space so we can reduce precision loss even further when camera is 
         // far away. this involves generating a BVH with just the volume subsurface at render prep time.   
-        const float walkEpsilon = scene_rdl2::math::min(rayEpsilon, offsetLimit);
+        // A dense medium asks for a smaller offset than the position can
+        // represent. The walk would then start on either side of the surface.
+        const scene_rdl2::math::Vec3f absP = scene_rdl2::math::abs(isect.getP());
+        const float offsetFloor = controlled ? 1e-6f * scene_rdl2::math::max(absP.x, absP.y, absP.z) : 0.f;
+        const float walkEpsilon = scene_rdl2::math::min(rayEpsilon, scene_rdl2::math::max(offsetLimit, offsetFloor));
         scene_rdl2::math::Vec3f org = isect.getP() - isect.getNg() * walkEpsilon;
         bool reachSurface = false;
         scene_rdl2::math::Vec3f pOut, nOut;
