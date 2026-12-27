@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "Light.h"
+#include "IesProfile.h"
 #include <moonray/rendering/pbr/core/Util.h>
 #include <moonray/rendering/pbr/lightfilter/LightFilter.h>
 #include <moonray/rendering/pbr/light/Light_ispc_stubs.h>
@@ -50,6 +51,8 @@ Light::Light(const scene_rdl2::rdl2::Light* rdlLight) :
     mDirection(zero),
     mRadiance(zero),
     mTextureFallbackColor(sWhite),
+    mIesData(nullptr), mIesDistribution(nullptr), mIesPath(nullptr),
+    mIesDensity(0.f), mIesNormalized(0),
     mDistribution(nullptr),
     mDistributionMapping(Distribution2D::Mapping::NONE),
     mLabelId(-1),
@@ -95,6 +98,39 @@ Light::getBounds() const
 void
 Light::updateVisibilityFlags()
 {
+    // Keep an unchanged profile across transform edits. Removing the asset
+    // releases both tables before the next render pass.
+    if (mRdlLight->getSceneClass().hasAttribute("use_ies")) {
+        const auto& file = mRdlLight->get<rdl2::String>("ies_file");
+        const float scale = mRdlLight->get<rdl2::Float>("ies_angle_scale");
+        const bool normalize = mRdlLight->get<rdl2::Bool>("ies_normalize");
+        const bool enabled = mRdlLight->get<rdl2::Bool>("use_ies") && !file.empty();
+        if (mIesData && (!enabled || file != *mIesPath || mIesData[3] != scale || normalize != mIesNormalized)) {
+            delete[] mIesData;
+            delete mIesDistribution;
+            delete mIesPath;
+            mIesData = nullptr;
+            mIesDistribution = nullptr;
+            mIesPath = nullptr;
+        }
+        if (enabled && !mIesData) {
+            try {
+                IesProfile profile;
+                profile.load(file, scale, normalize);
+                constexpr int width = 256, height = 256;
+                auto dist = std::make_unique<Distribution2D>(width, height);
+                mIesDensity = profile.tabulate(*dist, width, height);
+                if (mIesDensity > 0.f) mIesDistribution = dist.release();
+                mIesNormalized = normalize;
+                mIesPath = new std::string(file);
+                mIesData = new float[profile.data().size()];
+                std::copy(profile.data().begin(), profile.data().end(), mIesData);
+            } catch (const std::runtime_error& e) {
+                mRdlLight->warn(e.what(), " — ignoring photometric profile");
+            }
+        }
+    }
+
     // visible in camera flag
     VisibleInCamera visible = static_cast<VisibleInCamera>(
                     mRdlLight->get(scene_rdl2::rdl2::Light::sVisibleInCameraKey));

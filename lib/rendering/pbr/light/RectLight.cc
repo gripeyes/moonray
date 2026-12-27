@@ -4,6 +4,7 @@
 
 #include "AreaShaping.hh"
 #include "RectLight.h"
+#include "IesSampling.hh"
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/core/RayState.h>
 #include <moonray/rendering/pbr/core/Util.h>
@@ -407,9 +408,20 @@ RectLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
 }
 
 bool
-RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f& r,
+RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random,
         Vec3f &wi, LightIntersection &isect, float rayDirFootprint) const
 {
+    Vec3f r = random;
+    if (mIesDistribution) {
+        const Vec3f delta = getPosition(time) - p;
+        Vec3f localDir;
+        if (iesSample(mIesDistribution, iesProbability(mIesDensity, mArea, dot(delta, delta)), r, localDir)) {
+            wi = -xformVectorLocal2RenderRot(localDir, time);
+            if (n && dot(*n, wi) < sEpsilon) return false;
+            return intersect(p, n, wi, time, 1.e30f, isect);
+        }
+    }
+
     MNRY_ASSERT(mOn);
 
     // We don't cast light on points behind the light. Also we can't always
@@ -566,6 +578,14 @@ RectLight::eval(mcrt_common::ThreadLocalState* tls, const Vec3f &wi, const Vec3f
         *pdf *= areaToSolidAngleScale(wi, isect.N, isect.distance);
     }
 
+    if (mIesData) {
+        const Vec3f outgoing = xformVectorRender2LocalRot(-wi, time);
+        radiance = radiance * iesLookup(mIesData, outgoing.x, -outgoing.y, outgoing.z);
+        if (pdf) {
+            const Vec3f delta = getPosition(time) - p;
+            *pdf = iesPdf(mIesDistribution, iesProbability(mIesDensity, mArea, dot(delta, delta)), outgoing, *pdf);
+        }
+    }
     return radiance;
 }
 

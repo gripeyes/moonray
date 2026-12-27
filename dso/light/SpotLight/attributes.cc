@@ -19,7 +19,26 @@ RDL2_DSO_ATTR_DECLARE
     rdl2::AttributeKey<rdl2::Float>     attrBlackLevel;
     DECLARE_ATTR_KEYS_CLEAR_RADIUS
 
+    rdl2::AttributeKey<rdl2::Bool> attrUseIes;
+    rdl2::AttributeKey<rdl2::String> attrIesFile;
+    rdl2::AttributeKey<rdl2::Float> attrIesAngleScale;
+    rdl2::AttributeKey<rdl2::Bool> attrIesNormalize;
+
 RDL2_DSO_ATTR_DEFINE(rdl2::Light)
+
+    attrUseIes = sceneClass.declareAttribute<rdl2::Bool>("use_ies", false);
+    sceneClass.setMetadata(attrUseIes, "comment", "Apply a directional photometric profile.");
+    sceneClass.setGroup("Properties", attrUseIes);
+    attrIesFile = sceneClass.declareAttribute<rdl2::String>("ies_file", "", rdl2::FLAGS_FILENAME);
+    sceneClass.setMetadata(attrIesFile, "comment", "LM-63 photometry file.");
+    sceneClass.setGroup("Properties", attrIesFile);
+    attrIesAngleScale = sceneClass.declareAttribute<rdl2::Float>("ies_angle_scale", 0.f);
+    sceneClass.setMetadata(attrIesAngleScale, "comment", "Scale polar angles from the forward or reverse pole. Zero preserves the file.");
+    sceneClass.setGroup("Properties", attrIesAngleScale);
+    attrIesNormalize = sceneClass.declareAttribute<rdl2::Bool>("ies_normalize", false);
+    sceneClass.setMetadata(attrIesNormalize, "comment", "Normalize integrated directional intensity.");
+    sceneClass.setGroup("Properties", attrIesNormalize);
+
 
     attrNormalized = sceneClass.declareAttribute<rdl2::Bool >("normalized", true);
     sceneClass.setMetadata(attrNormalized, rdl2::SceneClass::sComment,

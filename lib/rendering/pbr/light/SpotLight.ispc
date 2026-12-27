@@ -3,6 +3,7 @@
 
 
 #include "Light.isph"
+#include "IesSampling.hh"
 #include <moonray/rendering/pbr/core/RayState.isph>
 #include <moonray/rendering/pbr/core/Util.isph>
 #include <moonray/rendering/pbr/light/LightUtil.isph>
@@ -237,8 +238,19 @@ SpotLight_intersect(const uniform Light * uniform li,
 varying bool
 SpotLight_sample_uniform(const uniform Light * uniform li,
         const varying Vec3f &p, const varying Vec3f &n, varying float time,
-        const varying Vec3f &r, varying Vec3f &wi, varying LightIntersection &isect, varying float rayDirFootprint)
+        const varying Vec3f &random, varying Vec3f &wi, varying LightIntersection &isect, varying float rayDirFootprint)
 {
+    Vec3f r = random;
+    if (li->mIesDistribution) {
+        const Vec3f delta = Light_getPosition(li, time) - p;
+        Vec3f localDir;
+        if (iesSample(li->mIesDistribution, iesProbability(li->mIesDensity, li->mArea, dot(delta, delta)), r, localDir)) {
+            wi = -1.f * LocalParamLight_xformVectorLocal2RenderRot((const uniform LocalParamLight * uniform)li, localDir, time);
+            if (isValidCullingNormal(n) && dot(n, wi) < sEpsilon) return false;
+            return SpotLight_intersect(li, p, n, wi, time, 1.e30f, isect);
+        }
+    }
+
     const uniform LocalParamLight * uniform lpl = (const uniform LocalParamLight * uniform)li;
     const uniform SpotLight * uniform light = (const uniform SpotLight * uniform)li;
 
@@ -365,6 +377,14 @@ SpotLight_eval_uniform(const uniform Light * uniform li, uniform ShadingTLState 
         }
     }
 
+    if (li->mIesData) {
+        const Vec3f outgoing = LocalParamLight_xformVectorRender2LocalRot(lpl, wi * -1.f, time);
+        radiance = radiance * iesLookup(li->mIesData, outgoing.x, -outgoing.y, outgoing.z);
+        if (pdf) {
+            const Vec3f delta = Light_getPosition(li, time) - p;
+            *pdf = iesPdf(li->mIesDistribution, iesProbability(li->mIesDensity, li->mArea, dot(delta, delta)), outgoing, *pdf);
+        }
+    }
     return radiance;
 }
 
