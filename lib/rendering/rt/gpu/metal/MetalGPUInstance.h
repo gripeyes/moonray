@@ -25,6 +25,7 @@ public:
 
     bool build(id<MTLDevice> context,
                id<MTLCommandQueue> queue,
+               uint32_t motionBlurFlags,
                std::vector<id<MTLAccelerationStructure>>* bottomLevelAS,
                std::atomic<int> &structuresBuilding,
                std::string* errorMsg);

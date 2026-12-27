@@ -46,6 +46,7 @@ public:
 
         mDevice = other.mDevice;
         mBuffer = other.mBuffer;
+        other.mBuffer = nil;
     }
 
     MetalGPUBuffer& operator=(MetalGPUBuffer&& other)
@@ -56,9 +57,9 @@ public:
             mPtr = other.mPtr;
             other.mCount = 0;
             other.mPtr = nullptr;
-            other.mDevice = mDevice;
+            mDevice = other.mDevice;
+            mBuffer = other.mBuffer;
             other.mBuffer = nil;
-
         }
         return *this;
     }
@@ -125,7 +126,7 @@ public:
         MNRY_ASSERT(count <= mCount);
         // *should* always succeed unless there is a bug
 
-        memcpy(mPtr, src, sizeInBytes());
+        memcpy(mPtr, src, count * sizeof(T));
 //        [mBuffer didModifyRange:NSMakeRange(0, sizeInBytes())];
 
     }

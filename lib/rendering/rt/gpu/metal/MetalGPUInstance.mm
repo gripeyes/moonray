@@ -12,6 +12,7 @@ namespace rt {
 bool
 MetalGPUInstance::build(id<MTLDevice> context,
                    id<MTLCommandQueue> queue,
+                   uint32_t motionBlurFlags,
                    std::vector<id<MTLAccelerationStructure>>* bottomLevelAS,
                    std::atomic<int> &structuresBuilding,
                    std::string* errorMsg)
@@ -25,7 +26,7 @@ MetalGPUInstance::build(id<MTLDevice> context,
     // build() the referenced group.  If it has already been built,
     // e.g. it is referenced by another group/instance, then
     // mGroup->build() does nothing.
-    if (!mGroup->build(context, queue, 0, bottomLevelAS, errorMsg)) {
+    if (!mGroup->build(context, queue, motionBlurFlags, bottomLevelAS, errorMsg)) {
 
         // error
         return false;

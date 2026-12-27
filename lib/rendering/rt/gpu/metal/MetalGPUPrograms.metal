@@ -28,14 +28,14 @@ using namespace metal::raytracing;
 typedef intersection_function_table<curve_data, triangle_data, instancing, max_levels<MLI_MAX_LEVELS_COUNT>> ift_type_base;
 typedef metal::raytracing::intersector<curve_data, triangle_data, instancing, max_levels<MLI_MAX_LEVELS_COUNT>> intersector_type_base;
 
-typedef intersection_function_table<triangle_data, instancing, instance_motion> ift_type_im;
-typedef metal::raytracing::intersector<triangle_data, instancing, instance_motion> intersector_type_im;
+typedef intersection_function_table<curve_data, triangle_data, instancing, instance_motion, max_levels<MLI_MAX_LEVELS_COUNT>> ift_type_im;
+typedef metal::raytracing::intersector<curve_data, triangle_data, instancing, instance_motion, max_levels<MLI_MAX_LEVELS_COUNT>> intersector_type_im;
 
-typedef intersection_function_table<triangle_data, instancing, primitive_motion> ift_type_pm;
-typedef metal::raytracing::intersector<triangle_data, instancing, primitive_motion> intersector_type_pm;
+typedef intersection_function_table<curve_data, triangle_data, instancing, primitive_motion, max_levels<MLI_MAX_LEVELS_COUNT>> ift_type_pm;
+typedef metal::raytracing::intersector<curve_data, triangle_data, instancing, primitive_motion, max_levels<MLI_MAX_LEVELS_COUNT>> intersector_type_pm;
 
-typedef intersection_function_table<triangle_data, instancing, instance_motion, primitive_motion> ift_type_im_pm;
-typedef metal::raytracing::intersector<triangle_data, instancing, instance_motion, primitive_motion> intersector_type_im_pm;
+typedef intersection_function_table<curve_data, triangle_data, instancing, instance_motion, primitive_motion, max_levels<MLI_MAX_LEVELS_COUNT>> ift_type_im_pm;
+typedef metal::raytracing::intersector<curve_data, triangle_data, instancing, instance_motion, primitive_motion, max_levels<MLI_MAX_LEVELS_COUNT>> intersector_type_im_pm;
 
 #include "MetalGPUMath.h"
 #include "MetalGPUParams.h"
