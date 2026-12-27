@@ -821,7 +821,7 @@ ImageDistribution::init(const std::string &mapFilename,
     if (!sourceColorSpace.empty() && sourceColorSpace != "auto") {
         const auto result = shading::texture_color_management::createTextureProcessor(
             mapFilename, sourceColorSpace,
-            std::string(inputImageSpec.get_string_attribute("automated_texture_builder:baked_color_space")));
+            shading::texture_color_management::bakedColorSpace(inputImageSpec));
         colorProcessor = result.mProcessor;
         if (result.mDiagnostic.find("method=failed") != std::string::npos ||
             result.mDiagnostic.find("OCIO config load failed") != std::string::npos ||
