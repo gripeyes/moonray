@@ -173,6 +173,12 @@ public:
 
     static uint32_t getRaysBufSize();
 #if MOONRAY_USE_METAL
+    // False requests a fresh accelerator when worker count or policy changes.
+    bool refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error);
     void setOcclusionPeer(const EmbreeAccelerator* peer);
 #endif
 

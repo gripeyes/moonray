@@ -82,6 +82,17 @@ GPUAccelerator::getBundledOcclRaysBufUMA(const uint32_t queueIdx, uint32_t numRa
 }
 
 #if MOONRAY_USE_METAL
+bool
+GPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error)
+{
+    return mImpl->refresh(allowUnsupportedFeatures, numCPUThreads, layer, geometrySets,
+                          g2s, warnings, error);
+}
+
 void
 GPUAccelerator::setOcclusionPeer(const EmbreeAccelerator* peer)
 {

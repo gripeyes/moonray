@@ -17,6 +17,7 @@
 #include <scene_rdl2/scene/rdl2/RootShader.h>
 
 #include <atomic>
+#include <thread>
 #include <tbb/concurrent_unordered_map.h>
 
 namespace moonray {
@@ -66,6 +67,12 @@ public:
                   const void* bundledOcclRaysUMA,
                   const size_t bundledOcclRayStride) const;
 
+    // False requests a fresh accelerator when worker count or policy changes.
+    bool refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error);
     void setOcclusionPeer(const EmbreeAccelerator* peer) { mPeer = peer; }
     size_t getCPUMemoryUsed() const;
 
@@ -108,6 +115,10 @@ private:
     // For instancing/multi-level instancing, a primitive group may contain instances
     // that reference other primitive groups.
     MetalGPUPrimitiveGroup* mRootGroup;
+    std::thread mUpdate;
+    std::atomic<bool> mReady{true};
+    void releaseScene();
+    bool finishStructure(std::string* error);
     SharedGroupMap mSharedGroups;
     std::vector<id<MTLAccelerationStructure>> mBottomLevelAS;
 

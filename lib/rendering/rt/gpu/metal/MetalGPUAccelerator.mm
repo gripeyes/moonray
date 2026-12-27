@@ -1122,7 +1122,8 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
     scene_rdl2::logging::Logger::info("GPU: Creating traversables");
 
     std::string buildErrorMsg;
-    if (!build(layer, geometrySets, g2s, warningMsgs, &buildErrorMsg)) {
+    if (!build(layer, geometrySets, g2s, warningMsgs, &buildErrorMsg) ||
+        !finishStructure(&buildErrorMsg)) {
         *errorMsg = "GPU: Accel creation failed: " + buildErrorMsg;
         return;
     }
@@ -1172,6 +1173,7 @@ MetalGPUAccelerator::MetalGPUAccelerator(bool allowUnsupportedFeatures,
 
 MetalGPUAccelerator::~MetalGPUAccelerator()
 {
+    if (mUpdate.joinable()) mUpdate.join();
     scene_rdl2::logging::Logger::info("GPU: Freeing accelerator");
 
     for (auto& encoderState : mEncoderStates) {
@@ -1196,11 +1198,7 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
     }
     mEncoderStates.clear();
 
-    for (const auto& groupEntry : mSharedGroups) {
-        delete groupEntry.second;
-    }
-    delete mRootGroup;
-
+    releaseScene();
     [mIntersectFuncTable release];
     [mRayGenPSO release];
 
@@ -1213,6 +1211,82 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
         [mContext release];
         mContext = nil;
     }
+}
+
+void
+MetalGPUAccelerator::releaseScene()
+{
+    for (const auto& groupEntry : mSharedGroups) {
+        delete groupEntry.second;
+    }
+    delete mRootGroup;
+
+    mRootGroup = nullptr;
+    mSharedGroups.clear();
+    mBottomLevelAS.clear();
+    mUsedIndirectResources.clear();
+    mHitGroupRecordBuf.free();
+}
+
+bool
+MetalGPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
+                 const scene_rdl2::rdl2::Layer* layer,
+                 const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
+                 const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+                 std::vector<std::string>& warnings, std::string* error)
+{
+    if (numCPUThreads != mEncoderStates.size() || allowUnsupportedFeatures != mAllowUnsupportedFeatures) {
+        return false;
+    }
+    // Render prep owns the queues exclusively. Never retain client geometry,
+    // a layer pointer or a caller-owned error string in the background task.
+    if (mUpdate.joinable()) mUpdate.join();
+    mReady.store(false);
+    @autoreleasepool {
+        for (auto& slot : mEncoderStates) {
+            discardEncoder(slot);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+            if (@available(macOS 26.0, *)) {
+                [slot.queue4 release];
+                [slot.allocator release];
+                [slot.commands release];
+                [slot.arguments release];
+                [slot.residency release];
+                slot.queue4 = nil;
+                slot.allocator = nil;
+                slot.commands = nil;
+                slot.arguments = nil;
+                slot.residency = nil;
+            }
+#endif
+        }
+        releaseScene();
+        const auto oldMotion = mHasMotionBlur;
+        mHasMotionBlur = GPU_MOTION_NONE;
+        if (!build(layer, geometrySets, g2s, warnings, error)) return true;
+        if (mHasMotionBlur != oldMotion) {
+            [mIntersectFuncTable release];
+            mIntersectFuncTable = nil;
+            [mRayGenPSO release];
+            mRayGenPSO = nil;
+            if (!createPipeline(error)) return true;
+        }
+        mUpdate = std::thread([this] {
+            @autoreleasepool {
+                std::string reason;
+                try {
+                    if (finishStructure(&reason) && createShaderBindingTable(&reason)) {
+                        mReady.store(true, std::memory_order_release);
+                        return;
+                    }
+                } catch (const std::exception& e) {
+                    reason = e.what();
+                }
+                scene_rdl2::logging::Logger::error("GPU: update failed, using CPU: ", reason);
+            }
+        });
+    }
+    return true;
 }
 
 std::string
@@ -1363,7 +1437,13 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
 
-    // now build the root group and referenced/instanced groups
+    return true;
+}
+
+bool
+MetalGPUAccelerator::finishStructure(std::string* errorMsg)
+{
+    // Geometry has already been copied into this generation's primitive groups.
     id<MTLCommandQueue> queue = [mContext newCommandQueue];
     const bool built = mRootGroup->build(mContext, queue, mHasMotionBlur, &mBottomLevelAS, errorMsg);
     [queue release];
@@ -1669,6 +1749,7 @@ MetalGPUAccelerator::occluded(const uint32_t queueIdx,
     // Ensure getBundledOcclRaysBufUMA was called to allocate the cpuRays pointer for this queue
     MNRY_ASSERT_REQUIRE(cpuRays == [mEncoderStates[queueIdx].cpuBuffer contents]);
 
+    if (!mReady.load(std::memory_order_acquire)) return false;
     if (!mRootGroup->mTopLevelIAS) {
         // nothing casts a shadow
         memset(mIsOccludedBuf[queueIdx].cpu_ptr(), 0, numRays);

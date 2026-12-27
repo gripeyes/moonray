@@ -1591,7 +1591,7 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
                                            const uint32_t numCPUThreads,
                                            const scene_rdl2::rdl2::Layer* layer)
 {
-    mGPUAccelerator.reset();
+
 
     scene_rdl2::rdl2::SceneContext::GeometrySetVector geometrySets;
     geometrySets = mSceneContext->getAllGeometrySets();
@@ -1606,15 +1606,18 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
 
     std::vector<std::string> warningMsgs;
     std::string errorMsg;
-    mGPUAccelerator.reset(
-        new GPUAccelerator(allowUnsupportedFeatures,
-                           numCPUThreads,
-                           layer,
-                           geometrySets,
-                           &g2s,
-                           warningMsgs,
-                           &errorMsg));
-
+    bool reused = false;
+#if MOONRAY_USE_METAL
+    if (mGPUAccelerator && scene_rdl2::util::getenv<std::string>("MOONRAY_METAL_UPDATE") == "1") {
+        reused = mGPUAccelerator->refresh(allowUnsupportedFeatures, numCPUThreads, layer,
+                                          geometrySets, &g2s, warningMsgs, &errorMsg);
+    }
+#endif
+    if (!reused) {
+        mGPUAccelerator.reset();
+        mGPUAccelerator.reset(new GPUAccelerator(allowUnsupportedFeatures, numCPUThreads,
+                                                 layer, geometrySets, &g2s, warningMsgs, &errorMsg));
+    }
     buildGPUBVHTimer.stop();
 
     if (!errorMsg.empty()) {
