@@ -204,6 +204,13 @@ bool ImageDisplayFilter::loadImageFile(int renderWidth, int renderHeight)
         return false;
     }
 
+    // The ISPC display filter always consumes three colour channels.
+    if (src.nchannels() < 3) {
+        if (src.nchannels() < 1) return false;
+        src = OIIO::ImageBufAlgo::channels(src, 3, {0, 0, 0});
+        if (src.has_error()) return false;
+    }
+
     namespace color = shading::texture_color_management;
     const auto& source = get(attrSourceColorSpace);
     if (!color::isAuto(source) && src.nchannels() >= 3) {
