@@ -402,7 +402,7 @@ public:
             result[2] = tmp[2];
             result[3] = tmp[3];
         } else {
-            logEvent(mErrorSampleFail);
+            logTextureSampleFailure(mShader, texSys, texHandle, mErrorSampleFail);
             result[0] = result[1] = result[2] = result[3] = 0.f;
         }
 
@@ -822,7 +822,7 @@ void CPP_oiioUdimTexture(const ispc::UDIM_TEXTURE_Data *tx,
         }
         texture_color_management::applyProcessor(tx->mOcioProcessors[udim], result);
     } else {
-        scene_rdl2::rdl2::Shader::getLogEventRegistry().log(shader, tx->mErrorSampleFail);
+        logTextureSampleFailure(shader, texSys, textureHandle, tx->mErrorSampleFail);
         result[0] = result[1] = result[2] = result[3] = 0.f;
     }
 }

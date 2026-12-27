@@ -5,6 +5,7 @@
 
 #include <moonray/rendering/shading/Intersection.h>
 #include <moonray/rendering/texturing/sampler/TextureSampler.h>
+#include <scene_rdl2/scene/rdl2/Shader.h>
 
 namespace moonray {
 namespace shading {
@@ -98,6 +99,26 @@ checkTextureWindow(texture::TextureSampler* textureSampler,
     }
 
     return true;
+}
+
+void
+logTextureSampleFailure(scene_rdl2::rdl2::Shader* shader,
+                        OIIO::TextureSystem* textureSystem,
+                        const texture::TextureHandle* handle,
+                        int unnamedTextureEvent)
+{
+    auto& registry = scene_rdl2::rdl2::Shader::getLogEventRegistry();
+    const OIIO::ustring filename = handle ?
+        textureSystem->filename_from_handle(const_cast<texture::TextureHandle*>(handle)) : OIIO::ustring();
+    if (filename.empty()) {
+        registry.log(shader, unnamedTextureEvent);
+        return;
+    }
+
+    const auto event = registry.createEvent(scene_rdl2::logging::ERROR_LEVEL,
+        "OIIO could not sample texture \"" + filename.string() +
+        "\". For an untiled or unmipmapped source image, use maketx to create a tiled, mipmapped .tx.");
+    registry.log(shader, event);
 }
 
 } // namespace shading
