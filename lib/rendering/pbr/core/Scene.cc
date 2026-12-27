@@ -242,9 +242,10 @@ Scene::preFrame(const LightAovs &lightAovs, mcrt_common::ExecutionMode execution
     // Update light-list
     // Updating lights needs to happen after the mCamera->update() above
     // All lights are updated as well
-    // Lights needs to be updated if there is a frame change or motion blur is toggled.
+    // Native normalized lights can cache flux in square metres.
     bool updateLights = mRdlLayer->lightSetsChanged() || vars.hasChanged(rdl2::SceneVariables::sFrameKey) ||
-        vars.hasChanged(rdl2::SceneVariables::sEnableMotionBlur);
+        vars.hasChanged(rdl2::SceneVariables::sEnableMotionBlur) ||
+        vars.hasChanged(rdl2::SceneVariables::sSceneScaleKey);
     if (updateLights) {
         updateLightList(executionMode);
     } else {
