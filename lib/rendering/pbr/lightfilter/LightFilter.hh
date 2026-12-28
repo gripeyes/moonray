@@ -235,7 +235,8 @@ enum CookieOutsideProjection
     HUD_MEMBER(float, mNearStart);                                            \
     HUD_MEMBER(float, mNearEnd);                                              \
     HUD_MEMBER(float, mFarStart);                                             \
-    HUD_MEMBER(float, mFarEnd)
+    HUD_MEMBER(float, mFarEnd);                                               \
+    HUD_MEMBER(float, mIntensityNearDistance)
 
 #define DECAY_LIGHT_FILTER_VALIDATION                                         \
     HUD_BEGIN_VALIDATION(DecayLightFilter);                                   \
@@ -245,6 +246,7 @@ enum CookieOutsideProjection
     HUD_VALIDATE(DecayLightFilter, mNearEnd);                                 \
     HUD_VALIDATE(DecayLightFilter, mFarStart);                                \
     HUD_VALIDATE(DecayLightFilter, mFarEnd);                                  \
+    HUD_VALIDATE(DecayLightFilter, mIntensityNearDistance);                   \
     HUD_END_VALIDATION
 
 //----------------------------------------------------------------------------

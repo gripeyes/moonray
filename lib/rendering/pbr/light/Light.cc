@@ -43,6 +43,9 @@ Light::Light(const scene_rdl2::rdl2::Light* rdlLight) :
     mRdlLight(rdlLight),
     mOn(false),
     mIsVisibleInCamera(false),
+    mDiffuseMultiplier(1.0f),
+    mSpecularMultiplier(1.0f),
+    mShadowColor(sBlack),
     mMb(LIGHT_MB_NONE),
     mArea(1.0f),
     mInvArea(1.0f),
@@ -150,6 +153,12 @@ Light::updateVisibilityFlags()
 
     // lobe visibility mask
     mVisibilityMask = mRdlLight->getVisibilityMask();
+
+    // lobe multipliers
+    mDiffuseMultiplier = scene_rdl2::math::max(0.0f, mRdlLight->get<scene_rdl2::rdl2::Float>("diffuse_multiplier"));
+    mSpecularMultiplier = scene_rdl2::math::max(0.0f, mRdlLight->get<scene_rdl2::rdl2::Float>("specular_multiplier"));
+
+    mShadowColor = max(sBlack, mRdlLight->get<scene_rdl2::rdl2::Rgb>("shadow_color"));
 }
 
 bool

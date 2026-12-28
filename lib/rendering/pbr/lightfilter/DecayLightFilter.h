@@ -26,7 +26,8 @@ public:
 
     DecayLightFilter() :
         mFalloffNear(false), mFalloffFar(false),
-        mNearStart(0.0f), mNearEnd(0.0f), mFarStart(0.0f), mFarEnd(0.0f) {}
+        mNearStart(0.0f), mNearEnd(0.0f), mFarStart(0.0f), mFarEnd(0.0f),
+        mIntensityNearDistance(0.0f) {}
     DecayLightFilter(const scene_rdl2::rdl2::LightFilter* rdlLightFilter);
 
     virtual ~DecayLightFilter() override {}
@@ -52,6 +53,7 @@ private:
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> sNearEndKey;
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> sFarStartKey;
     static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> sFarEndKey;
+    static scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> sIntensityNearDistanceKey;
 };
 
 } // namespace pbr

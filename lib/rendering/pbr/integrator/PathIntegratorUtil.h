@@ -332,6 +332,7 @@ scene_rdl2::math::Color bssrdfAreaCompensation(const scene_rdl2::math::Color &me
 //-------------------------------------------------------------------------------
 // Shadow Falloff Utility Functions
 
+/// Gets the light that arrives at a point in shadow. See Light::isShadowLit().
 scene_rdl2::math::Color calculateShadowFalloff(const Light *light, float distToLight, 
                                                const scene_rdl2::math::Color unoccludedColor);
 

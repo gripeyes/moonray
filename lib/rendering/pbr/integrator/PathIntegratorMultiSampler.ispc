@@ -156,7 +156,8 @@ prepareOcclusionTestRays(
     // Zero length shadow rays are not queued, which in this case we don't want.
     maxT = max((distance - clearRadius) * sHitEpsilonEnd, rayEpsilon * 2);
     if (light->mMaxShadowDistance > 0) {
-        maxT = min(maxT, light->mMaxShadowDistance);
+        // Again keep a non-zero length. Dropping the ray would drop the light.
+        maxT = min(maxT, max(light->mMaxShadowDistance, rayEpsilon * 2));
     }
 
     int32_t assignmentId = isect.mLayerAssignmentId;

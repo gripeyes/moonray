@@ -119,9 +119,11 @@ areSingleRaysOccluded(pbr::TLState *pbrTls, unsigned numEntries, BundledOcclRay 
                     pbrTls->getListItem(occlRay.mDataPtrHandle, 0))->mLight;
 
                 // see PathIntegrator::addDirectVisibleLightSampleContributions()
-                if (light->getClearRadiusFalloffDistance() != 0.f &&
-                    occlRay.mMaxT < light->getClearRadius() + light->getClearRadiusFalloffDistance()) {
+                scene_rdl2::math::Color shadowScale(0.f);
+                const bool isLit = light->isShadowLit(occlRay.mMaxT);
+                if (isLit) {
                     scene_rdl2::math::Color tr = getTransmittance(pbrTls, occlRay);
+                    shadowScale = calculateShadowFalloff(light, occlRay.mMaxT, tr);
                     occlRay.mRadiance = calculateShadowFalloff(light, occlRay.mMaxT, tr * occlRay.mRadiance);
                     BundledRadiance *result = &results[numRadiancesFilled++];
                     fillBundledRadiance(pbrTls, result, occlRay);
@@ -133,9 +135,11 @@ areSingleRaysOccluded(pbr::TLState *pbrTls, unsigned numEntries, BundledOcclRay 
                 accumVisibilityAovsOccluded(pbrTls, occlRay, fs, numItems);
 
                 // We only accumulate here if we were occluded but we have the flag on. Otherwise
-                // it would already have been filled by the previous call.
-                if (fs.mAovSchema->hasLpePrefixFlags(AovSchema::sLpePrefixUnoccluded)) {
-                    accumLightAovs(pbrTls, occlRay, fs, numItems, scene_rdl2::math::sWhite, nullptr,
+                // it would already have been filled by the previous call. The other aovs get the light
+                // that arrives in the shadow.
+                if (isLit || fs.mAovSchema->hasLpePrefixFlags(AovSchema::sLpePrefixUnoccluded)) {
+                    accumLightAovs(pbrTls, occlRay, fs, numItems, scene_rdl2::math::sWhite,
+                                   isLit ? &shadowScale : nullptr,
                                    AovSchema::sLpePrefixUnoccluded);
                 }
             }
@@ -276,12 +280,13 @@ computePresenceShadowsQueriesBundled(pbr::TLState *pbrTls, unsigned int numEntri
             fillBundledRadiance(pbrTls, result, occlRay);
         } else {
             // Presence value indicates light is partially blocked.
-            // Scale radiance by (1 - presence)
+            // Scale radiance by (1 - presence), and the rest by the shadow color
+            const scene_rdl2::math::Color presenceScale = b->mLight->getPresenceScale(presence);
             BundledRadiance *result = &results[numRadiancesFilled++];
             fillBundledRadiance(pbrTls, result, occlRay);
-            result->mRadiance[0] *= (1 - presence);
-            result->mRadiance[1] *= (1 - presence);
-            result->mRadiance[2] *= (1 - presence);
+            result->mRadiance[0] *= presenceScale.r;
+            result->mRadiance[1] *= presenceScale.g;
+            result->mRadiance[2] *= presenceScale.b;
         }
 
         // LPE
@@ -293,7 +298,8 @@ computePresenceShadowsQueriesBundled(pbr::TLState *pbrTls, unsigned int numEntri
             // If we are rendering with unoccluded flags we want to ignore presence values when accumulating
             // them to the aov:
             const scene_rdl2::math::Color occlusionValue = (1.f - presence) * tr;
-            accumLightAovs(pbrTls, occlRay, fs, numItems, scene_rdl2::math::sWhite, &occlusionValue,
+            const scene_rdl2::math::Color litValue = b->mLight->getPresenceScale(presence) * tr;
+            accumLightAovs(pbrTls, occlRay, fs, numItems, scene_rdl2::math::sWhite, &litValue,
                            AovSchema::sLpePrefixUnoccluded);
 
             accumVisibilityAovs(pbrTls, occlRay, fs, numItems, 

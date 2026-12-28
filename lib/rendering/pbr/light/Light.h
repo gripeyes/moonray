@@ -236,6 +236,26 @@ public:
     /// Gets the visibility mask of the light
     int getVisibilityMask() const { return mVisibilityMask; }
 
+    /// Does light arrive where the shadow falls?
+    bool hasShadowColor() const { return !isBlack(mShadowColor); }
+    const scene_rdl2::math::Color& getShadowColor() const { return mShadowColor; }
+
+    /// As above, or because the point is in the falloff of the clear radius
+    bool isShadowLit(float distToLight) const
+    {
+        return hasShadowColor() ||
+            (mClearRadiusFalloffDistance != 0.f && distToLight < mClearRadius + mClearRadiusFalloffDistance);
+    }
+
+    /// Gets the scale of the light behind something with this presence
+    scene_rdl2::math::Color getPresenceScale(float presence) const
+    {
+        return scene_rdl2::math::Color(1.0f - presence) + presence * mShadowColor;
+    }
+
+    /// Gets the scale of the light for a type of lobe
+    float getLobeMultiplier(bool isDiffuse) const { return isDiffuse ? mDiffuseMultiplier : mSpecularMultiplier; }
+
     /// Get the flag which identifies this light as a ray termination light
     bool getIsRayTerminator() const { return mIsRayTerminator; }
 

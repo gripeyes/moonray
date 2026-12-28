@@ -34,15 +34,17 @@ integrateBsdfSample(const varying BsdfSampler &bSampler, uniform int lobeIndex,
     if (lCo.isInvalid) {
         bsmp.tDirect = sBlack;
     } else {
-        const bool lobeIsMirror = BsdfLobe_matchesFlags(
-                BsdfSampler_getLobe(&bSampler, lobeIndex), BSDF_LOBE_TYPE_ALL_MIRROR);
+        const varying BsdfLobe * uniform lobe = BsdfSampler_getLobe(&bSampler, lobeIndex);
+        const bool lobeIsMirror = BsdfLobe_matchesFlags(lobe, BSDF_LOBE_TYPE_ALL_MIRROR);
+        const Color Li = lCo.Li * Light_getLobeMultiplier(lCo.light,
+                (BsdfLobe_getType(lobe) & BSDF_LOBE_TYPE_DIFFUSE) != 0);
         if (lobeIsMirror) {
             // Bsdf importance sampling
-            bsmp.tDirect = lCo.Li * pt;
+            bsmp.tDirect = Li * pt;
         } else {
             // Multiple importance sampling
             const float nl = (const float)LightSetSampler_getLightSampleCount(&lSampler);
-            bsmp.tDirect = lCo.Li * pt * powerHeuristic(ni * bsmp.pdf, nl * lCo.pdf);
+            bsmp.tDirect = Li * pt * powerHeuristic(ni * bsmp.pdf, nl * lCo.pdf);
         }
     }
 
@@ -352,7 +354,8 @@ integrateLightSetSample(const varying LightSetSampler &lSampler,
         // Direct lighting tentative contribution (omits shadowing)
         // using multiple importance sampling:
         const int nk = BsdfSampler_getLobeSampleCount(&bSampler, k);
-        Color t = factor * f * powerHeuristic(ni * lsmp.misPdf, nk * pdf);
+        Color t = factor * f * powerHeuristic(ni * lsmp.misPdf, nk * pdf) *
+            Light_getLobeMultiplier(light, (BsdfLobe_getType(lobe) & BSDF_LOBE_TYPE_DIFFUSE) != 0);
 
         // Selective clamp of t with clampingValue
         if (pv.nonMirrorDepth >= clampingDepth) {
