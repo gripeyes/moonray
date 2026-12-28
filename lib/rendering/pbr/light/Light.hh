@@ -80,6 +80,8 @@ enum LightSidednessType
     /* Scale the light in the diffuse and in the other lobes */             \
     HUD_MEMBER(float, mDiffuseMultiplier);                                  \
     HUD_MEMBER(float, mSpecularMultiplier);                                 \
+    /* Scale the light directly scattered in volumes */                    \
+    HUD_MEMBER(float, mVolumeMultiplier);                                   \
                                                                             \
     /* Scales the light that arrives in shadow. Black by default */         \
     HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mShadowColor);       \
@@ -162,6 +164,7 @@ enum LightSidednessType
     HUD_VALIDATE(Light, mIsOpaqueInAlpha);              \
     HUD_VALIDATE(Light, mDiffuseMultiplier);            \
     HUD_VALIDATE(Light, mSpecularMultiplier);           \
+    HUD_VALIDATE(Light, mVolumeMultiplier);             \
     HUD_VALIDATE(Light, mShadowColor);                  \
     HUD_VALIDATE(Light, mMb);                           \
     HUD_VALIDATE(Light, mArea);                         \

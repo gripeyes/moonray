@@ -131,6 +131,11 @@ PathIntegrator::estimateInScatteringSourceTermDirect(pbr::TLState *pbrTls, const
         const VolumePhase& phaseFunction, const scene_rdl2::math::Vec3f& ul, const LightFilterRandomValues& ulFilter,
         const Subpixel &sp, const PathVertex* pv, unsigned sequenceID, float scaleFactor) const
 {
+    const float volumeMultiplier = light->getVolumeMultiplier();
+    if (volumeMultiplier == 0.0f) {
+        return scene_rdl2::math::sBlack;
+    }
+
     const LightFilterList* lightFilterList = pbrTls->mFs->mScene->getLightFilterList(assignmentId, light);
     if (!light->canIlluminate(scatterPoint, nullptr, ray.getTime(), /* radius = */ 0.f, lightFilterList, pv)) {
         return scene_rdl2::math::Color(0.0f);
@@ -171,7 +176,7 @@ PathIntegrator::estimateInScatteringSourceTermDirect(pbr::TLState *pbrTls, const
             }
         }
     }
-    return Ls;
+    return Ls * volumeMultiplier;
 }
 
 scene_rdl2::math::Color

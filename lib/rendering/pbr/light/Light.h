@@ -255,6 +255,7 @@ public:
 
     /// Gets the scale of the light for a type of lobe
     float getLobeMultiplier(bool isDiffuse) const { return isDiffuse ? mDiffuseMultiplier : mSpecularMultiplier; }
+    float getVolumeMultiplier() const { return mVolumeMultiplier; }
 
     /// Get the flag which identifies this light as a ray termination light
     bool getIsRayTerminator() const { return mIsRayTerminator; }
