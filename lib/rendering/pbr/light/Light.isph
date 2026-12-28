@@ -242,6 +242,13 @@ Light_getVisibilityMask(const uniform Light * uniform light)
     return light->mVisibilityMask;
 }
 
+/// Gets the scale of the light for a type of lobe
+inline varying float
+Light_getLobeMultiplier(const uniform Light * varying light, const varying bool isDiffuse)
+{
+    return isDiffuse ? light->mDiffuseMultiplier : light->mSpecularMultiplier;
+}
+
 inline uniform float Light_getThetaO(const uniform Light * uniform light) {
     MNRY_ASSERT(light->mGetThetaOFn != 0);
     LightGetThetaOFn getThetaO = (LightGetThetaOFn)light->mGetThetaOFn;

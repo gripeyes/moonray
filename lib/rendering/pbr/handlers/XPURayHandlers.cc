@@ -96,9 +96,11 @@ processGPUOcclusionResults(pbr::TLState *pbrTls,
                     pbrTls->getListItem(occlRay.mDataPtrHandle, 0))->mLight;
 
                 // see PathIntegrator::addDirectVisibleLightSampleContributions()
-                if (light->getClearRadiusFalloffDistance() != 0.f &&
-                    occlRay.mMaxT < light->getClearRadius() + light->getClearRadiusFalloffDistance()) {
+                scene_rdl2::math::Color shadowScale(0.f);
+                const bool isLit = light->isShadowLit(occlRay.mMaxT);
+                if (isLit) {
                     scene_rdl2::math::Color tr = getTransmittance(pbrTls, occlRay);
+                    shadowScale = calculateShadowFalloff(light, occlRay.mMaxT, tr);
                     occlRay.mRadiance = calculateShadowFalloff(light, occlRay.mMaxT, tr * occlRay.mRadiance);
                     BundledRadiance *result = &results[numRadiancesFilled++];
                     fillBundledRadiance(pbrTls, result, occlRay);
@@ -110,9 +112,11 @@ processGPUOcclusionResults(pbr::TLState *pbrTls,
                 accumVisibilityAovsOccluded(pbrTls, occlRay, fs, numItems);
 
                 // We only accumulate here if we were occluded but we have the flag on. Otherwise
-                // it would already have been filled by the previous call.
-                if (fs.mAovSchema->hasLpePrefixFlags(AovSchema::sLpePrefixUnoccluded)) {
-                    accumLightAovs(pbrTls, occlRay, fs, numItems, scene_rdl2::math::sWhite, nullptr,
+                // it would already have been filled by the previous call. The other aovs get the light
+                // that arrives in the shadow.
+                if (isLit || fs.mAovSchema->hasLpePrefixFlags(AovSchema::sLpePrefixUnoccluded)) {
+                    accumLightAovs(pbrTls, occlRay, fs, numItems, scene_rdl2::math::sWhite,
+                                   isLit ? &shadowScale : nullptr,
                                    AovSchema::sLpePrefixUnoccluded);
                 }
             }

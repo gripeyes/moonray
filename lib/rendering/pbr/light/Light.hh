@@ -77,6 +77,13 @@ enum LightSidednessType
     /* Is this light visible in the diffuse, glossy, or mirror lobes? */    \
     HUD_MEMBER(int32_t, mVisibilityMask);                                   \
                                                                             \
+    /* Scale the light in the diffuse and in the other lobes */             \
+    HUD_MEMBER(float, mDiffuseMultiplier);                                  \
+    HUD_MEMBER(float, mSpecularMultiplier);                                 \
+                                                                            \
+    /* Scales the light that arrives in shadow. Black by default */         \
+    HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mShadowColor);       \
+                                                                            \
     /* Should light motion be taken into account?  This is true  */         \
     /* if and only if ALL the following conditions are met: */              \
     /* 1: global motion-blur is on (scene variables setting) */             \
@@ -153,6 +160,9 @@ enum LightSidednessType
     HUD_VALIDATE(Light, mType);                         \
     HUD_VALIDATE(Light, mIsVisibleInCamera);            \
     HUD_VALIDATE(Light, mIsOpaqueInAlpha);              \
+    HUD_VALIDATE(Light, mDiffuseMultiplier);            \
+    HUD_VALIDATE(Light, mSpecularMultiplier);           \
+    HUD_VALIDATE(Light, mShadowColor);                  \
     HUD_VALIDATE(Light, mMb);                           \
     HUD_VALIDATE(Light, mArea);                         \
     HUD_VALIDATE(Light, mInvArea);                      \

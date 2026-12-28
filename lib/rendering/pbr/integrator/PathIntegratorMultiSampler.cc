@@ -82,11 +82,14 @@ PathIntegrator::addDirectVisibleBsdfLobeSampleContribution(pbr::TLState *pbrTls,
         int32_t assignmentId = isect.getLayerAssignmentId();
         isOccluded = isRayOccluded(pbrTls, light, shadowRay, rayEpsilon, shadowRayEpsilon, sp, sequenceID, pv.pathThroughput, presence, assignmentId);
     }
-    if (!isOccluded) {
+    const bool isLit = !isOccluded || light->isShadowLit(tfar);
+    if (isLit) {
         // We can't reuse shadowRay because it can be modified in occlusion query
         mcrt_common::Ray trRay(P, bsmp.wi, scene_rdl2::math::max(rayEpsilon, shadowRayEpsilon), tfar, time, rayDepth);
         scene_rdl2::math::Color tr = transmittance(pbrTls, trRay, sp.mPixel, sp.mSubpixelIndex, sequenceID, light);
-        contrib = tr * bsmp.tDirect * (1.0f - presence);
+        contrib = tr * bsmp.tDirect;
+        contrib = isOccluded ? calculateShadowFalloff(light, tfar, contrib) :
+            contrib * light->getPresenceScale(presence);
         radiance += contrib;
     }
 
@@ -179,19 +182,23 @@ PathIntegrator::addDirectVisibleLightSampleContributions(pbr::TLState* pbrTls, S
         bool isOccluded = isRayOccluded(pbrTls, light, shadowRay, rayEpsilon, shadowRayEpsilon, sp, 
                                         sequenceID, pv.pathThroughput, presence, assignmentId);
         if (isOccluded) {
-            // Calculate clear radius falloff
-            // only do extra calculations if clear radius falloff enabled
-            if (light->getClearRadiusFalloffDistance() != 0.f && 
-                tfar < light->getClearRadius() + light->getClearRadiusFalloffDistance()) {
+            // Calculate the clear radius falloff and the shadow color
+            // only do extra calculations if one of them is enabled
+            scene_rdl2::math::Color shadowScale(0.f);
+            const bool isLit = light->isShadowLit(tfar);
+            if (isLit) {
                 // Increment stats for the # of useful (non-black / valid) samples taken
                 pbrTls->mStatistics.incUsefulLightSamples(sceneLightIdx);
 
                 // compute unoccluded pixel value
-                lightT *= (1.0f - presence);
+                if (!light->hasShadowColor()) {
+                    lightT *= (1.0f - presence);
+                }
                 mcrt_common::Ray trRay(P, lsmp[i].wi, scene_rdl2::math::max(rayEpsilon, shadowRayEpsilon), tfar, time, rayDepth);
                 tr = transmittance(pbrTls, trRay, sp.mPixel, sp.mSubpixelIndex, sequenceID, light);
 
-                radiance += calculateShadowFalloff(light, tfar, tr * lightT);  
+                radiance += calculateShadowFalloff(light, tfar, tr * lightT);
+                shadowScale = calculateShadowFalloff(light, tfar, tr);
             }
 
             // Visibility LPE
@@ -202,7 +209,7 @@ PathIntegrator::addDirectVisibleLightSampleContributions(pbr::TLState* pbrTls, S
 
                 // If there is no visibility AOV and if we don't have unoccluded flags, then we don't need to bother
                 // with accumulating these values here.
-                if (lightAovs.hasVisibilityEntries() || hasUnoccludedFlag) {
+                if (lightAovs.hasVisibilityEntries() || hasUnoccludedFlag || isLit) {
 
                     const AovSchema &aovSchema = *fs.mAovSchema;
                     bool addVisibility = true;
@@ -228,10 +235,12 @@ PathIntegrator::addDirectVisibleLightSampleContributions(pbr::TLState* pbrTls, S
                         }
 
                         // unoccluded prefix LPEs
-                        if (hasUnoccludedFlag) {
+                        if (hasUnoccludedFlag || isLit) {
                             // If it's occluded but we have the unoccluded flag set, only contribute this to any 
-                            // pre-occlusion aovs.
-                            aovAccumLightAovs(pbrTls, aovSchema, lightAovs, unoccludedLobeVal, nullptr,
+                            // pre-occlusion aovs. The others get the light that arrives in the shadow.
+                            const scene_rdl2::math::Color litLobeVal = unoccludedLobeVal * shadowScale;
+                            aovAccumLightAovs(pbrTls, aovSchema, lightAovs, unoccludedLobeVal,
+                                            isLit ? &litLobeVal : nullptr,
                                             AovSchema::sLpePrefixUnoccluded, lpeStateId, aovs);
                         }
                     }
@@ -242,7 +251,8 @@ PathIntegrator::addDirectVisibleLightSampleContributions(pbr::TLState* pbrTls, S
             pbrTls->mStatistics.incUsefulLightSamples(sceneLightIdx);
 
             // Take into account presence and transmittance
-            lightT *= (1.0f - presence);
+            const scene_rdl2::math::Color presenceScale = light->getPresenceScale(presence);
+            lightT *= presenceScale;
             mcrt_common::Ray trRay(P, lsmp[i].wi, scene_rdl2::math::max(rayEpsilon, shadowRayEpsilon), tfar, time, rayDepth);
             tr = transmittance(pbrTls, trRay, sp.mPixel, sp.mSubpixelIndex, sequenceID, light);
             radiance += tr * lightT;
@@ -257,7 +267,7 @@ PathIntegrator::addDirectVisibleLightSampleContributions(pbr::TLState* pbrTls, S
                     if (!lsmp[i].lp.lobe[l]) continue;
                     const shading::BsdfLobe &lobe = *lsmp[i].lp.lobe[l];
                     const scene_rdl2::math::Color &unoccludedLobeVal = lsmp[i].lp.t[l];
-                    const scene_rdl2::math::Color &lobeVal = tr * lsmp[i].lp.t[l] * (1.0f - presence);
+                    const scene_rdl2::math::Color &lobeVal = tr * lsmp[i].lp.t[l] * presenceScale;
                     const shading::Bsdf &bsdf = lSampler.getBsdf();
                     // transition
                     int lpeStateId = pv.lpeStateId;

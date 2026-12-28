@@ -156,14 +156,17 @@ integrateBsdfSample(const BsdfSampler &bSampler, int lobeIndex,
     if (lCo.isInvalid) {
         bsmp.tDirect = scene_rdl2::math::sBlack;
     } else {
-        const bool lobeIsMirror = bSampler.getLobe(lobeIndex)->matchesFlags(shading::BsdfLobe::ALL_MIRROR);
+        const shading::BsdfLobe* const lobe = bSampler.getLobe(lobeIndex);
+        const bool lobeIsMirror = lobe->matchesFlags(shading::BsdfLobe::ALL_MIRROR);
+        const scene_rdl2::math::Color Li = lCo.Li *
+            lCo.light->getLobeMultiplier(lobe->matchesFlag(shading::BsdfLobe::DIFFUSE));
         if (lobeIsMirror) {
             // Bsdf importance sampling
-            bsmp.tDirect = lCo.Li * pt;
+            bsmp.tDirect = Li * pt;
         } else {
             // Multiple importance sampling
             const float nl = static_cast<float>(lSampler.getLightSampleCount());
-            bsmp.tDirect = lCo.Li * pt * powerHeuristic(ni * bsmp.pdf, nl * lCo.pdf);
+            bsmp.tDirect = Li * pt * powerHeuristic(ni * bsmp.pdf, nl * lCo.pdf);
         }
     }
 
@@ -423,7 +426,8 @@ integrateLightSetSample(const LightSetSampler &lSampler,
         // Direct lighting tentative contribution (omits shadowing)
         // using multiple importance sampling:
         const float nk = static_cast<const float>(bSampler.getLobeSampleCount(k));
-        scene_rdl2::math::Color t = factor * f * powerHeuristic(ni * lsmp.misPdf, nk * pdf);
+        scene_rdl2::math::Color t = factor * f * powerHeuristic(ni * lsmp.misPdf, nk * pdf) *
+            light->getLobeMultiplier(lobe->matchesFlag(shading::BsdfLobe::DIFFUSE));
 
         // Selective clamp of t with clampingValue
         if (pv.nonMirrorDepth >= clampingDepth) {
@@ -974,6 +978,7 @@ calculateShadowFalloff(const Light *light, float distToLight, const scene_rdl2::
     float crFalloffMax = light->getClearRadiusFalloffDistance() + light->getClearRadius();
     float falloffDist = light->getClearRadiusFalloffDistance();
     int interpolationType = light->getClearRadiusInterpolationType(); 
+    const scene_rdl2::math::Color shadowedColor = unoccludedColor * light->getShadowColor();
 
     // if distance to light less than clear radius, no shadow
     if (distToLight <= crFalloffMin) {
@@ -998,13 +1003,13 @@ calculateShadowFalloff(const Light *light, float distToLight, const scene_rdl2::
                 weight = t*t * (3 - 2*t);
                 break;
             default:
-                return scene_rdl2::math::Color(0.f);
+                return shadowedColor;
         }
         scene_rdl2::math::Color leftCol = unoccludedColor;
-        scene_rdl2::math::Color rightCol = scene_rdl2::math::Color(0.f);
+        scene_rdl2::math::Color rightCol = shadowedColor;
         return leftCol + weight * (rightCol - leftCol);
     }  
-    return scene_rdl2::math::Color(0.f);
+    return shadowedColor;
 }
 
 //-----------------------------------------------------------------------------

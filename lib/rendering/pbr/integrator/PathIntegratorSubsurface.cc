@@ -215,7 +215,8 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             // Evaluate the light sample and pdf
             float lightPdf;
             scene_rdl2::math::Color Li = light->eval(pbrTls->mTopLevelTls, wi, P, lightFilterSample,
-                parentRay.getTime(), lightIsect, false, lightFilterList, &pv, parentRay.getDirFootprint(), nullptr, &lightPdf);
+                parentRay.getTime(), lightIsect, false, lightFilterList, &pv, parentRay.getDirFootprint(), nullptr, &lightPdf) *
+                light->getLobeMultiplier(/* isDiffuse = */ true);
 
             if (isSampleInvalid(Li, lightPdf)) {
                 continue;
@@ -249,6 +250,13 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             float presence = 0.0f;
             int32_t assignmentId = isect.getLayerAssignmentId();
             if (isRayOccluded(pbrTls, light, shadowRay, rayEpsilon, shadowRayEpsilon, sp, sequenceID, pt, presence, assignmentId)) {
+                scene_rdl2::math::Color shadowContribution(0.f);
+                if (light->hasShadowColor()) {
+                    Ray trRay(P, wi, scene_rdl2::math::max(rayEpsilon, shadowRayEpsilon), tfar, time, rayDepth);
+                    shadowContribution = calculateShadowFalloff(light, tfar, contribution *
+                        transmittance(pbrTls, trRay, sp.mPixel, sp.mSubpixelIndex, sequenceID, light));
+                    radiance += shadowContribution;
+                }
                 // LPE
                 if (aovs) {
                     EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_AOVS);
@@ -263,7 +271,7 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
                     lpeStateId = lightAovs.lightEventTransition(pbrTls,
                         lpeStateId, light);
                     // accumulate matching aovs
-                    aovAccumLightAovs(pbrTls, *fs.mAovSchema, lightAovs, contribution, nullptr,
+                    aovAccumLightAovs(pbrTls, *fs.mAovSchema, lightAovs, contribution, &shadowContribution,
                         AovSchema::sLpePrefixUnoccluded, lpeStateId, aovs);
                     aovAccumVisibilityAovs(pbrTls, *fs.mAovSchema, lightAovs,
                         scene_rdl2::math::Vec2f(0.0f, 1.0f), lpeStateId, aovs);
@@ -275,7 +283,7 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             Ray trRay(P, wi, scene_rdl2::math::max(rayEpsilon, shadowRayEpsilon), tfar, time, rayDepth);
             // volume transmittance from P to light intersection
             scene_rdl2::math::Color volumeTransmittance = transmittance(pbrTls, trRay, sp.mPixel, sp.mSubpixelIndex, sequenceID, light);
-            contribution *= (1.0f - presence) * volumeTransmittance;
+            contribution *= light->getPresenceScale(presence) * volumeTransmittance;
             // Sum things up
             radiance += contribution;
             // LPE
@@ -430,7 +438,7 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             // just one, thus computing an average
             Li = hitLight->eval(pbrTls->mTopLevelTls, wi, P, bsdfLightFilterSample,
                 parentRay.getTime(), lightIsect, false, hitLightFilterList, &pv, parentRay.getDirFootprint(), nullptr, &lightPdf) *
-                (float)numLightsHit;
+                (float)numLightsHit * hitLight->getLobeMultiplier(/* isDiffuse = */ true);
             if (isSampleInvalid(Li, lightPdf)) {
                 doDirect = false;
             }
@@ -494,6 +502,14 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             const bool hasUnoccludedFlag = fs.mAovSchema->hasLpePrefixFlags(AovSchema::sLpePrefixUnoccluded);
             int32_t assignmentId = isect.getLayerAssignmentId();
             if (isRayOccluded(pbrTls, hitLight, shadowRay, rayEpsilon, shadowRayEpsilon, sp, sequenceID, pt, presence, assignmentId)) {
+                scene_rdl2::math::Color shadowContribution(0.f);
+                if (hitLight->hasShadowColor()) {
+                    Ray trRay(P, wi, scene_rdl2::math::max(rayEpsilon, shadowRayEpsilon), tfar, time, rayDepth);
+                    shadowContribution = calculateShadowFalloff(hitLight, tfar, pt * Li * fresnel * f / bsdfPdf *
+                        powerHeuristic(bsdfPdf, lightPdf) *
+                        transmittance(pbrTls, trRay, sp.mPixel, sp.mSubpixelIndex, sequenceID, hitLight));
+                    radiance += shadowContribution;
+                }
                 // LPE
                 if (aovs) {
                     EXCL_ACCUMULATOR_PROFILE(pbrTls, EXCL_ACCUM_AOVS);
@@ -512,11 +528,11 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
                         scene_rdl2::math::Vec2f(0.0f, 1.0f), lpeStateId, aovs);
 
                     // unoccluded prefix LPEs
-                    if (hasUnoccludedFlag) {
+                    if (hasUnoccludedFlag || hitLight->hasShadowColor()) {
                         // If it's occluded but we have the unoccluded flag set, only contribute this to any 
-                        // pre-occlusion aovs.
+                        // pre-occlusion aovs. The others get the light that arrives in the shadow.
                         scene_rdl2::math::Color contribution = pt * Li * fresnel * f / bsdfPdf * powerHeuristic(bsdfPdf, lightPdf);
-                        aovAccumLightAovs(pbrTls, aovSchema, lightAovs, contribution, nullptr,
+                        aovAccumLightAovs(pbrTls, aovSchema, lightAovs, contribution, &shadowContribution,
                                           AovSchema::sLpePrefixUnoccluded, lpeStateId, aovs);
                     }
                 }
@@ -529,7 +545,7 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             scene_rdl2::math::Color contribution = pt * Li * fresnel * f / bsdfPdf *
                 powerHeuristic(bsdfPdf, lightPdf);
             const scene_rdl2::math::Color unoccludedContribution = contribution;
-            contribution *= (1.0f - presence) * vt.mTransmittanceE;
+            contribution *= hitLight->getPresenceScale(presence) * vt.mTransmittanceE;
             // Sum things up
             radiance += contribution;
             // LPE
