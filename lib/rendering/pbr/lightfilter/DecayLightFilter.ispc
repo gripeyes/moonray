@@ -67,6 +67,13 @@ DecayLightFilter_eval(const uniform LightFilter * uniform lif,
                (lightfilter->mFarEnd - lightfilter->mFarStart);
     }
 
+    // Undo the inverse square gain below the near distance, so that a point
+    // gets no brighter than it would be at that distance.
+    if (dist < lightfilter->mIntensityNearDistance) {
+        const float nearScale = dist / lightfilter->mIntensityNearDistance;
+        fval *= nearScale * nearScale;
+    }
+
     *filterValue = Color_ctor(fval, fval, fval);
 }
 

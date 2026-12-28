@@ -14,6 +14,7 @@ RDL2_DSO_ATTR_DECLARE
     rdl2::AttributeKey<rdl2::Float>       attrNearEnd;
     rdl2::AttributeKey<rdl2::Float>       attrFarStart;
     rdl2::AttributeKey<rdl2::Float>       attrFarEnd;
+    rdl2::AttributeKey<rdl2::Float>       attrIntensityNearDistance;
 
 RDL2_DSO_ATTR_DEFINE(rdl2::LightFilter)
 
@@ -45,12 +46,19 @@ RDL2_DSO_ATTR_DEFINE(rdl2::LightFilter)
     sceneClass.setMetadata(attrFarEnd, "comment", "distance from light to end of fade out");
     sceneClass.setMetadata(attrFarEnd, "disable when", "{ falloff_far == 0 }");
 
+    attrIntensityNearDistance = sceneClass.declareAttribute<rdl2::Float>("intensity_near_distance", 0.0f, { "intensity near distance" });
+    sceneClass.setMetadata(attrIntensityNearDistance, "label", "intensity near distance");
+    sceneClass.setMetadata(attrIntensityNearDistance, "comment",
+        "points closer to the light than this distance get no brighter, which "
+        "removes hot spots and noise next to the light. Zero is physically correct.");
+
     sceneClass.setGroup("Properties", attrFalloffNear);
     sceneClass.setGroup("Properties", attrFalloffFar);
     sceneClass.setGroup("Properties", attrNearStart);
     sceneClass.setGroup("Properties", attrNearEnd);
     sceneClass.setGroup("Properties", attrFarStart);
     sceneClass.setGroup("Properties", attrFarEnd);
+    sceneClass.setGroup("Properties", attrIntensityNearDistance);
 
 RDL2_DSO_ATTR_END
 

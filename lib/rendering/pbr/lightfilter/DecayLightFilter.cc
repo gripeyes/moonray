@@ -20,13 +20,15 @@ scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> DecayLightFilter::sNearS
 scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> DecayLightFilter::sNearEndKey;
 scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> DecayLightFilter::sFarStartKey;
 scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> DecayLightFilter::sFarEndKey;
+scene_rdl2::rdl2::AttributeKey<scene_rdl2::rdl2::Float> DecayLightFilter::sIntensityNearDistanceKey;
 
 HUD_VALIDATOR(DecayLightFilter);
 
 DecayLightFilter::DecayLightFilter(const scene_rdl2::rdl2::LightFilter* rdlLightFilter) :
     LightFilter(rdlLightFilter),
     mFalloffNear(false), mFalloffFar(false),
-    mNearStart(0.0f), mNearEnd(0.0f), mFarStart(0.0f), mFarEnd(0.0f)
+    mNearStart(0.0f), mNearEnd(0.0f), mFarStart(0.0f), mFarEnd(0.0f),
+    mIntensityNearDistance(0.0f)
 {
     if (mRdlLightFilter) {
         initAttributeKeys(mRdlLightFilter->getSceneClass());
@@ -52,6 +54,7 @@ DecayLightFilter::initAttributeKeys(const scene_rdl2::rdl2::SceneClass &sc)
     sNearEndKey = sc.getAttributeKey<scene_rdl2::rdl2::Float>("near_end");
     sFarStartKey = sc.getAttributeKey<scene_rdl2::rdl2::Float>("far_start");
     sFarEndKey = sc.getAttributeKey<scene_rdl2::rdl2::Float>("far_end");
+    sIntensityNearDistanceKey = sc.getAttributeKey<scene_rdl2::rdl2::Float>("intensity_near_distance");
 
     MOONRAY_FINISH_NON_THREADSAFE_STATIC_WRITE
 }
@@ -74,6 +77,7 @@ DecayLightFilter::update(const LightFilterMap& /*lightFilters*/,
         mFarStart = scene_rdl2::math::max(mFarStart, mNearEnd);
     }
     mFarEnd = scene_rdl2::math::max(mRdlLightFilter->get<scene_rdl2::rdl2::Float>(sFarEndKey), mFarStart);
+    mIntensityNearDistance = mRdlLightFilter->get<scene_rdl2::rdl2::Float>(sIntensityNearDistanceKey);
 }
 
 bool
@@ -105,18 +109,26 @@ DecayLightFilter::eval(const EvalData& data) const
 {
     float dist = data.isect->distance;
 
+    // Undo the inverse square gain below the near distance, so that a point
+    // gets no brighter than it would be at that distance.
+    float nearScale = 1.0f;
+    if (dist < mIntensityNearDistance) {
+        nearScale = dist / mIntensityNearDistance;
+        nearScale *= nearScale;
+    }
+
     if ((mFalloffNear && dist < mNearStart) ||
         (mFalloffFar && dist > mFarEnd)) {
         return Color(0.0f);
 
     } else if (mFalloffNear && dist < mNearEnd) {
-        return Color((dist - mNearStart) / (mNearEnd - mNearStart));
+        return Color(nearScale * (dist - mNearStart) / (mNearEnd - mNearStart));
 
     } else if (mFalloffFar && dist > mFarStart) {
-        return Color((mFarEnd - dist) / (mFarEnd - mFarStart));
+        return Color(nearScale * (mFarEnd - dist) / (mFarEnd - mFarStart));
     }
 
-    return Color(1.0f);
+    return Color(nearScale);
 }
 
 } //namespace pbr
