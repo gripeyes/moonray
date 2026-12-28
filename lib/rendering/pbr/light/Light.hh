@@ -80,8 +80,6 @@ enum LightSidednessType
     /* Scale the light in the diffuse and in the other lobes */             \
     HUD_MEMBER(float, mDiffuseMultiplier);                                  \
     HUD_MEMBER(float, mSpecularMultiplier);                                 \
-    /* Scale the light directly scattered in volumes */                    \
-    HUD_MEMBER(float, mVolumeMultiplier);                                   \
                                                                             \
     /* Scales the light that arrives in shadow. Black by default */         \
     HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mShadowColor);       \
@@ -121,6 +119,8 @@ enum LightSidednessType
     /* fatal color on load failure so the missing texture is visible. */    \
     HUD_MEMBER(HUD_NAMESPACE(scene_rdl2::math, Color), mTextureFallbackColor); \
                                                                             \
+    /* Volume scattering multiplier fits in alignment padding before the IES pointers. */ \
+    HUD_MEMBER(float, mVolumeMultiplier);                                  \
     /* TODO: this should be a shared resource */                            \
     HUD_PTR(float *, mIesData);                                           \
     HUD_PTR(Distribution2D *, mIesDistribution);                          \
@@ -164,7 +164,6 @@ enum LightSidednessType
     HUD_VALIDATE(Light, mIsOpaqueInAlpha);              \
     HUD_VALIDATE(Light, mDiffuseMultiplier);            \
     HUD_VALIDATE(Light, mSpecularMultiplier);           \
-    HUD_VALIDATE(Light, mVolumeMultiplier);             \
     HUD_VALIDATE(Light, mShadowColor);                  \
     HUD_VALIDATE(Light, mMb);                           \
     HUD_VALIDATE(Light, mArea);                         \
@@ -174,6 +173,7 @@ enum LightSidednessType
     HUD_VALIDATE(Light, mDirection);                    \
     HUD_VALIDATE(Light, mRadiance);                     \
     HUD_VALIDATE(Light, mTextureFallbackColor);         \
+    HUD_VALIDATE(Light, mVolumeMultiplier);           \
     HUD_VALIDATE(Light, mIesData);                                        \
     HUD_VALIDATE(Light, mIesDistribution);                                \
     HUD_VALIDATE(Light, mIesPath);                                        \
