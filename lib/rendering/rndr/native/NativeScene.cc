@@ -30,6 +30,7 @@
 #include <tbb/parallel_for.h>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <mutex>
 
 namespace moonray {
@@ -99,10 +100,9 @@ public:
 
     native::Slot slot(const char* name, const Color& value, bool textured = true) const
     {
-        native::Slot result = {toNative(value), -1};
         const rdl2::SceneObject* map = binding(name);
-        if (map && textured && !isBlack(value)) result.texture = mScene.addTexture(map, false);
-        return result;
+        if (map && textured && !isBlack(value)) return mScene.mapSlot(map, value);
+        return {toNative(value), -1};
     }
 
     native::Slot scalar(const char* name, float missing) const
@@ -118,6 +118,90 @@ private:
     const rdl2::SceneObject* mObject;
     const rdl2::SceneClass& mClass;
 };
+
+native::Slot
+NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
+{
+    const std::string& type = map->getSceneClass().getName();
+    MaterialReader read(*this, map);
+    if (type == "ConstantScalarMap") return {toNative(value * read.get<rdl2::Float>("scalar_value", 1.f)), -1};
+    if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
+    if (type != "BlendMap") return {toNative(value), addTexture(map, false)};
+
+    const auto known = mMapPrograms.find(map);
+    if (known != mMapPrograms.end()) return {toNative(value), known->second};
+
+    std::vector<native::MapInstruction> program;
+    program.reserve(native::kMapInstructions);
+    if (addMapInstruction(map, sWhite, 0, program) < 0) return {toNative(value), -1};
+
+    program.back().flags |= native::MAP_END;
+    const int reference = -2 - int(mMapInstructions.size());
+    mMapInstructions.insert(mMapInstructions.end(), program.begin(), program.end());
+    mMapPrograms.emplace(map, reference);
+    return {toNative(value), reference};
+}
+
+int
+NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
+                               unsigned depth, std::vector<native::MapInstruction>& program)
+{
+    // The depth limit also bounds cycles before any of their instructions are emitted.
+    constexpr unsigned maxDepth = 8;
+    const auto tooLarge = [&] {
+        refuse("a blend map graph exceeds native limits");
+        return -1;
+    };
+    if (depth == maxDepth || program.size() == native::kMapInstructions) return tooLarge();
+
+    native::MapInstruction op = {};
+    op.input = {toNative(value), -1};
+    if (map && !isBlack(value)) {
+        const std::string& type = map->getSceneClass().getName();
+        if (type == "BlendMap") {
+            MaterialReader read(*this, map);
+            if (read.binding("threshold_min") || read.binding("threshold_max")) {
+                refuse("a map on a blend threshold");
+                return -1;
+            }
+            const int blendType = read.get<rdl2::Int>("blend_type", 0);
+            op.amount = read.get<rdl2::Float>("blend_amount", .5f);
+            op.thresholdMin = read.get<rdl2::Float>("threshold_min", 0.f);
+            op.thresholdMax = read.get<rdl2::Float>("threshold_max", 1.f);
+            if (blendType < 0 || blendType > 1 || !std::isfinite(op.amount) ||
+                !std::isfinite(op.thresholdMin) || !std::isfinite(op.thresholdMax) ||
+                op.thresholdMax < op.thresholdMin) {
+                refuse("invalid blend map settings");
+                return -1;
+            }
+            op.flags = native::MAP_BLEND;
+            if (blendType == 1) op.flags |= native::MAP_CUBIC;
+            op.amountInput = -1;
+            if (const auto* amountMap = read.binding("blend_amount"); amountMap && !isZero(op.amount)) {
+                op.amountInput = addMapInstruction(amountMap, sWhite, depth + 1, program);
+                if (op.amountInput < 0) return -1;
+            }
+            op.colorA = addMapInstruction(read.binding("color_A"), read.get<rdl2::Rgb>("color_A", sWhite),
+                                          depth + 1, program);
+            if (op.colorA < 0) return -1;
+            op.colorB = addMapInstruction(read.binding("color_B"), read.get<rdl2::Rgb>("color_B", sWhite),
+                                          depth + 1, program);
+            if (op.colorB < 0) return -1;
+        } else if (type == "ConstantScalarMap" || type == "ConstantColorMap" ||
+                   type == "ImageMap" || type == "UsdUVTexture") {
+            op.input = mapSlot(map, value);
+            if ((type == "ImageMap" || type == "UsdUVTexture") && op.input.texture < 0) return -1;
+        } else {
+            refuse(type);
+            return -1;
+        }
+    }
+
+    if (program.size() == native::kMapInstructions) return tooLarge();
+    const int index = program.size();
+    program.push_back(op);
+    return index;
+}
 
 int
 NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
@@ -282,7 +366,7 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
 {
     MaterialReader read(*this, object);
     const auto is = [](const native::Slot& slot, float value) {
-        return slot.texture < 0 && slot.value.x == value && slot.value.y == value && slot.value.z == value;
+        return slot.texture == -1 && slot.value.x == value && slot.value.y == value && slot.value.z == value;
     };
     native::PhysicalLayers layers = {};
     bool used = false;
@@ -307,7 +391,7 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
         if (dot(normal, normal) > 1e-12f) refuse("a constant normal of a physical layer");
         const auto& s = layer.scattering.value;
         const float most = max(s.x, max(s.y, s.z));
-        if (most > 0.f && (layer.scattering.texture >= 0 || layer.thickness.texture >= 0 ||
+        if (most > 0.f && (layer.scattering.texture != -1 || layer.thickness.texture != -1 ||
                            most * layer.thickness.value.x > 8.f)) {
             refuse("dense or varying particles in a physical layer");
         }
@@ -1088,9 +1172,10 @@ uint32_t
 NativeScene::features() const
 {
     const auto used = [](const native::Slot& slot) {
-        return slot.texture >= 0 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
+        return slot.texture != -1 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
     };
     uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
+    if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
     for (const native::Material& m : mMaterials) {
         if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;
         if (used(m.coat)) features |= native::FEATURE_COAT;

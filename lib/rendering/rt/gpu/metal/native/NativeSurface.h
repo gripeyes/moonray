@@ -15,6 +15,9 @@
 namespace moonray {
 namespace native {
 
+constant uint kFeatures [[function_constant(0)]];
+constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
+
 // ---- images
 
 struct Tile
@@ -63,10 +66,44 @@ inline float3 sampleTexture(const device Frame& frame, const device Tile* tiles,
     return color;
 }
 
+inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
+                          int first, float2 st, float2 footprint)
+{
+    float3 results[kMapInstructions];
+    for (uint i = 0; i < kMapInstructions; ++i) {
+        const device MapInstruction& op = frame.mapInstructions[first + i];
+        float3 value(op.input.value);
+        if (op.flags & MAP_BLEND) {
+            float amount = op.amount;
+            if (op.amountInput >= 0) amount *= average(results[op.amountInput]);
+            const float3 a = results[op.colorA];
+            const float3 b = results[op.colorB];
+            if (amount <= op.thresholdMin) {
+                value *= a;
+            } else if (amount >= op.thresholdMax) {
+                value *= b;
+            } else {
+                const float divisor = op.thresholdMax - op.thresholdMin;
+                float t = divisor > 0.f ? (amount - op.thresholdMin) / divisor : 0.f;
+                if (op.flags & MAP_CUBIC) t = t * t * (3.f - 2.f * t);
+                value *= a + (b - a) * t;
+            }
+        } else if (op.input.texture >= 0) {
+            value *= sampleTexture(frame, tiles, op.input.texture, st, footprint);
+        }
+        if (op.flags & MAP_END) return value;
+        results[i] = value;
+    }
+    return float3(0.f);
+}
+
 inline float3 evaluate(const device Frame& frame, const device Tile* tiles,
                        const device Slot& slot, float2 st, float2 footprint)
 {
     const float3 value(slot.value);
+    if (kMapPrograms && slot.texture < -1) {
+        return value * evaluateMap(frame, tiles, -2 - slot.texture, st, footprint);
+    }
     return slot.texture < 0 ? value : value * sampleTexture(frame, tiles, slot.texture, st, footprint);
 }
 
@@ -219,7 +256,6 @@ inline float velvetAlbedo(const device Frame& frame, float c, float roughness)
 
 // ---- lobes
 
-constant uint kFeatures [[function_constant(0)]];
 constant bool kLayered = kFeatures & FEATURE_LAYERS;
 constant bool kGlass = kFeatures & FEATURE_GLASS;
 constant bool kCoat = kFeatures & FEATURE_COAT;
