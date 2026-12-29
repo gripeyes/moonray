@@ -1611,8 +1611,25 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
             return;
         }
     }
-    if (light.getDistribution() && l.type == native::LIGHT_DISTANT) refuse("an image on " + type);
-    if (light.isMb()) refuse("motion blur");
+    if (light.isMb()) {
+        const Mat4f end = toFloat(object->get(rdl2::Node::sNodeXformKey, 1.f) * fs.mScene->getWorld2Render());
+        const float sz = length(asVec3(xform.vz));
+        const Vec3f a = asVec3(end.vx) / sx, b = asVec3(end.vy) / sy, c = asVec3(end.vz) / sz;
+        auto rigid = [](Vec3f u, Vec3f v, Vec3f w) {
+            return std::abs(dot(u, u) - 1.f) < 1e-5f && std::abs(dot(v, v) - 1.f) < 1e-5f &&
+                   std::abs(dot(w, w) - 1.f) < 1e-5f && std::abs(dot(u, v)) < 1e-5f &&
+                   std::abs(dot(u, w)) < 1e-5f && std::abs(dot(v, w)) < 1e-5f && dot(cross(u, v), w) > 0.f;
+        };
+        if (!rigid(x, y, z) || !rigid(a, b, c)) refuse("non-rigid light motion");
+        // R(open)^T R(close) rotates render-space vectors about the emitter centre.
+        Quaternion3f q(x.x*a + y.x*b + z.x*c, x.y*a + y.y*b + z.y*c, x.z*a + y.z*b + z.z*c);
+        if (q.r < 0.f) q *= -1.f;
+        l.rotation = toNative(Vec3f(q.i, q.j, q.k));
+        l.motionCos = q.r;
+        l.motionShift = toNative(asVec3(end.vw) - asVec3(xform.vw));
+        l.flags |= native::LIGHT_MOVING;
+        mFrame.lightMotion = 1;
+    }
     if (type != "EnvLight") {
         // Use the profile parsed and normalized by Light::updateIes. Inactive
         // or invalid assets have no data, exactly as on the CPU.
@@ -1709,6 +1726,9 @@ NativeScene::addAssignments(const FrameState& fs)
                 const auto chain = chains.emplace(std::make_pair(list, light), uint32_t(mFilters.size()));
                 if (chain.second) {
                     const std::string problem = NativeFilters::add(*list, *light, mFilters, mCurves);
+                    for (size_t j = chain.first->second; j < mFilters.size(); ++j) {
+                        if (mFilters[j].type != native::LIGHTFILTER_END && (mFilters[j].motion >= 0 || mFilters[j].motion == -2)) mFrame.lightMotion = 1;
+                    }
                     if (!problem.empty()) refuse(problem);
                 }
                 filtered.back() = chain.first->second;
@@ -1917,7 +1937,9 @@ NativeScene::addLayers(const FrameState& fs)
             if (layer.filter != native::FILTER_SUM || layer.channels > 3) {
                 refuse("an unusual pixel filter on a light path output");
             }
-            if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unoccluded light path outputs");
+            if (entry.lpePrefixFlags() == AovSchema::sLpePrefixUnoccluded) {
+                if (layer.attribute < 32) mFrame.unoccludedMask |= 1u << layer.attribute;
+            } else if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unknown light path prefix");
         } else {
             refuse("visibility render outputs");
         }
@@ -2205,7 +2227,7 @@ NativeScene::features() const
     if (mFilters.size() > 1) features |= native::FEATURE_LIGHT_EXTRAS;
     for (const native::Light& light : mLights) {
         if (light.ies || light.type == native::LIGHT_SPOT || light.type == native::LIGHT_CYLINDER ||
-            (light.flags & (native::LIGHT_SHAPED | native::LIGHT_SPREAD))) features |= native::FEATURE_LIGHT_EXTRAS;
+            (light.flags & (native::LIGHT_SHAPED | native::LIGHT_MOVING | native::LIGHT_SPREAD))) features |= native::FEATURE_LIGHT_EXTRAS;
     }
     if (mFrame.lightPathStart) features |= native::FEATURE_LIGHT_PATHS;
     return features;

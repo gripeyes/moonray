@@ -8,6 +8,14 @@
 namespace moonray {
 namespace native {
 
+inline float3 shutterRotate(float3 v, float3 rotation, float cosine, float t)
+{
+    const float angle = acos(clamp(cosine, 0.f, 1.f));
+    const float sine = sin(angle);
+    const float3 q = rotation * (sine < 1e-5f ? t : sin(t * angle) / sine);
+    return v + 2.f * cross(q, cross(q, v) + cos(t * angle) * v);
+}
+
 constant float kPi = 3.14159265358979f;
 constant float kInvPi = 0.318309886183791f;
 constant float kInfinity = 1e30f;

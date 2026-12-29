@@ -68,6 +68,19 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
 {
     native::LightFilter f = {};
     f.curve = -1;
+    f.motion = -1;
+    // Keep motion records out of the hot static filter array. The CPU already
+    // decomposed the transforms and aligned the quaternion hemispheres.
+    auto motion = [&](const auto* source) {
+        f.motion = int(curves.size());
+        for (int i = 0; i < 2; ++i) {
+            const auto& p = source->mPosition[i];
+            const auto& q = source->mOrientation[i];
+            const auto& a = source->mLocal2RenderScale[i];
+            curves.insert(curves.end(), {p.x, p.y, p.z, q.i, q.j, q.k, q.r,
+                          a.vx.x, a.vx.y, a.vx.z, a.vy.x, a.vy.y, a.vy.z, a.vz.x, a.vz.y, a.vz.z});
+        }
+    };
     f.density = 1.f;
     f.color = {1.f, 1.f, 1.f};
 
@@ -91,7 +104,7 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.nearDistance = decay->mIntensityNearDistance;
 
     } else if (const auto* rod = dynamic_cast<const pbr::RodLightFilter*>(filter)) {
-        if (rod->isMb()) return "motion blur";
+        if (rod->isMb()) motion(rod);
         f.type = native::LIGHTFILTER_ROD;
         f.flags = rod->mInvert ? native::LIGHTFILTER_INVERT : 0;
         f.density = rod->mDensity;
@@ -105,9 +118,10 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.curve = addCurve([&](float t) { return Color(rod->mRamp.eval1D(t)); }, curves);
 
     } else if (const auto* doors = dynamic_cast<const pbr::BarnDoorLightFilter*>(filter)) {
-        if (doors->isMb()) return "motion blur";
+        if (!doors->mUseLightXform && doors->isMb()) motion(doors);
         const auto* flat = dynamic_cast<const pbr::LocalParamLight*>(&light);
-        if (doors->mUseLightXform && !flat) return "barn doors that follow an environment light";
+        if (doors->mUseLightXform && light.isMb()) f.motion = -2;
+        if (doors->mUseLightXform && !flat) f.motion = -3; // orientation only for distant and dome lights
         f.type = native::LIGHTFILTER_BARN_DOOR;
         f.flags = (doors->mInvert ? native::LIGHTFILTER_INVERT : 0) |
                   (doors->mMode == PHYSICAL ? native::LIGHTFILTER_PHYSICAL : 0);
@@ -117,7 +131,8 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.color = toNative(doors->mColor);
         f.focalDistance = doors->mFocalDist;
         f.radius = doors->mRadius;
-        setRows(Mat4f(doors->mUseLightXform ? flat->getXformRender2Local(0.f) : doors->mRender2Local0), f.toFilter);
+        if (f.motion != -3)
+            setRows(Mat4f(doors->mUseLightXform ? flat->getXformRender2Local(0.f) : doors->mRender2Local0), f.toFilter);
         setRows(doors->mProjector2Screen, f.toScreen, true);
         f.corner[0] = doors->mMinCorner.x;
         f.corner[1] = doors->mMinCorner.y;

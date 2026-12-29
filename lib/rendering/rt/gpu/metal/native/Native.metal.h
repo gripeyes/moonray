@@ -340,16 +340,19 @@ inline float3 clampSample(const device Frame& frame, uint depth, float3 color)
 
 // Light that arrived, for the layers whose expression describes the way it took. The last column
 // of the table is emission, the others are the lights.
-inline void addToLightPaths(const device Frame& frame, device float* values, uint state, uint light, float3 value)
+inline void addToLightPaths(const device Frame& frame, device float* values, uint state, uint light,
+                            float3 value, float3 beforeShadow)
 {
     uint mask = frame.lightLists[frame.lightPathTable + state * frame.lightPathRow + LIGHT_PATH_EVENTS + light];
     if (!mask || !all(isfinite(value))) return;
     value /= float(frame.splits);
+    beforeShadow /= float(frame.splits);
     for (uint i = 0; mask && i < frame.layerCount; ++i) {
         const device Layer& layer = frame.layers[i];
         if (layer.source != LAYER_LIGHT_PATH || !(mask >> layer.attribute & 1)) continue;
         mask &= ~(1u << layer.attribute);
-        for (uint c = 0; c < layer.channels; ++c) values[layer.offset + c] += value[c];
+        const float3 rgb = (frame.unoccludedMask >> layer.attribute & 1u) ? beforeShadow : value;
+        if (all(isfinite(rgb))) for (uint c = 0; c < layer.channels; ++c) values[layer.offset + c] += rgb[c];
     }
 }
 
@@ -391,11 +394,12 @@ inline float3 evalLinkedSurface(const device Frame& frame, thread const Surface&
 // Light of one light by way of a surface, which each kind of lobe takes a share of
 inline void addToLightPaths(const device Frame& frame, device float* values, const device Path& path,
                             thread const Surface& surface, bool exit, const device Light& light, uint index,
-                            float3 wi, float3 value, float lightPdf, bool linked)
+                            float3 wi, float3 value, float3 beforeShadow, float lightPdf, bool linked)
 {
     if (!kLightPaths || !path.lightPath) return;
     value *= float3(path.lightPathScale);
-    if (exit) return addToLightPaths(frame, values, path.lightPath, index, value);
+    beforeShadow *= float3(path.lightPathScale);
+    if (exit) return addToLightPaths(frame, values, path.lightPath, index, value, beforeShadow);
     float3 parts[LIGHT_PATH_STRAIGHT];
     float3 whole;
     if (kLobeLightSets && linked) {
@@ -408,7 +412,7 @@ inline void addToLightPaths(const device Frame& frame, device float* values, con
     for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) {
         if (maxOf(parts[i]) <= 0.f) continue;
         addToLightPaths(frame, values, nextLightPath(frame, path.lightPath, i), index,
-                        value * shareOf(parts[i], whole));
+                        value * shareOf(parts[i], whole), beforeShadow * shareOf(parts[i], whole));
     }
 }
 
@@ -481,10 +485,7 @@ inline float3 cameraRender(const device Frame& frame, float3 v)
 
 inline float3 cameraRotate(const device Frame& frame, float3 v, float t)
 {
-    const float angle = acos(clamp(frame.cameraCos, 0.f, 1.f));
-    const float sine = sin(angle);
-    const float3 q = float3(frame.cameraRotation) * (sine < 1e-5f ? t : sin(t * angle) / sine);
-    return v + 2.f * cross(q, cross(q, v) + cos(t * angle) * v);
+    return shutterRotate(v, float3(frame.cameraRotation), frame.cameraCos, t);
 }
 
 inline float3 cameraPoint(const device Frame& frame, float3 p, float t)
@@ -658,31 +659,40 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                        : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
             if (kLobeLightSets && !camera && (!inLightSet(frame, path.lobeLightSet, which) ||
                                              !inParentLightSets(frame, path, which))) continue;
-            LightSample s = lightAlong(frame, tiles, light, origin, direction, limit, camera);
+            // The BSDF proposal can reach a light behind the nearest blocker.
+            // Only pre-shadow outputs receive that contribution.
+            const bool pre = kLightPaths && frame.unoccludedMask && !camera && path.lightPath;
+            LightSample s = lightAlong(frame, tiles, light, origin, direction, pre ? kInfinity : limit, camera, path.time);
             if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
+            float3 shadow = s.distance > limit ? float3(0.f) : float3(1.f);
             float weight = 1.f;
             if (!camera) {
                 if (legacyBounce) {
                     const float arrives = unshadowed(frame, tiles, records, tracer, origin, s, path.tMin,
                                                      path.shadowReceiver, light);
-                    if (arrives < 1.f) s.radiance *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
-                } else if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) continue;
+                    if (arrives < 1.f) shadow = mix(shadowScale(light, s.distance), float3(1.f), arrives);
+                } else if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) {
+                    if (!pre) continue;
+                    shadow = 0.f;
+                }
                 if (from->filtered) {
                     // The segment reaching the emitter was sampled at the previous vertex.
                     const uint diffuse = depths.y - uint(bool(path.flags & PATH_FROM_DIFFUSE));
                     const uint specular = depths.z + depths.w - uint(bool(path.flags & (PATH_FROM_GLOSSY | PATH_FROM_MIRROR)));
                     s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i],
-                                              origin, s, diffuse, specular);
+                                              origin, s, diffuse, specular, light, path.time);
                 }
                 weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
                          (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
             } else if (light.flags & LIGHT_OPAQUE_ALPHA) {
                 path.flags |= PATH_ALPHA;
             }
-            const float3 value = clampSample(frame, nonMirror, throughput * s.radiance * weight);
+            const float3 direct = throughput * s.radiance * weight;
+            const float3 value = clampSample(frame, nonMirror, direct * shadow);
             radiance += value;
             if (kLightPaths && path.lightPath) {
-                addToLightPaths(frame, layers, path.lightPath, which, value * float3(path.lightPathScale));
+                addToLightPaths(frame, layers, path.lightPath, which, value * float3(path.lightPathScale),
+                                clampSample(frame, nonMirror, direct) * float3(path.lightPathScale));
             }
         }
         path.radiance = radiance;
@@ -731,7 +741,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         radiance += emitted;
         if (kLightPaths && path.lightPath && maxOf(emitted) > 0.f) {
             addToLightPaths(frame, layers, path.lightPath, frame.lightPathRow - LIGHT_PATH_EVENTS - 1,
-                            emitted * float3(path.lightPathScale));
+                            emitted * float3(path.lightPathScale), emitted * float3(path.lightPathScale));
         }
         path.radiance = radiance;
     }
@@ -764,11 +774,11 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const uint which = frame.lightLists[assignment->firstLight + order];
         if (kLobeLightSets && !inParentLightSets(frame, path, which)) continue;
         const device Light& light = frame.lights[which];
-        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
+        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair(), path.time);
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         if (assignment->filtered) {
             s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
-                                      hit.position, s, depths.y, depths.z + depths.w);
+                                      hit.position, s, depths.y, depths.z + depths.w, light, path.time);
         }
         const float lightPdf = s.pdf * choice;
         float3 value;
@@ -799,21 +809,23 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             }
             continue;
         }
+        const float3 beforeShadow = value;
         const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
         radiance += value;
-        addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, lightPdf, linked);
+        addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, beforeShadow, lightPdf, linked);
     }
     if (total > 0.f) {
         const float keep = nonMirror && frame.rouletteThreshold > 0.f ? min(1.f, total / frame.rouletteThreshold) : 1.f;
         if (random.pair().x < keep) {
             const device Light& light = frame.lights[keptLight];
             float3 value = keptValue * (total / keep);
+            const float3 beforeShadow = value;
             const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, shadowNear, hit.assignment, light);
             if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
             radiance += value;
             addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction,
-                            value, kept.pdf * choice, linked);
+                            value, beforeShadow, kept.pdf * choice, linked);
         }
     }
     path.radiance = radiance;
@@ -1004,7 +1016,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     device Path& path = paths[index];
     path = {};
     path.tMin = frame.nearPlane / dot(direction, forward);
-    if (frame.cameraFlags || frame.geometryMotion) {
+    if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion) {
         const float u = random.pair().x, bias = frame.shutterBias;
         const float t = bias == 0.f ? u : bias > 0.f ? pow(u, 1.f / (1.f + bias)) :
                                                    1.f - pow(1.f - u, 1.f / (1.f - bias));

@@ -323,11 +323,14 @@ enum LightFlags
     LIGHT_HEMISPHERE    = 1 << 6,
     LIGHT_NO_SHADOW     = 1 << 7,
     LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
-    LIGHT_PRESENCE_SHADOWS = 1 << 9
+    LIGHT_PRESENCE_SHADOWS = 1 << 9,
+    LIGHT_MOVING = 1 << 10
 };
 
 struct Light
 {
+    NativeVec3 motionShift;
+    NativeVec3 rotation; float motionCos;
     NativeVec3 position;  uint type;
     NativeVec3 x;         float halfWidth;      // render space, unit length
     NativeVec3 y;         float halfHeight;     // disk and sphere: radius
@@ -378,6 +381,7 @@ struct LightFilter
     uint type;
     uint flags;
     float density;
+    int motion;                 // curve storage offset, -1 static, -2 moving local emitter, -3 dome or distant
     int curve;                  // first of kCurveSteps + 1 colors in Frame::curves
     NativeVec3 color;
     uint mode;                  // combine: how. Barn doors: what is in front of them
@@ -474,7 +478,7 @@ struct Frame
     NativeVec3 cameraShift; float shutterBias;
     NativeVec3 inverseShift; float shutterDuration;
     float projection[12]; // screen x, y and homogeneous denominator
-    uint motionOutput, geometryMotion, analytic;
+    uint motionOutput, geometryMotion, lightMotion, analytic;
     float cameraToWorld[12];    // render to world, 3 rows of 4
 
     uint width, height;         // of the rendered region
@@ -504,6 +508,7 @@ struct Frame
     uint maxSubsurface;         // walks in one path
     uint lightPathTable;        // place in lightLists
     uint lightPathRow;
+    uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
