@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeScene.h"
+#include "NativeFilters.h"
 
+#include <moonray/rendering/rndr/RenderOutputDriver.h>
 #include <moonray/rendering/geom/IntersectionInit.h>
 #include <moonray/rendering/geom/prim/BVHUserData.h>
 #include <moonray/rendering/geom/prim/Primitive.h>
@@ -14,13 +16,19 @@
 #include <moonray/rendering/pbr/integrator/PathIntegrator.h>
 #include <moonray/rendering/pbr/integrator/WalkMedium.h>
 #include <moonray/rendering/pbr/light/Light.h>
+#include <moonray/rendering/pbr/light/SpotLight.h>
+#include <moonray/rendering/pbr/lightfilter/LightFilter.h>
 #include <moonray/rendering/pbr/sampler/PixelFilter.h>
 #include <moonray/rendering/shading/Intersection.h>
+#include <moonray/rendering/shading/TextureColorManagement.h>
+#include <moonray/rendering/shading/bsdf/FilmOptics.h>
 #include <moonray/rendering/shading/bsdf/Fresnel.h>
 
+#include <scene_rdl2/scene/rdl2/RenderOutput.h>
 #include <scene_rdl2/scene/rdl2/rdl2.h>
 
 #include <tbb/parallel_for.h>
+#include <array>
 #include <atomic>
 #include <mutex>
 
@@ -118,6 +126,7 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
     if (known != mTextureIndices.end()) return known->second;
 
     const std::string& type = map->getSceneClass().getName();
+    if (type == "UsdUVTexture") return addUsdTexture(map);
     if (type != (normal ? "ImageNormalMap" : "ImageMap")) {
         refuse(type);
         return -1;
@@ -176,6 +185,97 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
 }
 
 int
+NativeScene::addUsdTexture(const rdl2::SceneObject* map)
+{
+    MaterialReader read(*this, map);
+    const rdl2::SceneObject* st = read.binding("st");
+    if (!st || st->getSceneClass().getName() != "UsdPrimvarReader_float2") {
+        refuse("texture coordinates of a USD texture");
+        return -1;
+    }
+    const std::string name = MaterialReader(*this, st).get<rdl2::String>("varname", "st");
+    if (name != "st") refuse("texture coordinates other than st");
+
+    NativeImage image;
+    image.mFile = read.get<rdl2::String>("file", "");
+    const int space = read.get<rdl2::Int>("sourceColorSpace", 3);
+    image.mColorSpace = read.get<rdl2::String>("source_color_space", "");
+    if (image.mColorSpace.empty()) image.mColorSpace = space == 0 ? "raw" : space == 1 ? "sRGB" : "auto";
+    image.mGammaMode = space ? 2 : 0;
+
+    native::Texture texture = {};
+    texture.rotationCos = texture.scaleX = texture.scaleY = 1.f;
+    texture.exponent = {1.f, 1.f, 1.f};
+    texture.gain = toNative(read.get<rdl2::Rgb>("scale", sWhite));
+    texture.offset = toNative(read.get<rdl2::Rgb>("bias", sBlack));
+    texture.fallback = toNative(read.get<rdl2::Rgb>("fallback", sBlack));
+    const int wrap = read.get<rdl2::Int>("wrapS", 4);
+    const auto repeats = [](int mode) { return mode == 2 || mode == 4; };
+    if (wrap == 0 || wrap == 3 || repeats(wrap) != repeats(read.get<rdl2::Int>("wrapT", 4))) {
+        refuse("a border or mirrored texture");
+    }
+    const int output = read.get<rdl2::Int>("output_mode", 0);
+    texture.flags = native::TEXTURE_COLOR | native::TEXTURE_DECODED | (repeats(wrap) ? native::TEXTURE_WRAP : 0) |
+                    (output ? native::TEXTURE_ONE_CHANNEL | (output - 1) << native::TEXTURE_CHANNEL_SHIFT : 0);
+
+    const int index = mTextures.size();
+    mTextures.push_back(texture);
+    mImages.push_back(image);
+    return mTextureIndices[map] = index;
+}
+
+// The reflection of a measured metal, with a thin film on it if there is one,
+// in the table that Dwa Base makes too
+int
+NativeScene::addMetal(const rdl2::Material* object)
+{
+    using namespace shading::texture_color_management;
+    MaterialReader read(*this, object);
+    film::Medium metal;
+    metal.metal = std::clamp(read.get<rdl2::Int>("metal_optics", 0), 0, 6);
+    if (!metal.metal) return -1;
+    const Vec3f eta = read.get<rdl2::Vec3f>("metal_eta", Vec3f(.2f, .9f, 1.1f));
+    const Vec3f k = read.get<rdl2::Vec3f>("metal_k", Vec3f(3.9f, 2.45f, 2.14f));
+    for (int c = 0; c < 3; ++c) {
+        metal.n[c] = std::clamp(eta[c], .001f, 100.f);
+        metal.k[c] = std::clamp(k[c], 0.f, 100.f);
+    }
+    metal.index = std::clamp(read.get<rdl2::Float>("film_ior", 1.4f), 1.f, 3.f);
+    if (read.get<rdl2::Int>("film_target", 0) == 1) {
+        metal.thickness = std::clamp(read.get<rdl2::Float>("film_thickness_nm", 0.f), 0.f, 2000.f);
+    }
+    film::Matrix matrix;
+    const auto transform = createTextureProcessor("native metal", "lin_rec709");
+    if (transform.mProcessor) {
+        for (int j = 0; j < 3; ++j) {
+            float rgb[3] = {};
+            rgb[j] = 1.f;
+            applyProcessor(reinterpret_cast<intptr_t>(transform.mProcessor.get()), rgb);
+            for (int c = 0; c < 3; ++c) matrix.m[c][j] = rgb[c];
+        }
+    }
+
+    // Edits of other things ask for the same few again
+    using Table = std::array<float, 198>;
+    std::vector<double> key = {double(metal.metal), metal.thickness, metal.index};
+    key.insert(key.end(), metal.n, metal.n + 3);
+    key.insert(key.end(), metal.k, metal.k + 3);
+    key.insert(key.end(), &matrix.m[0][0], &matrix.m[0][0] + 9);
+    static std::mutex mutex;
+    static std::map<std::vector<double>, Table> tables;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto found = tables.find(key);
+    if (found == tables.end()) {
+        if (tables.size() > 64) tables.clear();
+        found = tables.emplace(key, Table()).first;
+        film::build(metal, matrix, found->second.data());
+    }
+    const int first = mCurves.size();
+    mCurves.insert(mCurves.end(), found->second.begin(), found->second.end());
+    return first;
+}
+
+int
 NativeScene::addMaterial(const rdl2::Material* object)
 {
     if (!object) return -1;
@@ -191,13 +291,41 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.translucency = m.translucencyColor = m.scatterDistance = off;
     m.coatColor = m.fuzzColor = m.transmissionColor = on;
     m.coatIor = 1.5f;
-    m.normal = {{1.f, 1.f, 1.f}, -1};
+    m.normal = m.coatNormal = m.fuzzNormal = {{1.f, 1.f, 1.f}, -1};
+    m.anisotropy = off;
+    m.presence = on;
+    m.metalFilm = -1;
+    m.tangentX = 1.f;
+    const auto normalMap = [&](native::Slot& slot, const char* name, const char* dialName, uint32_t flag) {
+        const float dial = read.get<rdl2::Float>(dialName, 1.f);
+        const auto* map = read.get<rdl2::SceneObject*>(name, nullptr);
+        if (!map || dial == 0.f) return;
+        read.requireUnbound(dialName);
+        slot = {{dial, dial, dial}, addTexture(map, true)};
+        m.flags |= flag;
+    };
 
     if (type == "UsdPreviewSurface") {
-        if (read.get<rdl2::Float>("opacity", 1.f) != 1.f || read.binding("opacity")) refuse("opacity");
-        if (read.binding("normal")) refuse("a normal map on UsdPreviewSurface");
-        const Vec3f normal = read.get<rdl2::Vec3f>("normal", Vec3f(0.f, 0.f, 1.f));
-        if (normal.x != 0.f || normal.y != 0.f) refuse("a constant normal");
+        const float threshold = read.get<rdl2::Float>("opacityThreshold", 0.f);
+        if (threshold > 0.f) {
+            read.requireUnbound("opacityThreshold");
+            m.presence = read.scalar("opacity", 1.f);
+            m.presenceThreshold = threshold;
+            m.flags |= native::MATERIAL_PRESENCE;
+        } else if (read.get<rdl2::Float>("opacity", 1.f) != 1.f || read.binding("opacity")) {
+            // MoonRay makes glass of it
+            m.transmission = read.scalar("opacity", 1.f);
+            m.flags |= native::MATERIAL_OPACITY;
+            if (read.get<rdl2::Float>("clearcoat", 0.f) != 0.f || read.binding("clearcoat")) refuse("clearcoat on glass");
+            if (read.get<rdl2::Int>("useSpecularWorkflow", 0)) m.transmission = off, m.flags &= ~native::MATERIAL_OPACITY;
+        }
+        if (const rdl2::SceneObject* map = read.binding("normal")) {
+            m.normal.texture = addTexture(map, true);
+            m.flags |= native::MATERIAL_NORMAL_MAP;
+        } else {
+            const Vec3f normal = read.get<rdl2::Vec3f>("normal", Vec3f(0.f, 0.f, 1.f));
+            if (normal.x != 0.f || normal.y != 0.f) refuse("a constant normal");
+        }
         m.albedo = read.color("diffuseColor", Color(.18f));
         m.metallicColor = m.metallicEdgeColor = m.albedo;
         m.roughness = read.scalar("roughness", .5f);
@@ -209,11 +337,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
-        m.flags = 0;
     } else if (type == "DwaBaseMaterial") {
         const bool showSpecular = read.get<rdl2::Bool>("show_specular", true);
         const bool showDiffuse = read.get<rdl2::Bool>("show_diffuse", true);
         const bool eon = read.get<rdl2::Bool>("use_eon", false);
+        const bool porous = read.get<rdl2::Bool>("use_porous_diffuse", false);
         const float metallic = read.get<rdl2::Float>("metallic", 0.f);
         const bool allMetal = metallic == 1.f && !read.binding("metallic");
         m.albedo = showDiffuse ? read.color("albedo", sWhite) : off;
@@ -239,7 +367,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if (read.get<rdl2::Bool>("use_ltc_sheen", false)) m.flags |= native::MATERIAL_LTC_FUZZ;
             if (read.get<rdl2::Bool>("use_absorbing_fuzz_fibers", false)) m.flags |= native::MATERIAL_ABSORBING_FUZZ;
             read.requireOff("fuzz_structure", "fuzz made of flakes or threads");
-            read.requireOff("fuzz_normal", "a normal map on fuzz");
+            normalMap(m.fuzzNormal, "fuzz_normal", "fuzz_normal_dial", native::MATERIAL_FUZZ_NORMAL);
         }
 
         const bool coat = read.get<rdl2::Bool>("show_clearcoat", false) && !zero("clearcoat");
@@ -255,7 +383,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
             read.requireOff("clearcoat_darkening", "clearcoat darkening");
             read.requireOff("clearcoat_roughening", "clearcoat roughening");
             read.requireOff("clearcoat_internal_reflections", "reflections inside the clearcoat");
-            read.requireOff("use_independent_clearcoat_normal", "a normal map on the clearcoat");
+            if (read.get<rdl2::Bool>("use_independent_clearcoat_normal", false)) {
+                normalMap(m.coatNormal, "independent_clearcoat_normal", "clearcoat_normal_dial",
+                          native::MATERIAL_COAT_NORMAL);
+            }
         }
         read.requireOff("show_glitter", "glitter");
         read.requireOff("physical_layers", "physical layers");
@@ -263,10 +394,26 @@ NativeScene::addMaterial(const rdl2::Material* object)
         read.requireOff("microfacet_normals", "microfacet normals");
         read.requireOff("diffuse_lightset", "light sets on lobes");
         read.requireOff("specular_lightset", "light sets on lobes");
-        if (metallic != 0.f) read.requireOff("metal_optics", "measured metal");
-        read.requireOff("film_target", "thin films");
+        if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
+        const int film = read.get<rdl2::Int>("film_target", 0);
+        if (film && (film != 1 || !allMetal || m.metalFilm < 0 || read.binding("film_thickness_nm") ||
+                     read.binding("film_ior"))) {
+            refuse("thin films on anything but measured metal");
+        }
         if (showSpecular) {
-            read.requireOff("anisotropy", "anisotropy");
+            const rdl2::SceneObject* brushed = read.binding("anisotropy");
+            if (brushed || read.get<rdl2::Float>("anisotropy", 0.f) != 0.f) {
+                m.anisotropy = read.scalar("anisotropy", 0.f);
+                read.requireUnbound("shading_tangent");
+                const Vec2f way = read.get<rdl2::Vec2f>("shading_tangent", Vec2f(1.f, 0.f));
+                const float size = scene_rdl2::math::sqrt(way.x * way.x + way.y * way.y);
+                if (size > 0.f) {
+                    m.tangentX = way.x / size;
+                    m.tangentY = way.y / size;
+                }
+                if (!allMetal && read.get<rdl2::Bool>("show_transmission", true) &&
+                    read.get<rdl2::Float>("transmission", 0.f) != 0.f) refuse("brushed glass");
+            }
             read.requireOff("iridescence", "iridescence");
             if (read.get<rdl2::Int>("specular_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN;
         }
@@ -316,8 +463,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     read.requireOff("crease_attenuation", "crease attenuation");
                     read.requireOff("sss_trace_set", "a trace set for subsurface scattering");
                 }
-                read.requireOff("use_porous_diffuse", "porous diffuse");
-                if (!eon) read.requireOff("diffuse_roughness", "rough diffuse without EON");
+                if (!eon && !porous) read.requireOff("diffuse_roughness", "rough diffuse without EON");
 
                 if (!black("diffuse_transmission_color") && !zero("diffuse_transmission")) {
                     m.translucency = read.scalar("diffuse_transmission", 1.f);
@@ -328,17 +474,18 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 }
             }
         }
-        if (read.get<rdl2::Float>("presence", 1.f) != 1.f || read.binding("presence")) refuse("presence");
-
-        const float dial = read.get<rdl2::Float>("input_normal_dial", 1.f);
-        const auto* normal = read.get<rdl2::SceneObject*>("input_normal", nullptr);
-        if (normal && dial != 0.f) {
-            read.requireUnbound("input_normal_dial");
-            m.normal = {{dial, dial, dial}, addTexture(normal, true)};
-            m.flags |= native::MATERIAL_NORMAL_MAP;
-            read.requireOff("normal_AA_strategy", "normal map filtering");
+        if (read.get<rdl2::Float>("presence", 1.f) != 1.f || read.binding("presence")) {
+            m.presence = read.scalar("presence", 1.f);
+            m.flags |= native::MATERIAL_PRESENCE;
         }
-        if (eon) m.flags |= native::MATERIAL_EON;
+        normalMap(m.normal, "input_normal", "input_normal_dial", native::MATERIAL_NORMAL_MAP);
+        if (m.flags & native::MATERIAL_NORMAL_MAP) {
+            const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
+            if (filtering == 1) m.normalFiltering = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
+            else if (filtering && read.binding("normal_variance")) refuse("directional normal map filtering");
+        }
+        if (eon || porous) m.flags |= native::MATERIAL_EON;
+        if (porous) m.flags |= native::MATERIAL_POROUS;
         if (read.get<rdl2::Bool>("thin_geometry", false)) m.flags |= native::MATERIAL_THIN;
         if (!read.get<rdl2::Bool>("casts_caustics", false)) m.flags |= native::MATERIAL_NO_CAUSTICS;
     } else {
@@ -354,6 +501,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.walkExitFlux = m.walkExitIor > 1.f
             ? pbr::walkExitFlux(shading::OneMinusRoughFresnel(&boundary, m.walkExitRoughness)) : 1.f;
         mWalkWaves = std::max(mWalkWaves, 10 * mFrame.maxSubsurface);
+    }
+
+    if (m.flags & native::MATERIAL_PRESENCE) {
+        const auto& vars = object->getSceneClass().getSceneContext()->getSceneVariables();
+        mFrame.maxPresence = max(vars.get(rdl2::SceneVariables::sMaxPresenceDepth), 1);
     }
 
     const int index = mMaterials.size();
@@ -399,35 +551,71 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
             l.area = 4.f * l.halfWidth * l.halfHeight;
         } else if (type == "DiskLight" || type == "SphereLight") {
             l.type = type == "DiskLight" ? native::LIGHT_DISK : native::LIGHT_SPHERE;
-            l.halfHeight = read.get<rdl2::Float>("radius", 1.f) * sx;
+            l.halfWidth = l.halfHeight = read.get<rdl2::Float>("radius", 1.f) * sx;
             l.area = sPi * l.halfHeight * l.halfHeight;
+        } else if (type == "CylinderLight") {
+            l.type = native::LIGHT_CYLINDER;
+            l.y = toNative(y);
+            l.z = toNative(z);
+            l.halfWidth = read.get<rdl2::Float>("radius", 1.f) * sx;
+            l.halfHeight = .5f * read.get<rdl2::Float>("height", 1.f) * sx;
+            if (l.halfWidth <= 0.f || l.halfHeight <= 0.f) return;
+            l.area = 4.f * sPi * l.halfWidth * l.halfHeight;
         } else if (type == "DistantLight") {
             l.type = native::LIGHT_DISTANT;
             const float angle = .5f * deg2rad(max(read.get<rdl2::Float>("angular_extent", .53f), sEpsilon));
             const float s = scene_rdl2::math::sin(.5f * angle);
             l.versine = 2.f * s * s;
             l.cosAngle = scene_rdl2::math::cos(angle);
+        } else if (type == "SpotLight") {
+            const auto& spot = static_cast<const pbr::SpotLight&>(light);
+            l.type = native::LIGHT_SPOT;
+            l.halfWidth = spot.mLensRadius * sx;
+            l.halfHeight = spot.mLensRadiusY * sx;
+            l.area = sPi * l.halfWidth * l.halfHeight;
+            l.focalDistance = spot.mFocalDistance * sx;
+            l.focalRadius = spot.mFocalRadius * sx;
+            l.focalRadiusY = spot.mFocalRadiusY * sx;
+            l.falloffGradient = spot.mFalloffGradient;
+            l.blackLevel = spot.mBlackLevel;
+            l.falloff = clamp(read.get<rdl2::Int>("angle_falloff_type", 0), 0, 4);
         } else {
             refuse(type);
             return;
         }
     }
-    if (light.getDistribution() && l.type != native::LIGHT_ENV && l.type != native::LIGHT_RECT) {
-        refuse("an image on " + type);
-    }
+    if (light.getDistribution() && l.type == native::LIGHT_DISTANT) refuse("an image on " + type);
     if (light.isMb()) refuse("motion blur");
     if (type != "EnvLight") {
-        read.requireOff("use_shaping", "light shaping");
         read.requireOff("ies_file", "photometric lights");
-        if (read.get<rdl2::Float>("spread", 1.f) < 1.f) refuse("light spread");
+        const float spread = clamp(read.get<rdl2::Float>("spread", 1.f), 0.f, 1.f);
+        l.tanSpread = scene_rdl2::math::tan(max(spread, sEpsilon) * sHalfPi);
+        const bool sphere = l.type == native::LIGHT_SPHERE;
+        if (read.get<rdl2::Bool>("use_shaping", false)) {
+            if (l.type == native::LIGHT_DISTANT || l.type == native::LIGHT_SPOT) refuse("light shaping on " + type);
+            l.flags |= native::LIGHT_SHAPED;
+            l.focus = max(read.get<rdl2::Float>("emission_focus", 0.f), 0.f);
+            l.focusTint = toNative(read.get<rdl2::Rgb>("focus_tint", sBlack));
+            l.coneSoftness = saturate(read.get<rdl2::Float>("cone_softness", 0.f));
+            l.coneAngle = sphere ? deg2rad(clamp(read.get<rdl2::Float>("cone_angle", 180.f), 0.f, 180.f))
+                                 : spread * sHalfPi;
+            if (!sphere && spread > 0.f && spread < 1.f) l.flags |= native::LIGHT_SPREAD;
+        } else if (spread < 1.f) {
+            l.flags |= native::LIGHT_SPREAD;
+        }
     }
     if (light.getIsRayTerminator()) refuse("lights that end rays");
-    if (light.getMaxShadowDistance() > 0.f || light.getMinShadowDistance() > 0.f) refuse("shadow distances");
+    l.shadowStart = max(light.getMinShadowDistance(), 0.f);
+    l.shadowEnd = max(light.getMaxShadowDistance(), 0.f);
+    if (l.shadowStart > 0.f || l.shadowEnd > 0.f) l.flags |= native::LIGHT_SAMPLED_ONLY;
+    if (light.getPresenceShadows()) l.flags |= native::LIGHT_PRESENCE_SHADOWS;
 
     const int sided = read.get<rdl2::Int>("sidedness", 0);
     if (sided == 1) l.flags |= native::LIGHT_REVERSE;
     if (sided == 2) l.flags |= native::LIGHT_TWO_SIDED;
-    if (l.type == native::LIGHT_SPHERE && sided) refuse("a sphere light that shines inwards");
+    if ((l.type == native::LIGHT_SPHERE || l.type == native::LIGHT_CYLINDER) && sided) {
+        refuse("a sphere or cylinder light that shines inwards");
+    }
 
     l.radiance = toNative(light.getRadiance());
     l.diffuseScale = light.getLobeMultiplier(true);
@@ -446,6 +634,7 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
 
     mLightIndices[&light] = mLights.size();
     mLights.push_back(l);
+    mLightLabels.push_back(light.getLabelId());
     mLightImages.push_back(light.getDistribution());
 }
 
@@ -465,36 +654,119 @@ void
 NativeScene::addAssignments(const FrameState& fs)
 {
     const rdl2::Layer& layer = *fs.mLayer;
-    std::map<const pbr::LightPtrList*, std::pair<uint32_t, uint32_t>> lists;
+    std::map<std::pair<const pbr::LightPtrList*, std::vector<uint32_t>>, native::Assignment> lists;
+    std::map<std::pair<const pbr::LightFilterList*, const pbr::Light*>, uint32_t> chains;
+    mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
         native::Assignment assignment = {};
         assignment.material = -1;
         const auto part = layer.lookupGeomAndPart(id);
+        const pbr::LightPtrList* lights = part.first ? fs.mScene->getLightPtrList(id) : nullptr;
+        if (lights) {
+            const auto* filters = fs.mScene->getLightFilterLists(id);
+            std::vector<uint32_t> indices, filtered;
+            bool any = false;
+            for (size_t i = 0; i < lights->size(); ++i) {
+                const pbr::Light* light = (*lights)[i];
+                const auto index = mLightIndices.find(light);
+                if (index == mLightIndices.end()) continue;
+                indices.push_back(index->second);
+                filtered.push_back(0);
+                const pbr::LightFilterList* list = filters && i < filters->size() ? (*filters)[i] : nullptr;
+                if (!list || !list->getLightFilterCount()) continue;
+                const auto chain = chains.emplace(std::make_pair(list, light), uint32_t(mFilters.size()));
+                if (chain.second) {
+                    const std::string problem = NativeFilters::add(*list, *light, mFilters, mCurves);
+                    if (!problem.empty()) refuse(problem);
+                }
+                filtered.back() = chain.first->second;
+                any = true;
+            }
+            const auto known = lists.emplace(std::make_pair(lights, filtered), native::Assignment());
+            native::Assignment& shared = known.first->second;
+            if (known.second) {
+                shared.firstLight = mLightLists.size();
+                shared.lightCount = indices.size();
+                shared.filtered = any;
+                mLightLists.insert(mLightLists.end(), indices.begin(), indices.end());
+                if (any) mLightLists.insert(mLightLists.end(), filtered.begin(), filtered.end());
+            }
+            assignment = shared;
+            assignment.material = -1;
+        }
         if (part.first) {
             assignment.material = addMaterial(layer.lookupMaterial(id));
             if (layer.lookupVolumeShader(id)) refuse("volumes");
-            if (const auto* filters = fs.mScene->getLightFilterLists(id)) {
-                for (const pbr::LightFilterList* list : *filters) {
-                    if (list && list->getLightFilterCount() > 0) refuse("light filters");
-                }
-            }
-            const pbr::LightPtrList* lights = fs.mScene->getLightPtrList(id);
-            if (lights) {
-                auto known = lists.find(lights);
-                if (known == lists.end()) {
-                    const uint32_t first = mLightLists.size();
-                    for (const pbr::Light* light : *lights) {
-                        const auto index = mLightIndices.find(light);
-                        if (index != mLightIndices.end()) mLightLists.push_back(index->second);
-                    }
-                    known = lists.emplace(lights, std::make_pair(first, uint32_t(mLightLists.size() - first))).first;
-                }
-                assignment.firstLight = known->second.first;
-                assignment.lightCount = known->second.second;
-            }
         }
         mAssignments.push_back(assignment);
     }
+}
+
+void
+NativeScene::addLightPaths(const FrameState& fs, const std::vector<int>& expressions)
+{
+    using namespace lpe;
+    if (expressions.size() > 32) return refuse("more than 32 light path outputs");
+
+    // The GPU knows the labels of lights, not those of materials and their parts
+    std::set<std::string> known;
+    for (const auto& light : mLightIndices) known.insert(light.first->getRdlLight()->get(rdl2::Light::sLabel));
+    const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
+    for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
+        const rdl2::RenderOutput* output = outputs.getRenderOutput(i);
+        if (output->getResult() != rdl2::RenderOutput::RESULT_LIGHT_AOV) continue;
+        const std::string text = output->getLpe();
+        for (size_t at = text.find('\''); at != std::string::npos;) {
+            const size_t end = text.find('\'', at + 1);
+            if (end == std::string::npos) break;
+            if (!known.count(text.substr(at + 1, end - at - 1))) {
+                return refuse("light path outputs of material labels");
+            }
+            at = text.find('\'', end + 1);
+        }
+    }
+
+    const pbr::LightAovs& machine = *fs.mLightAovs;
+    const uint32_t row = native::LIGHT_PATH_EVENTS + mLights.size() + 1;
+    std::map<int, uint32_t> rows;       // state of the machine to row
+    std::vector<int> states(1, -1);     // and back. The first is the dead end
+    const auto rowOf = [&](int state) -> uint32_t {
+        if (state < 0) return 0;
+        const auto found = rows.emplace(state, uint32_t(states.size()));
+        if (found.second) states.push_back(state);
+        return found.first->second;
+    };
+    const auto layersOf = [&](int state) {
+        uint32_t mask = 0;
+        for (size_t i = 0; i < expressions.size(); ++i) {
+            if (machine.accepts(state, expressions[i])) mask |= 1u << i;
+        }
+        return mask;
+    };
+
+    std::vector<uint32_t> table(row, 0);
+    mFrame.lightPathStart = rowOf(machine.transition(StateMachine::sInitialStateId, EVENT_TYPE_CAMERA,
+                                                     EVENT_SCATTERING_TYPE_NONE, sNoLabel));
+    for (size_t at = 1; at < states.size(); ++at) {
+        if (at > 4096) return refuse("very complicated light path outputs");
+        const int state = states[at];
+        const auto scatter = [&](EventType event, EventScatteringType how) {
+            table.push_back(rowOf(machine.transition(state, event, how, sNoLabel)));
+        };
+        for (EventType event : {EVENT_TYPE_REFLECTION, EVENT_TYPE_TRANSMISSION}) {
+            scatter(event, EVENT_SCATTERING_TYPE_DIFFUSE);
+            scatter(event, EVENT_SCATTERING_TYPE_GLOSSY);
+            scatter(event, EVENT_SCATTERING_TYPE_MIRROR);
+        }
+        scatter(EVENT_TYPE_TRANSMISSION, EVENT_SCATTERING_TYPE_STRAIGHT);
+        for (int label : mLightLabels) {
+            table.push_back(layersOf(machine.transition(state, EVENT_TYPE_LIGHT, EVENT_SCATTERING_TYPE_NONE, label)));
+        }
+        table.push_back(layersOf(machine.transition(state, EVENT_TYPE_EMISSION, EVENT_SCATTERING_TYPE_NONE, sNoLabel)));
+    }
+    mFrame.lightPathRow = row;
+    mFrame.lightPathTable = mLightLists.size();
+    mLightLists.insert(mLightLists.end(), table.begin(), table.end());
 }
 
 void
@@ -503,6 +775,7 @@ NativeScene::addLayers(const FrameState& fs)
     using namespace pbr;
     mFrame.layerFloats = 0;
     uint32_t attributeFloats = 0;
+    std::vector<int> expressions;
     for (const auto& entry : *fs.mAovSchema) {
         native::Layer layer = {};
         layer.channels = entry.numChannels();
@@ -536,14 +809,43 @@ NativeScene::addLayers(const FrameState& fs)
             case AOV_SCHEMA_ID_STATE_DEPTH: layer.source = native::LAYER_DEPTH; break;
             default: refuse("a render output of surface derivatives, motion or wires"); break;
             }
+        } else if (type == AOV_TYPE_LIGHT_AOV) {
+            layer.source = native::LAYER_LIGHT_PATH;
+            layer.attribute = expressions.size();
+            expressions.push_back(entry.id());
+            if (layer.filter != native::FILTER_SUM || layer.channels > 3) {
+                refuse("an unusual pixel filter on a light path output");
+            }
+            if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unoccluded light path outputs");
         } else {
-            refuse(type == AOV_TYPE_MATERIAL_AOV ? "material render outputs" : "light path render outputs");
+            refuse(type == AOV_TYPE_MATERIAL_AOV ? "material render outputs" : "visibility render outputs");
         }
         mLayers.push_back(layer);
     }
     mFrame.layerCount = mLayers.size();
+    if (!expressions.empty()) addLightPaths(fs, expressions);
     if (fs.mRequiresDeepBuffer) refuse("deep images");
-    if (fs.mRequiresCryptomatteBuffer) refuse("Cryptomatte");
+    mFrame.cryptomatteAttribute = -1;
+    if (fs.mRequiresCryptomatteBuffer) {
+        const auto& vars = fs.mRenderContext->getSceneContext().getSceneVariables();
+        const auto& names = vars.get(rdl2::SceneVariables::sDeepIDAttributeNames);
+        const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
+        for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
+            const rdl2::RenderOutput* output = outputs.getRenderOutput(i);
+            if (output->getResult() != rdl2::RenderOutput::RESULT_CRYPTOMATTE) continue;
+            if (output->cryptomatteHasExtraOutput() || output->getCryptomatteRecordReflected() ||
+                output->getCryptomatteRecordRefracted()) refuse("more than ids in Cryptomatte");
+        }
+        if (vars.get(rdl2::SceneVariables::sCryptomatteMultiPresence)) refuse("Cryptomatte by presence layer");
+        if (names.empty()) {
+            refuse("Cryptomatte without an id attribute");
+        } else {
+            mFrame.cryptomatteAttribute = attributeFloats;
+            mFrame.cryptomatteOffset = mFrame.layerFloats;
+            mFrame.layerFloats += 2 * native::kCryptomatteIds;
+            mAttributeKeys.push_back(shading::TypedAttributeKey<float>(names.front()).getIndex());
+        }
+    }
     if (fs.mRequiresHeatMap) refuse("the heat map");
     if (fs.mDisplayFilterCount) refuse("display filters");
 }

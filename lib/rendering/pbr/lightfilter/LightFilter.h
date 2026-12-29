@@ -26,6 +26,7 @@ namespace ispc {
 }
 
 namespace moonray {
+namespace rndr { class NativeFilters; }
 namespace pbr {
 
 struct LightFilterRandomValues
@@ -40,6 +41,8 @@ typedef std::unordered_map<const scene_rdl2::rdl2::LightFilter*, std::unique_ptr
 
 class LightFilter
 {
+    friend class rndr::NativeFilters;
+
 public:
     LightFilter() :
         mCanIlluminateFn(nullptr),
@@ -90,6 +93,8 @@ public:
     virtual scene_rdl2::math::Color eval(const EvalData& data) const = 0;
     virtual bool needsLightXform() const { return false; }
     virtual bool needsSamples() const { return false; }
+
+    const scene_rdl2::rdl2::LightFilter* getRdlLightFilter() const { return mRdlLightFilter; }
 
 protected:
     LIGHT_FILTER_MEMBERS;

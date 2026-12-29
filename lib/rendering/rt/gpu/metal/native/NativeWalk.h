@@ -127,7 +127,8 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
             if ((material.flags & MATERIAL_WALK_NORMAL_MAP) && (material.flags & MATERIAL_NORMAL_MAP)) {
                 hit.n = normal;
                 hit.side = -hit.side;
-                normal = mapNormal(frame, tiles, material, hit, -hit.ng, direction);
+                float unused;
+                normal = mapNormal(frame, tiles, material.normal, hit, -hit.ng, direction, unused);
             }
             path.origin = hit.position;
             path.direction = normal;

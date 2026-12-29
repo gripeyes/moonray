@@ -317,6 +317,11 @@ createTrianglesGAS(id<MTLDevice> context,
     int accelIndex = 0;
     for (auto& tm : triMeshes) {
         
+        if (!enableMotionBlur && (tm->mStructure = MetalGPUTriangleStructure::find(tm->getKey()))) {
+            accels.push_back([tm->mStructure->mAccel retain]);
+            ++accelIndex;
+            continue;
+        }
         scene_rdl2::logging::Logger::info("GPU: Creating AccelStruct for GPUMesh: ", tm->mName.c_str());
         MTLAccelerationStructureGeometryDescriptor *geomDesc;
         

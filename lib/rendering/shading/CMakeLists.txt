@@ -141,7 +141,7 @@ Moonray_link_options(${component})
 include(GNUInstallDirs)
 
 # Shared C++ and ISPC lobe math, also used by the public Fresnel interface.
-install(FILES bsdf/Eon.h bsdf/PigmentCoat.h bsdf/LayeredTransport.h bsdf/LayeredEnergy.h bsdf/LtcSheen.h bsdf/Microflake.h bsdf/VmfDiffuse.h bsdf/GgxLayer.h
+install(FILES bsdf/Eon.h bsdf/FilmOptics.h bsdf/FilmData.inc bsdf/PigmentCoat.h bsdf/LayeredTransport.h bsdf/LayeredEnergy.h bsdf/LtcSheen.h bsdf/Microflake.h bsdf/VmfDiffuse.h bsdf/GgxLayer.h
         bsdf/DirectionalRoughness.h bsdf/NormalFacets.h bsdf/CoatEscape.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${installIncludeDir}/bsdf)
 

@@ -26,6 +26,7 @@ namespace ispc {
 
 
 namespace moonray {
+namespace rndr { class NativeFilters; }
 namespace pbr {
 
 class PathVertex;
@@ -343,6 +344,8 @@ private:
 ///
 class LocalParamLight : public Light
 {
+    friend class rndr::NativeFilters;
+
 public:
     /// Constructor / Destructor
     LocalParamLight(const scene_rdl2::rdl2::Light* rdlLight);

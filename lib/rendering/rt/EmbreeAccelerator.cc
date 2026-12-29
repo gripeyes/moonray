@@ -744,7 +744,8 @@ void
 EmbreeAccelerator::build(OptimizationTarget accelMode, ChangeFlag changeFlag,
         const scene_rdl2::rdl2::Layer *layer,
         const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
-        const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s)
+        const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
+        bool defer)
 {
     if (changeFlag == ChangeFlag::ALL) {
         if (accelMode == OptimizationTarget::HIGH_QUALITY_BVH_BUILD) {
@@ -774,9 +775,22 @@ EmbreeAccelerator::build(OptimizationTarget accelMode, ChangeFlag changeFlag,
     mBvhBuildProceduralTime = recTime.end();
 
     // now build the root scene
+    mRtcCommitTime = 0.0;
+    mFinished = false;
+    if (!defer) finish();
+}
+
+void
+EmbreeAccelerator::finish() const
+{
+    if (mFinished.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(mFinishMutex);
+    if (mFinished.load(std::memory_order_relaxed)) return;
+    scene_rdl2::rec_time::RecTime recTime;
     recTime.start();
     rtcCommitScene(mRootScene);
     mRtcCommitTime = recTime.end();
+    mFinished.store(true, std::memory_order_release);
 }
 
 // For debugging purpose
@@ -810,6 +824,7 @@ EmbreeAccelerator::intersect(mcrt_common::Ray& ray) const
     rtcInitIntersectArguments(&args);
     args.context = &context.mRtcContext;
 
+    finish();
     rtcIntersect1(mRootScene, (RTCRayHit*)&ray, &args);
 
     if (ray.geomID != RTC_INVALID_GEOMETRY_ID &&
@@ -843,6 +858,7 @@ EmbreeAccelerator::occluded(mcrt_common::Ray& ray) const
     rtcInitOccludedArguments(&args);
     args.context = &context.mRtcContext;
 
+    finish();
     rtcOccluded1(mRootScene, (RTCRay*)&ray, &args);
 
     return ray.tfar < 0.0f;
@@ -851,6 +867,7 @@ EmbreeAccelerator::occluded(mcrt_common::Ray& ray) const
 scene_rdl2::math::BBox3f
 EmbreeAccelerator::getBounds() const
 {
+    finish();
     RTCBounds bounds;
     rtcGetSceneBounds(mRootScene, &bounds);
 

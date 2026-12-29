@@ -396,6 +396,12 @@ public:
     void snapshotWeightBuffer(scene_rdl2::fb_util::VariablePixelBuffer *outputBuffer, bool untile, bool parallel) const;
 
     /**
+     * Two ranks of Cryptomatte ids and coverages per pixel, as id, coverage, id, coverage.
+     * Layer 0 has the ids that cover most. Safe while rendering. False without Cryptomatte.
+     */
+    bool snapshotCryptomatte(scene_rdl2::fb_util::VariablePixelBuffer *buffer, int layer) const;
+
+    /**
      * Snapshots the contents of the weight buffer only if renderOutputDriver has weightAOV.
      * The passed in buffer is automatically resized if needed and any extrapolation and/or untiling
      * logic is handled internally.

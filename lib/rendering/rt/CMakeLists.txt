@@ -73,6 +73,7 @@ if (MOONRAY_USE_METAL)
              ${CMAKE_CURRENT_SOURCE_DIR}/gpu/metal/native/*.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/Eon.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/GgxLayer.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/AreaShaping.hh
              ${CMAKE_CURRENT_SOURCE_DIR}/gpu/*.h)
         add_custom_command(
             OUTPUT ${metalLibFile}

@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "../../../../pbr/light/AreaShaping.hh"
+
 namespace moonray {
 namespace native {
 
@@ -57,15 +59,60 @@ inline float2 domeCoordinates(float3 d)
     return float2(1.f - u, 1.f - acos(clamp(d.z, -1.f, 1.f)) * kInvPi);
 }
 
+// The part of a flat light that p can see through the spread, as center and
+// half size. False when it is easier to use the whole light.
+inline bool spreadBox(const device Light& light, float3 toLight, thread float2& center, thread float2& size)
+{
+    if (!(light.flags & LIGHT_SPREAD) || light.image >= 0) return false;
+    const float2 p(-dot(toLight, float3(light.x)), -dot(toLight, float3(light.y)));
+    const float2 half2(light.halfWidth, light.halfHeight);
+    const float reach = abs(dot(toLight, float3(light.z))) * light.tanSpread;
+    const float2 low = max(p - reach, -half2), high = min(p + reach, half2);
+    center = .5f * (low + high);
+    size = max(.5f * (high - low), 0.f);
+    return light.type == LIGHT_RECT || 4.f * size.x * size.y < light.area;
+}
+
+// Emission by direction: shaping, or the eggcrate of an unshaped spread
+inline float3 lightShape(const device Light& light, float3 direction)
+{
+    const float3 d(dot(direction, float3(light.x)), dot(direction, float3(light.y)), dot(direction, float3(light.z)));
+    if (light.flags & LIGHT_SHAPED) {
+        const bool sphere = light.type == LIGHT_SPHERE;
+        float tint;
+        const float white = pbr::areaEmissionWeight(d.x, d.y, sphere ? -d.z : d.z, light.focus, light.coneAngle,
+                                                    light.coneSoftness, tint, sphere);
+        return white + float3(light.focusTint) * tint;
+    }
+    if (light.flags & LIGHT_SPREAD) {
+        const float2 part = max(1.f - abs(d.xy / (d.z * light.tanSpread)), 0.f);
+        return part.x * part.y;
+    }
+    return 1.f;
+}
+
+inline float spotFalloff(uint curve, float t)
+{
+    t = saturate(t);
+    switch (curve) {
+    case 0: return t > 0.f ? 1.f : 0.f;
+    case 2: return t * t;
+    case 3: return t * (2.f - t);
+    case 4: return t * t * (3.f - 2.f * t);
+    default: return t;
+    }
+}
+
 // The unshadowed light arriving at p from direction, if the ray meets the light
 inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                              float3 p, float3 direction, float limit)
+                              float3 p, float3 direction, float limit, bool camera)
 {
     LightSample s = {direction, kLightDistance, float3(light.radiance), 0.f};
     const float3 x(light.x), y(light.y), z(light.z);
     switch (light.type) {
     case LIGHT_RECT:
-    case LIGHT_DISK: {
+    case LIGHT_DISK:
+    case LIGHT_SPOT: {
         const float cosine = -dot(direction, z);
         if (abs(cosine) < kLightEpsilon) return s;
         if (!(light.flags & LIGHT_TWO_SIDED) && (cosine < 0.f) != bool(light.flags & LIGHT_REVERSE)) return s;
@@ -74,14 +121,38 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
         if (t <= 0.f || t > limit) return s;
         const float3 local = direction * t - toLight;
         const float2 q(dot(local, x), dot(local, y));
-        if (light.type == LIGHT_RECT ? abs(q.x) > light.halfWidth || abs(q.y) > light.halfHeight
-                                     : dot(q, q) > light.halfHeight * light.halfHeight) return s;
+        const float2 half2(light.halfWidth, light.halfHeight), unit = q / half2;
+        if (light.type == LIGHT_RECT ? any(abs(unit) > 1.f) : dot(unit, unit) > 1.f) return s;
+        const float toAngle = t * t / abs(cosine);
         s.distance = t;
-        s.pdf = t * t / (light.area * abs(cosine));
+        if (light.type == LIGHT_SPOT) {
+            const float height = -dot(toLight, z), focus = light.focalDistance;
+            const float2 pool(light.focalRadius, light.focalRadiusY);
+            const float2 at = ((height - focus) * q - focus * float2(dot(toLight, x), dot(toLight, y))) / height / pool;
+            const float falloff = spotFalloff(light.falloff, (1.f - length(at)) * light.falloffGradient);
+            float3 image = 1.f;
+            if (light.image >= 0) image = lightImage(tiles, light, float2(.5f, .5f) + float2(.5f, -.5f) * at);
+            s.radiance *= camera ? mix(float3(light.blackLevel), image, falloff) : image * falloff;
+            s.pdf = toAngle / light.area;
+            if (height <= focus * half2.x / (half2.x + pool.x)) {
+                s.pdf *= square(half2.x / pool.x * (focus - height) / height);
+            }
+            return s;
+        }
+        s.pdf = toAngle / light.area;
+        const float2 st = .5f - .5f * unit;
         if (light.image >= 0) {
-            const float2 st = .5f - .5f * float2(q.x / light.halfWidth, q.y / light.halfHeight);
             s.radiance *= lightImage(tiles, light, st);
-            s.pdf *= imageDensity(frame.distributions + light.distribution, light.imageWidth, light.imageHeight, st);
+            if (light.type == LIGHT_RECT) {
+                s.pdf *= imageDensity(frame.distributions + light.distribution, light.imageWidth, light.imageHeight, st);
+            }
+        }
+        if (light.flags & (LIGHT_SHAPED | LIGHT_SPREAD)) {
+            s.radiance *= lightShape(light, direction);
+            float2 center, size;
+            if (spreadBox(light, toLight, center, size)) {
+                s.pdf = maxOf(s.radiance) > 0.f && size.x * size.y > 0.f ? toAngle / (4.f * size.x * size.y) : 0.f;
+            }
         }
         return s;
     }
@@ -97,6 +168,39 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
         if (t <= 0.f || t > limit) return s;
         s.distance = t;
         s.pdf = inside ? .25f * kInvPi : .5f * kInvPi / max(1.f - sqrt(1.f - r2 / d2), 1e-7f);
+        if (light.image >= 0) {
+            const float3 out = normalize(direction * t - toLight);
+            const float3 n(dot(out, x), dot(out, y), dot(out, z));
+            s.radiance *= lightImage(tiles, light, float2(atan2(-n.z, -n.x) * (.5f * kInvPi) + .5f,
+                                                          acos(clamp(n.y, -1.f, 1.f)) * kInvPi));
+        }
+        if (light.flags & LIGHT_SHAPED) s.radiance *= lightShape(light, direction);
+        return s;
+    }
+    case LIGHT_CYLINDER: {
+        // Round y. Without an image only the side that can be seen is sampled.
+        const float3 toLight = float3(light.position) - p;
+        const float up = dot(toLight, y), slope = dot(direction, y);
+        const float2 center(dot(toLight, x), dot(toLight, z)), way(dot(direction, x), dot(direction, z));
+        const float r = light.halfWidth, a = dot(way, way), b = dot(center, way), d2 = dot(center, center);
+        const float2 miss = center - way * (b / a);
+        const float half2 = square(r) - dot(miss, miss);
+        if (d2 <= square(r) || a < 1e-12f || b <= 0.f || half2 <= 0.f) return s;
+        const float t = b / a - sqrt(half2 / a);
+        const float height = t * slope - up;
+        if (t <= 0.f || t > limit || abs(height) > light.halfHeight) return s;
+        const float2 out = (way * t - center) / r;
+        const float cosine = -dot(way, out);
+        if (cosine <= 1e-6f) return s;
+        s.distance = t;
+        const float angle = light.image >= 0 ? kPi : acos(min(r / sqrt(d2), 1.f));
+        s.pdf = t * t / (cosine * 4.f * angle * r * light.halfHeight);
+        if (light.image >= 0) {
+            const float turn = atan2(out.y, out.x) * (.5f * kInvPi);
+            const float2 st(.5f - .5f * height / light.halfHeight, turn < 0.f ? turn + 1.f : turn);
+            s.radiance *= lightImage(tiles, light, st);
+            s.pdf *= imageDensity(frame.distributions + light.distribution, light.imageWidth, light.imageHeight, st);
+        }
         return s;
     }
     case LIGHT_DISTANT:
@@ -127,15 +231,26 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
     float limit = kInfinity;
     switch (light.type) {
     case LIGHT_RECT:
-    case LIGHT_DISK: {
-        float2 q;
-        if (light.type == LIGHT_DISK) {
-            q = toDisk(u) * light.halfHeight;
+    case LIGHT_DISK:
+    case LIGHT_SPOT: {
+        const float2 half2(light.halfWidth, light.halfHeight);
+        float2 q, center, size;
+        if (spreadBox(light, float3(light.position) - p, center, size)) {
+            q = center + (1.f - 2.f * u) * size;
+        } else if (light.type == LIGHT_DISK) {
+            q = toDisk(u) * half2;
+        } else if (light.type == LIGHT_SPOT) {
+            // Over the lens, or from nearby over the pool of light
+            const float3 local = p - float3(light.position);
+            const float height = dot(local, z), focus = light.focalDistance;
+            const float2 pool(light.focalRadius, light.focalRadiusY);
+            q = height > focus * half2.x / (half2.x + pool.x) ? toDisk(u) * half2
+                : (height * toDisk(u) * pool - focus * float2(dot(local, x), dot(local, y))) / (height - focus);
         } else {
             float density;
             const float2 st = light.image < 0 ? u : sampleImage(frame.distributions + light.distribution,
                                                                 light.imageWidth, light.imageHeight, u, density);
-            q = (1.f - 2.f * st) * float2(light.halfWidth, light.halfHeight) * .999999f;
+            q = (1.f - 2.f * st) * half2 * .999999f;
         }
         direction = float3(light.position) + q.x * x + q.y * y - p;
         break;
@@ -148,6 +263,29 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
         const float c = 1.f - u.x * lowest * .99999f;
         const float s = sqrt(max(0.f, 1.f - c * c)), phi = 2.f * kPi * u.y;
         direction = basisAround(normalize(toLight)).toGlobal(float3(s * cos(phi), s * sin(phi), c));
+        break;
+    }
+    case LIGHT_CYLINDER: {
+        const float3 toLight = float3(light.position) - p;
+        const float2 center(dot(toLight, x), dot(toLight, z));
+        const float r = light.halfWidth, d = length(center);
+        if (d <= r) return {float3(0.f), 0.f, float3(0.f), 0.f};
+        float2 out;
+        float height;
+        if (light.image >= 0) {
+            float density;
+            const float2 st = sampleImage(frame.distributions + light.distribution,
+                                          light.imageWidth, light.imageHeight, u, density);
+            out = float2(cos(2.f * kPi * st.y), sin(2.f * kPi * st.y));
+            height = 1.f - 2.f * st.x;
+            if (dot(out, center + out * r) >= 0.f) return {float3(0.f), 0.f, float3(0.f), 0.f};
+        } else {
+            const float angle = (2.f * u.y - 1.f) * acos(r / d) * .9999f;
+            const float2 near = -center / d;
+            out = cos(angle) * near + sin(angle) * float2(-near.y, near.x);
+            height = 2.f * u.x - 1.f;
+        }
+        direction = toLight + r * (out.x * x + out.y * z) + height * .999999f * light.halfHeight * y;
         break;
     }
     case LIGHT_DISTANT: {
@@ -178,7 +316,103 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
         break;
     }
     }
-    return lightAlong(frame, tiles, light, p, normalize(direction), limit);
+    return lightAlong(frame, tiles, light, p, normalize(direction), limit, false);
+}
+
+// ---- light filters
+
+inline float3 rowsTimes(const device float* rows, float3 p, float w)
+{
+    const float4 v(p, w);
+    return float3(dot(v, float4(rows[0], rows[1], rows[2], rows[3])),
+                  dot(v, float4(rows[4], rows[5], rows[6], rows[7])),
+                  dot(v, float4(rows[8], rows[9], rows[10], rows[11])));
+}
+
+inline float3 curveAt(const device float* curve, float t)
+{
+    const float at = saturate(t) * kCurveSteps;
+    const int low = min(int(at), kCurveSteps - 1);
+    const device float* c = curve + 3 * low;
+    return mix(float3(c[0], c[1], c[2]), float3(c[3], c[4], c[5]), at - low);
+}
+
+inline float3 filterValue(const device Frame& frame, const device LightFilter& f, float3 p, thread const LightSample& s)
+{
+    const device float* curve = frame.curves + max(f.curve, 0);
+    const bool invert = f.flags & LIGHTFILTER_INVERT;
+    switch (f.type) {
+    case LIGHTFILTER_CONSTANT: return float3(f.color);
+    case LIGHTFILTER_DECAY: {
+        const float d = s.distance;
+        const float scale = d < f.nearDistance ? square(d / f.nearDistance) : 1.f;
+        const bool close = f.flags & LIGHTFILTER_NEAR, away = f.flags & LIGHTFILTER_FAR;
+        if ((close && d < f.range[0]) || (away && d > f.range[3])) return 0.f;
+        if (close && d < f.range[1]) return scale * (d - f.range[0]) / (f.range[1] - f.range[0]);
+        if (away && d > f.range[2]) return scale * (f.range[3] - d) / (f.range[3] - f.range[2]);
+        return scale;
+    }
+    case LIGHTFILTER_ROD: {
+        const float3 q = abs(rowsTimes(f.toFilter, p, 1.f)) - float3(f.corner[0], f.corner[1], f.corner[2]);
+        const float r = length(max(q, 0.f)) + min(maxOf(q), 0.f) - f.radius;
+        float scale = r <= 0.f ? 0.f : r < f.edge ? curveAt(curve, r / f.edge).x : 1.f;
+        if (invert) scale = 1.f - scale;
+        return mix(float3(f.color), float3(1.f), mix(1.f, scale, f.density));
+    }
+    case LIGHTFILTER_BARN_DOOR: {
+        float3 at = rowsTimes(f.toFilter, p, 1.f);
+        if (at.z < f.front && f.mode != 2) return f.mode == 0 ? 0.f : 1.f;
+        if (f.flags & LIGHTFILTER_PHYSICAL) {
+            const float3 wi = rowsTimes(f.toFilter, s.direction, 0.f);
+            at += (f.focalDistance - at.z) / wi.z * wi;
+        }
+        const float3 screen = rowsTimes(f.toScreen, at, 1.f);
+        const float2 xy = screen.xy / screen.z;
+        const float2 off = xy - clamp(xy, float2(f.corner[0], f.corner[1]), float2(f.corner[2], f.corner[3]));
+        const float2 scaled = off * float2(f.edges[off.x < 0.f ? 0 : 2], f.edges[off.y < 0.f ? 1 : 3]);
+        const float r = length(off), end = r / length(scaled);
+        float scale = r <= f.radius ? 1.f : r < end ? curveAt(curve, (r - f.radius) / (end - f.radius)).x : 0.f;
+        if (invert) scale = 1.f - scale;
+        return mix(float3(1.f), float3(f.color) * scale, f.density);
+    }
+    case LIGHTFILTER_RAMP: {
+        float d = s.distance;
+        if (!(f.flags & LIGHTFILTER_TO_LIGHT)) {
+            const float3 local = rowsTimes(f.toFilter, p, 1.f);
+            d = f.flags & LIGHTFILTER_RADIAL ? length(local) : f.flags & LIGHTFILTER_MIRROR ? abs(local.z)
+                                                                                            : max(local.z, 0.f);
+        }
+        return mix(float3(1.f), curveAt(curve, (d - f.range[0]) * f.range[1]) * float3(f.color), f.density);
+    }
+    default: return 1.f;
+    }
+}
+
+inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s)
+{
+    float3 total = 1.f;
+    for (uint i = first; frame.filters[i].type != LIGHTFILTER_END; ++i) {
+        const device LightFilter& f = frame.filters[i];
+        if (f.type != LIGHTFILTER_COMBINE) {
+            total *= filterValue(frame, f, p, s);
+            continue;
+        }
+        // CombineMode: multiply, min, max, add, subtract
+        float3 v = f.mode == 2 || f.mode == 3 ? 0.f : 1.f;
+        for (uint k = 0; k < f.children; ++k) {
+            const float3 next = filterValue(frame, frame.filters[i + 1 + k], p, s);
+            switch (f.mode) {
+            case 0: v *= next; break;
+            case 1: v = min(v, next); break;
+            case 2: v = max(v, next); break;
+            case 3: v += next; break;
+            default: v = k ? v - next : next; break;
+            }
+        }
+        total *= f.mode == 3 ? min(v, 1.f) : f.mode == 4 ? max(v, 0.f) : v;
+        i += f.children;
+    }
+    return total;
 }
 
 } // namespace native

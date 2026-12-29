@@ -63,6 +63,7 @@ if (MOONRAY_USE_METAL)
         PRIVATE
             RenderFrameNative.cc
             native/NativeRenderer.mm
+            native/NativeFilters.cc
             native/NativeScene.cc
     )
     target_compile_definitions(${component} PRIVATE MOONRAY_USE_METAL=1)

@@ -15,6 +15,9 @@
 
 #include <embree4/rtcore.h>
 
+#include <atomic>
+#include <mutex>
+
 namespace moonray {
 namespace rt {
 
@@ -32,7 +35,12 @@ public:
     void build(OptimizationTarget accelMode, ChangeFlag changeFlag,
             const scene_rdl2::rdl2::Layer *layer,
             const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
-            const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s = nullptr);
+            const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s = nullptr,
+            bool defer = false);
+
+    /// Finish a deferred build. Rays and bounds do this on their own; before many threads
+    /// trace it is better done by one. Does nothing when there is nothing left to build.
+    void finish() const;
 
     void intersect(mcrt_common::Ray& ray) const;
 
@@ -56,7 +64,7 @@ public:
     //------------------------------
 
     double mBvhBuildProceduralTime;
-    double mRtcCommitTime;
+    mutable double mRtcCommitTime = 0.0;
 
 private:
     /// An Embree scene that contains all geometry and instances
@@ -65,6 +73,8 @@ private:
     // container for userdata so that they can be safely deleted.
     BVHUserDataList mBVHUserData;
     std::atomic<ssize_t> mBVHMemory;
+    mutable std::atomic<bool> mFinished{true};
+    mutable std::mutex mFinishMutex;
 };
 
 } // namespace rt

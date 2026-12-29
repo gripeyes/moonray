@@ -4,8 +4,65 @@
 #include "MetalGPUPrimitive.h"
 #include "MetalGPUInstance.h"
 
+#include <cstring>
+#include <map>
+#include <mutex>
+
 namespace moonray {
 namespace rt {
+
+namespace {
+std::mutex sStructureMutex;
+std::map<MetalGPUTriangleStructure::Key, std::weak_ptr<MetalGPUTriangleStructure>> sStructures;
+
+uint64_t
+hashOf(const void* data, size_t bytes)
+{
+    // Four independent lanes run at the speed of memory
+    uint64_t lanes[4] = {1, 2, 3, 4};
+    const auto mix = [](uint64_t h, uint64_t v) {
+        h = (h ^ v) * 0x9e3779b97f4a7c15ull;
+        return h ^ (h >> 32);
+    };
+    const char* p = static_cast<const char*>(data);
+    for (; bytes >= 32; bytes -= 32, p += 32) {
+        uint64_t v[4];
+        std::memcpy(v, p, 32);
+        for (int i = 0; i < 4; ++i) lanes[i] = mix(lanes[i], v[i]);
+    }
+    uint64_t rest[4] = {};
+    std::memcpy(rest, p, bytes);
+    uint64_t h = 0;
+    for (int i = 0; i < 4; ++i) h = mix(mix(h, lanes[i]), rest[i]);
+    return h;
+}
+} // anonymous namespace
+
+std::shared_ptr<MetalGPUTriangleStructure>
+MetalGPUTriangleStructure::find(const Key& key)
+{
+    std::lock_guard<std::mutex> lock(sStructureMutex);
+    const auto it = sStructures.find(key);
+    return it == sStructures.end() ? nullptr : it->second.lock();
+}
+
+void
+MetalGPUTriangleStructure::add(const Key& key, const std::shared_ptr<MetalGPUTriangleStructure>& structure)
+{
+    std::lock_guard<std::mutex> lock(sStructureMutex);
+    for (auto it = sStructures.begin(); it != sStructures.end();) {
+        it = it->second.expired() ? sStructures.erase(it) : std::next(it);
+    }
+    sStructures[key] = structure;
+}
+
+MetalGPUTriangleStructure::Key
+MetalGPUTriMesh::getKey() const
+{
+    return {mNumVertices, mNumFaces,
+            hashOf(mVertices.cpu_ptr(), mNumVertices * sizeof(*mVertices.cpu_ptr())),
+            hashOf(mIndices.cpu_ptr(), mNumFaces * 3 * sizeof(unsigned int))};
+}
 
 template <typename T>
 void clearMemory(std::vector<T>& v)

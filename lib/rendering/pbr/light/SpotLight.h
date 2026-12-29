@@ -26,6 +26,7 @@ namespace rdl2 {
 
 namespace moonray {
 
+namespace rndr { class NativeScene; }
 namespace pbr {
 
 class PathVertex;
@@ -37,6 +38,7 @@ class PathVertex;
 class SpotLight : public LocalParamLight
 {
     friend class SpotLightTester;
+    friend class rndr::NativeScene;
 
 public:
     /// Constructor / Destructor

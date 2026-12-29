@@ -440,6 +440,14 @@ RenderOutputDriver::writeFinal(const pbr::DeepBuffer *deepBuffer,
 }
 
 void
+RenderOutputDriver::writeDeep(const pbr::DeepBuffer& deepBuffer) const
+{
+    scene_rdl2::fb_util::PixelBuffer<unsigned> samplesCount;
+    rndr::getRenderDriver()->getFilm().fillPixelSampleCountBuffer(samplesCount);
+    mImpl->deepWrite(false, false, 0, samplesCount, &deepBuffer);
+}
+
+void
 RenderOutputDriver::writeCheckpointEnq(const bool checkpointMultiVersion,
                                        const pbr::DeepBuffer *deepBuffer,
                                        pbr::CryptomatteBuffer *cryptomatteBuffer,

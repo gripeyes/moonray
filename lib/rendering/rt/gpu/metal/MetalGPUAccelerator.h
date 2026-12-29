@@ -68,6 +68,8 @@ public:
                   const void* bundledOcclRaysUMA,
                   const size_t bundledOcclRayStride) const;
 
+    std::shared_ptr<void> keepStructures() const;
+
     // False requests a fresh accelerator when worker count or policy changes.
     bool refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
                  const scene_rdl2::rdl2::Layer* layer,

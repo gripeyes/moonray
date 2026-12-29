@@ -12,8 +12,20 @@
 
 #ifdef ISPC
 #define VMF_UNIFORM uniform
+#define VMF_TABLE static const uniform
+#define VMF_REF
+#elif defined(__METAL_VERSION__)
+#define VMF_UNIFORM
+#define VMF_TABLE constant
+#define VMF_REF thread
+namespace moonray {
+namespace shading {
+using namespace metal;
 #else
 #define VMF_UNIFORM
+#define VMF_TABLE static const
+#define VMF_REF
+#define VMF_STD
 #include <algorithm>
 #include <cmath>
 namespace moonray {
@@ -22,7 +34,7 @@ namespace shading {
 
 // Rows are sqrt(roughness) = i / 16. Mean facing of the microsurface, average
 // energy of the first three bounces, and the color of the remaining bounces.
-static const VMF_UNIFORM float vmfRows[17][6] = {
+VMF_TABLE float vmfRows[17][6] = {
     {1.00000f, 1.00000f, 0.00000f, 0.00000f, 0.0000f, 0.0000f},
     {0.99792f, 0.99651f, 0.00155f, 0.00000f, 0.0000f, 0.0000f},
     {0.99108f, 0.98670f, 0.00684f, 0.00007f, 0.0000f, 0.0001f},
@@ -44,7 +56,7 @@ static const VMF_UNIFORM float vmfRows[17][6] = {
 
 // Rows as above, columns are sqrt(cosine) = j / 16. Projected area seen from
 // behind, then the energy of the first, second and third bounce.
-static const VMF_UNIFORM float vmfTable[17 * 17][4] = {
+VMF_TABLE float vmfTable[17 * 17][4] = {
     {0.00000f, 1.00000f, 0.00000f, 0.00000f}, {0.00000f, 1.00000f, 0.00000f, 0.00000f},
     {0.00000f, 1.00000f, 0.00000f, 0.00000f}, {0.00000f, 1.00000f, 0.00000f, 0.00000f},
     {0.00000f, 1.00000f, 0.00000f, 0.00000f}, {0.00000f, 1.00000f, 0.00000f, 0.00000f},
@@ -229,9 +241,9 @@ vmfRow(float row, const VMF_UNIFORM int column)
 }
 
 static inline void
-vmfInit(VmfDiffuse& d, float roughness)
+vmfInit(VMF_REF VmfDiffuse& d, float roughness)
 {
-#ifndef ISPC
+#ifdef VMF_STD
     using std::max;
     using std::min;
     using std::sqrt;
@@ -248,9 +260,9 @@ vmfInit(VmfDiffuse& d, float roughness)
 }
 
 static inline VmfSide
-vmfSide(const VmfDiffuse& d, float cosine)
+vmfSide(VMF_REF const VmfDiffuse& d, float cosine)
 {
-#ifndef ISPC
+#ifdef VMF_STD
     using std::max;
     using std::min;
     using std::sqrt;
@@ -273,9 +285,9 @@ vmfSide(const VmfDiffuse& d, float cosine)
 }
 
 static inline VmfColor
-vmfBounces(const VmfDiffuse& d, float c)
+vmfBounces(VMF_REF const VmfDiffuse& d, float c)
 {
-#ifndef ISPC
+#ifdef VMF_STD
     using std::max;
     using std::sqrt;
 #endif
@@ -289,16 +301,16 @@ vmfBounces(const VmfDiffuse& d, float c)
 }
 
 static inline float
-vmfAverage(const VmfDiffuse& d, const VmfColor& k)
+vmfAverage(VMF_REF const VmfDiffuse& d, VMF_REF const VmfColor& k)
 {
     return k.c1 * d.a1 + k.c2 * d.a2 + k.c3 * d.a3 + k.more * d.rest;
 }
 
 // Find the color of the grains that gives the surface the requested color.
 static inline VmfColor
-vmfColor(const VmfDiffuse& d, float color)
+vmfColor(VMF_REF const VmfDiffuse& d, float color)
 {
-#ifndef ISPC
+#ifdef VMF_STD
     using std::max;
     using std::min;
     using std::sqrt;
@@ -335,9 +347,9 @@ struct VmfValue
 };
 
 static inline VmfValue
-vmfEval(const VmfDiffuse& d, const VmfSide& o, const VmfSide& i, float tangent)
+vmfEval(VMF_REF const VmfDiffuse& d, VMF_REF const VmfSide& o, VMF_REF const VmfSide& i, float tangent)
 {
-#ifndef ISPC
+#ifdef VMF_STD
     using std::max;
     using std::pow;
     using std::sqrt;
@@ -394,13 +406,13 @@ vmfEval(const VmfDiffuse& d, const VmfSide& o, const VmfSide& i, float tangent)
 }
 
 static inline float
-vmfTint(const VmfValue& v, const VmfColor& c)
+vmfTint(VMF_REF const VmfValue& v, VMF_REF const VmfColor& c)
 {
     return c.c1 * v.f1 + c.c2 * v.f2 + c.c3 * v.f3 + c.more * v.more;
 }
 
 static inline float
-vmfReflectance(const VmfSide& o, const VmfColor& c)
+vmfReflectance(VMF_REF const VmfSide& o, VMF_REF const VmfColor& c)
 {
     return c.c1 * o.e1 + c.c2 * o.e2 + c.c3 * o.e3 + c.more * (1.f - o.e1 - o.e2 - o.e3);
 }
@@ -408,16 +420,16 @@ vmfReflectance(const VmfSide& o, const VmfColor& c)
 // Porous surfaces brighten toward grazing angles, so part of the samples are
 // spread evenly over the hemisphere.
 static inline float
-vmfPdf(const VmfDiffuse& d, float cosine)
+vmfPdf(VMF_REF const VmfDiffuse& d, float cosine)
 {
     const float even = 0.5f * d.r;
     return cosine > 0.f ? 0.31830988618f * ((1.f - even) * cosine + 0.5f * even) : 0.f;
 }
 
 static inline void
-vmfSample(const VmfDiffuse& d, float u, float v, float& x, float& y, float& z)
+vmfSample(VMF_REF const VmfDiffuse& d, float u, float v, VMF_REF float& x, VMF_REF float& y, VMF_REF float& z)
 {
-#ifndef ISPC
+#ifdef VMF_STD
     using std::cos;
     using std::max;
     using std::min;
@@ -437,6 +449,9 @@ vmfSample(const VmfDiffuse& d, float u, float v, float& x, float& y, float& z)
 }
 
 #undef VMF_UNIFORM
+#undef VMF_TABLE
+#undef VMF_REF
+#undef VMF_STD
 
 #ifndef ISPC
 } // namespace shading

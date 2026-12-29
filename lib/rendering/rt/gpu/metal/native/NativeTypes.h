@@ -44,7 +44,12 @@ enum MaterialFlags
     MATERIAL_WALK           = 1 << 12,  // random walk below the surface
     MATERIAL_WALK_SINGLE_ALBEDO = 1 << 14,
     MATERIAL_WALK_OVERLAPS  = 1 << 15,  // counts the surfaces it is inside of
-    MATERIAL_WALK_NORMAL_MAP = 1 << 16
+    MATERIAL_WALK_NORMAL_MAP = 1 << 16,
+    MATERIAL_PRESENCE       = 1 << 17,
+    MATERIAL_COAT_NORMAL    = 1 << 18,  // maps of their own
+    MATERIAL_FUZZ_NORMAL    = 1 << 19,
+    MATERIAL_OPACITY        = 1 << 20,  // transmission holds its opposite
+    MATERIAL_POROUS         = 1 << 21   // with MATERIAL_EON, whose layering it shares
 };
 
 struct Material
@@ -73,6 +78,10 @@ struct Material
     Slot translucency;
     Slot translucencyColor;
     Slot scatterDistance;       // of the random walk, in millimeters
+    Slot anisotropy;
+    Slot presence;
+    Slot coatNormal;            // value.x is the dial
+    Slot fuzzNormal;
     float ior;
     float coatIor;
     uint flags;
@@ -82,7 +91,10 @@ struct Material
     float walkExitRoughness;
     float walkExitFlux;
     float meters;               // of a scene unit
-    float pad0, pad1, pad2;
+    float presenceThreshold;    // above 0 makes presence all or nothing
+    float normalFiltering;      // Toksvig, 0 is off
+    int metalFilm;              // first entry in Frame::curves of measured or filmed metal, -1 is none
+    float tangentX, tangentY;   // direction of the brushing
 };
 
 // Where the energy tables start in Frame::tables
@@ -122,10 +134,13 @@ enum TextureFlags
 {
     TEXTURE_WRAP        = 1 << 0,
     TEXTURE_COLOR       = 1 << 1,   // gain, offset or gamma
-    TEXTURE_ALPHA_ONLY  = 1 << 2
+    TEXTURE_ALPHA_ONLY  = 1 << 2,
+    TEXTURE_ONE_CHANNEL = 1 << 3,   // of the number in bits 8 and 9
+    TEXTURE_DECODED     = 1 << 4,   // a normal map whose gain and offset make vectors
+    TEXTURE_CHANNEL_SHIFT = 8
 };
 
-enum LightType { LIGHT_RECT, LIGHT_DISK, LIGHT_SPHERE, LIGHT_DISTANT, LIGHT_ENV };
+enum LightType { LIGHT_RECT, LIGHT_DISK, LIGHT_SPHERE, LIGHT_DISTANT, LIGHT_ENV, LIGHT_SPOT, LIGHT_CYLINDER };
 
 enum LightFlags
 {
@@ -137,7 +152,8 @@ enum LightFlags
     LIGHT_SPREAD        = 1 << 5,
     LIGHT_HEMISPHERE    = 1 << 6,
     LIGHT_NO_SHADOW     = 1 << 7,
-    LIGHT_SAMPLED_ONLY  = 1 << 8    // its shadows let light through
+    LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
+    LIGHT_PRESENCE_SHADOWS = 1 << 9
 };
 
 struct Light
@@ -145,7 +161,7 @@ struct Light
     NativeVec3 position;  uint type;
     NativeVec3 x;         float halfWidth;      // render space, unit length
     NativeVec3 y;         float halfHeight;     // disk and sphere: radius
-    NativeVec3 z;         float area;
+    NativeVec3 z;         float area;           // a spot light: of the lens
     NativeVec3 radiance;  uint flags;
     NativeVec3 focusTint; float focus;
     NativeVec3 shadowColor; float coneAngle;
@@ -156,8 +172,51 @@ struct Light
     int image;                  // tile table index of the emission image
     int distribution;           // first entry in the distribution table
     int imageWidth, imageHeight;
+    uint falloff;               // curve of a spot light, as in FalloffCurve
+    float focalDistance, focalRadius, focalRadiusY;
+    float falloffGradient, blackLevel;
+    float shadowStart, shadowEnd;   // occluders only count in this range
     uint pad0;
     uint64_t id;                // names the light in shadow links
+};
+
+enum LightFilterType
+{
+    LIGHTFILTER_END, LIGHTFILTER_CONSTANT, LIGHTFILTER_DECAY, LIGHTFILTER_ROD,
+    LIGHTFILTER_BARN_DOOR, LIGHTFILTER_RAMP, LIGHTFILTER_COMBINE
+};
+
+enum LightFilterFlags
+{
+    LIGHTFILTER_INVERT      = 1 << 0,
+    LIGHTFILTER_NEAR        = 1 << 1,   // decay: which ends fall off
+    LIGHTFILTER_FAR         = 1 << 2,
+    LIGHTFILTER_PHYSICAL    = 1 << 3,   // barn doors that block rays
+    LIGHTFILTER_TO_LIGHT    = 1 << 4,   // ramps: by distance to the light,
+    LIGHTFILTER_RADIAL      = 1 << 5,   // or to the filter, or else along an axis
+    LIGHTFILTER_MIRROR      = 1 << 6
+};
+
+enum { kCurveSteps = 512 };
+
+// Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
+struct LightFilter
+{
+    uint type;
+    uint flags;
+    float density;
+    int curve;                  // first of kCurveSteps + 1 colors in Frame::curves
+    NativeVec3 color;
+    uint mode;                  // combine: how. Barn doors: what is in front of them
+    float toFilter[12];         // from render space, 3 rows of 4
+    float toScreen[12];         // barn doors: the rows for x, y and w
+    float corner[4];            // barn doors: opening. Rods: half the box
+    float edges[4];             // barn doors: 1 / width of left, bottom, right, top
+    float radius, edge, focalDistance, front;
+    float range[4];             // decay: near start and end, far start and end. Ramps: start and scale
+    float nearDistance;
+    uint children;              // combine: how many of the next belong to it
+    uint pad0, pad1;
 };
 
 // One corner of a triangle, in the order of the acceleration structure
@@ -180,7 +239,7 @@ struct Assignment
 {
     int material;               // -1 is not renderable
     uint firstLight, lightCount;
-    uint pad0;
+    uint filtered;              // the light list is followed by one chain of filters per light
 };
 
 struct InstanceTransform
@@ -192,13 +251,26 @@ enum LayerSource
 {
     LAYER_BEAUTY, LAYER_ALPHA, LAYER_POSITION, LAYER_WORLD_POSITION,
     LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO,
-    LAYER_ZERO
+    LAYER_ZERO,
+    LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
 };
 
 enum LayerFilter
 {
     FILTER_SUM, FILTER_MIN, FILTER_MAX, FILTER_CLOSEST, FILTER_FIRST_SAMPLES
 };
+
+// Light path expressions: what a path did so far is a state. The table has a row for each, with
+// the state after every event, then the layers that a hit of every light and emission go to.
+// State 0 is of no use to any layer.
+enum {
+    LIGHT_PATH_DIFFUSE, LIGHT_PATH_GLOSSY, LIGHT_PATH_MIRROR,   // the same three below
+    LIGHT_PATH_BELOW,                                           // and into the surface
+    LIGHT_PATH_STRAIGHT = 6, LIGHT_PATH_EVENTS
+};
+
+// Cryptomatte: ids and how many samples hit them, after the layers of a pixel
+enum { kCryptomatteIds = 8 };
 
 struct Layer
 {
@@ -219,7 +291,7 @@ struct Frame
     NativeVec3 up;        float nearPlane;
     NativeVec3 viewX;     float farPlane;
     NativeVec3 viewY;     uint cameraFlags;
-    NativeVec3 viewZ;     uint pad0;
+    NativeVec3 viewZ;     uint maxPresence;     // cutouts in a row, 0 when nothing is cut out
     float cameraToWorld[12];    // render to world, 3 rows of 4
 
     uint width, height;         // of the rendered region
@@ -240,9 +312,14 @@ struct Frame
     uint shadowFix;
     uint lightCount;            // lights the camera may see come first
     uint layerCount;
-    uint layerFloats;
+    uint layerFloats;           // per pixel, with the Cryptomatte
+    int cryptomatteAttribute;   // place of the id among the attributes, -1 is none
+    uint cryptomatteOffset;
+    uint lightPathStart;        // state of camera rays, 0 without expressions
     uint hitGroupCount;
     uint maxSubsurface;         // walks in one path
+    uint lightPathTable;        // place in lightLists
+    uint lightPathRow;
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
@@ -257,6 +334,8 @@ struct Frame
     NATIVE_PTR(InstanceTransform) instances;
     NATIVE_PTR(Layer) layers;
     NATIVE_PTR(float) tables;   // of TableOffsets
+    NATIVE_PTR(LightFilter) filters;
+    NATIVE_PTR(float) curves;   // of light filters and metals
 };
 
 // What one dispatch renders
@@ -282,6 +361,8 @@ struct Path
     uint sample;                                // sequence number
     uint shadowReceiver;
     float tMin;
+    NativeVec3 lightPathScale;  // share of the throughput that is of the lobes in lightPath
+    uint lightPath;             // state
 };
 
 enum PathFlags

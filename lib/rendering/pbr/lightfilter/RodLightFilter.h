@@ -21,6 +21,8 @@ namespace pbr {
 
 class RodLightFilter : public LightFilter
 {
+    friend class rndr::NativeFilters;
+
 public:
     void initAttributeKeys(const scene_rdl2::rdl2::SceneClass &sc);
 

@@ -503,6 +503,12 @@ private:
     const scene_rdl2::rdl2::Layer* mLayer;
 };
 
+static std::string
+milliseconds(double start)
+{
+    return std::to_string(int(1000. * (scene_rdl2::util::getSeconds() - start) + .5)) + " ms";
+}
+
 GeometryManager::GeometryManager(scene_rdl2::rdl2::SceneContext* sceneContext,
         const GeometryManagerOptions& options):
     mSceneContext(sceneContext),
@@ -1403,6 +1409,7 @@ GeometryManager::tessellate(scene_rdl2::rdl2::Layer* layer,
         const geom::MotionBlurParams& motionBlurParams,
         const scene_rdl2::rdl2::Camera* globalDicingCamera)
 {
+    const double start = scene_rdl2::util::getSeconds();
     mOptions.stats.logString(
         "---------- Tessellating Geometry -------------------------");
     size_t statsSize = mOptions.stats.mPerPrimitiveTessellationTime.size();
@@ -1527,7 +1534,7 @@ GeometryManager::tessellate(scene_rdl2::rdl2::Layer* layer,
     malloc_trim(0);
 #endif
 
-    mOptions.stats.logString("Tessellation finished.");
+    mOptions.stats.logString("Tessellation finished in " + milliseconds(start) + ".");
 
     if (tessellationCancelCondition) {
         mOptions.stats.mGeometryManagerExecTracker.finalizeTessellationItem(true); // cancel = true
@@ -1549,6 +1556,7 @@ void GeometryManager::updateAccelerator(const scene_rdl2::rdl2::Layer* layer,
         const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap& g2s,
         OptimizationTarget accelMode)
 {
+    const double start = scene_rdl2::util::getSeconds();
     mOptions.stats.logString(
         "---------- Building BVH ----------------------------------");
     Timer buildBVHTimer(mOptions.stats.mBuildAcceleratorTime);
@@ -1558,10 +1566,10 @@ void GeometryManager::updateAccelerator(const scene_rdl2::rdl2::Layer* layer,
     if (mSceneContext->getSceneVariables().get(
         scene_rdl2::rdl2::SceneVariables::sFastGeomUpdate)) {
         mEmbreeAccelerator->build(accelMode, mChangeStatus, layer,
-            geometrySets, nullptr);
+            geometrySets, nullptr, mDeferAccelerator);
     } else {
         mEmbreeAccelerator->build(accelMode, mChangeStatus, layer,
-            geometrySets, &g2s);
+            geometrySets, &g2s, mDeferAccelerator);
     }
 
 #ifndef __APPLE__
@@ -1570,9 +1578,10 @@ void GeometryManager::updateAccelerator(const scene_rdl2::rdl2::Layer* layer,
     malloc_trim(0);
 #endif
 
-    mOptions.stats.logString("BVH build finished.");
+    mOptions.stats.logString("BVH build finished in " + milliseconds(start) + ".");
 
     buildBVHTimer.stop();
+    if (mDeferAccelerator) return; // the bounds would build it
 
     const BBox3f bounds = mEmbreeAccelerator->getBounds();
     const Vec3f& lower = bounds.lower;
@@ -1599,6 +1608,7 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
     scene_rdl2::rdl2::Layer::GeometryToRootShadersMap g2s;
     const_cast<scene_rdl2::rdl2::Layer*>(layer)->getAllGeometryToRootShaders(g2s);
 
+    const double start = scene_rdl2::util::getSeconds();
     mOptions.stats.logString("---------- Setting up GPU ----------------------------------");
 
     Timer buildGPUBVHTimer(mOptions.stats.mBuildGPUAcceleratorTime);
@@ -1614,6 +1624,10 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
     }
 #endif
     if (!reused) {
+#if MOONRAY_USE_METAL
+        // Meshes that stay the same take these over
+        const std::shared_ptr<void> kept = mGPUAccelerator ? mGPUAccelerator->keepStructures() : nullptr;
+#endif
         mGPUAccelerator.reset();
         mGPUAccelerator.reset(new GPUAccelerator(allowUnsupportedFeatures, numCPUThreads,
                                                  layer, geometrySets, &g2s, warningMsgs, &errorMsg));
@@ -1638,7 +1652,7 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
         mGPUAccelerator->setOcclusionPeer(mEmbreeAccelerator.get());
     }
 #endif
-    mOptions.stats.logString("GPU setup finished.  Using GPU: " +
+    mOptions.stats.logString("GPU setup finished in " + milliseconds(start) + ".  Using GPU: " +
         mGPUAccelerator->getGPUDeviceName());
 }
 

@@ -69,6 +69,8 @@ public:
     std::vector<native::Light> mLights;
     std::vector<const pbr::ImageDistribution*> mLightImages;    // one per light, may be null
     std::vector<uint32_t> mLightLists;
+    std::vector<native::LightFilter> mFilters;
+    std::vector<float> mCurves;             // of light filters and metals
     std::vector<native::Layer> mLayers;
     std::vector<int> mAttributeKeys;        // what bake() stores for the layers
 
@@ -77,11 +79,14 @@ public:
     std::vector<float> mAttributes;
 
 private:
+    int addMetal(const scene_rdl2::rdl2::Material* material);
     int addMaterial(const scene_rdl2::rdl2::Material* material);
     int addTexture(const scene_rdl2::rdl2::SceneObject* map, bool normal);
+    int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);
     void addLights(const FrameState& fs);
     void addLight(const pbr::Light& light, const FrameState& fs);
     void addLayers(const FrameState& fs);
+    void addLightPaths(const FrameState& fs, const std::vector<int>& expressions);
     void addCamera(const FrameState& fs);
     void addAssignments(const FrameState& fs);
     void refuse(const std::string& what) { mObstacles.insert(what); }
@@ -89,6 +94,7 @@ private:
     friend class MaterialReader;
     std::map<const scene_rdl2::rdl2::SceneObject*, int> mMaterialIndices, mTextureIndices;
     std::map<const pbr::Light*, uint32_t> mLightIndices;
+    std::vector<int> mLightLabels;          // in light path expressions, one per light
 };
 
 } // namespace rndr

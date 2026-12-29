@@ -1,0 +1,189 @@
+// Copyright 2026 DreamWorks Animation LLC
+// SPDX-License-Identifier: Apache-2.0
+
+#include "NativeFilters.h"
+
+#include <moonray/rendering/pbr/light/Light.h>
+#include <moonray/rendering/pbr/lightfilter/BarnDoorLightFilter.h>
+#include <moonray/rendering/pbr/lightfilter/ColorRampLightFilter.h>
+#include <moonray/rendering/pbr/lightfilter/CombineLightFilter.h>
+#include <moonray/rendering/pbr/lightfilter/DecayLightFilter.h>
+#include <moonray/rendering/pbr/lightfilter/IntensityLightFilter.h>
+#include <moonray/rendering/pbr/lightfilter/RodLightFilter.h>
+#include <scene_rdl2/scene/rdl2/rdl2.h>
+
+#include <cmath>
+
+namespace moonray {
+namespace rndr {
+
+using namespace scene_rdl2::math;
+namespace rdl2 = scene_rdl2::rdl2;
+
+namespace {
+
+NativeVec3
+toNative(const Color& c) { return {c.r, c.g, c.b}; }
+
+// Rows for x, y and z, or for x, y and w
+void
+setRows(const Mat4f& m, float* rows, bool projective = false)
+{
+    const Vec4f* columns[4] = {&m.vx, &m.vy, &m.vz, &m.vw};
+    for (int i = 0; i < 4; ++i) {
+        rows[i] = columns[i]->x;
+        rows[4 + i] = columns[i]->y;
+        rows[8 + i] = projective ? columns[i]->w : columns[i]->z;
+    }
+}
+
+} // namespace
+
+int
+NativeFilters::addCurve(const std::function<Color(float)>& value, std::vector<float>& curves)
+{
+    const int first = curves.size();
+    for (int i = 0; i <= native::kCurveSteps; ++i) {
+        const Color c = value(float(i) / native::kCurveSteps);
+        curves.insert(curves.end(), {c.r, c.g, c.b});
+    }
+    return first;
+}
+
+std::string
+NativeFilters::add(const pbr::LightFilterList& list, const pbr::Light& light,
+                   std::vector<native::LightFilter>& filters, std::vector<float>& curves)
+{
+    for (int i = 0; i < list.getLightFilterCount(); ++i) {
+        const std::string problem = add(list.getLightFilter(i), light, false, filters, curves);
+        if (!problem.empty()) return problem;
+    }
+    filters.push_back({});
+    return "";
+}
+
+std::string
+NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, bool combined,
+                   std::vector<native::LightFilter>& filters, std::vector<float>& curves)
+{
+    native::LightFilter f = {};
+    f.curve = -1;
+    f.density = 1.f;
+    f.color = {1.f, 1.f, 1.f};
+
+    if (const auto* intensity = dynamic_cast<const pbr::IntensityLightFilter*>(filter)) {
+        if (intensity->mLightPathSelection != LIGHTPATHSELECTION_ALL_PATHS) {
+            return "a light filter for some light paths only";
+        }
+        f.type = native::LIGHTFILTER_CONSTANT;
+        f.color = toNative(intensity->mRadianceMod);
+
+    } else if (const auto* decay = dynamic_cast<const pbr::DecayLightFilter*>(filter)) {
+        f.type = native::LIGHTFILTER_DECAY;
+        f.flags = (decay->mFalloffNear ? native::LIGHTFILTER_NEAR : 0) |
+                  (decay->mFalloffFar ? native::LIGHTFILTER_FAR : 0);
+        f.range[0] = decay->mNearStart;
+        f.range[1] = decay->mNearEnd;
+        f.range[2] = decay->mFarStart;
+        f.range[3] = decay->mFarEnd;
+        f.nearDistance = decay->mIntensityNearDistance;
+
+    } else if (const auto* rod = dynamic_cast<const pbr::RodLightFilter*>(filter)) {
+        if (rod->isMb()) return "motion blur";
+        f.type = native::LIGHTFILTER_ROD;
+        f.flags = rod->mInvert ? native::LIGHTFILTER_INVERT : 0;
+        f.density = rod->mDensity;
+        f.color = toNative(rod->mColor);
+        setRows(Mat4f(rod->mRender2Local0), f.toFilter);
+        f.corner[0] = rod->mBoxCorner.x;
+        f.corner[1] = rod->mBoxCorner.y;
+        f.corner[2] = rod->mBoxCorner.z;
+        f.radius = rod->mRadius;
+        f.edge = rod->mEdge;
+        f.curve = addCurve([&](float t) { return Color(rod->mRamp.eval1D(t)); }, curves);
+
+    } else if (const auto* doors = dynamic_cast<const pbr::BarnDoorLightFilter*>(filter)) {
+        if (doors->isMb()) return "motion blur";
+        const auto* flat = dynamic_cast<const pbr::LocalParamLight*>(&light);
+        if (doors->mUseLightXform && !flat) return "barn doors that follow an environment light";
+        f.type = native::LIGHTFILTER_BARN_DOOR;
+        f.flags = (doors->mInvert ? native::LIGHTFILTER_INVERT : 0) |
+                  (doors->mMode == PHYSICAL ? native::LIGHTFILTER_PHYSICAL : 0);
+        f.mode = doors->mPreBarnMode;
+        f.front = doors->mPreBarnDist;
+        f.density = doors->mDensity;
+        f.color = toNative(doors->mColor);
+        f.focalDistance = doors->mFocalDist;
+        f.radius = doors->mRadius;
+        setRows(Mat4f(doors->mUseLightXform ? flat->getXformRender2Local(0.f) : doors->mRender2Local0), f.toFilter);
+        setRows(doors->mProjector2Screen, f.toScreen, true);
+        f.corner[0] = doors->mMinCorner.x;
+        f.corner[1] = doors->mMinCorner.y;
+        f.corner[2] = doors->mMaxCorner.x;
+        f.corner[3] = doors->mMaxCorner.y;
+        f.edges[0] = doors->mReciprocalEdgeScales[BARNDOOR_EDGE_LEFT];
+        f.edges[1] = doors->mReciprocalEdgeScales[BARNDOOR_EDGE_BOTTOM];
+        f.edges[2] = doors->mReciprocalEdgeScales[BARNDOOR_EDGE_RIGHT];
+        f.edges[3] = doors->mReciprocalEdgeScales[BARNDOOR_EDGE_TOP];
+        // The blur of BarnDoorLightFilter: a normal distribution cut off at 1
+        const auto integral = [](float x) { return .5f * (1.f + std::erf(x / std::sqrt(.2f))); };
+        const float missing = integral(-1.f);
+        f.curve = addCurve([&](float t) {
+            return Color(integral(1.f - 2.f * t) * (1.f + 2.f * missing) - missing);
+        }, curves);
+
+    } else if (const auto* ramp = dynamic_cast<const pbr::ColorRampLightFilter*>(filter)) {
+        f.type = native::LIGHTFILTER_RAMP;
+        f.density = ramp->mDensity;
+        f.color = toNative(Color(ramp->mIntensity));
+        const bool radial = ramp->mMode == RADIAL;
+        if (radial) f.flags |= ramp->mUseXform ? native::LIGHTFILTER_RADIAL : native::LIGHTFILTER_TO_LIGHT;
+        else if (!ramp->mUseXform || ramp->mWrapMode == MIRROR) f.flags |= native::LIGHTFILTER_MIRROR;
+        if (ramp->mUseXform) {
+            setRows(ramp->mXform[0], f.toFilter);
+            for (int i = 8; i < 12; ++i) f.toFilter[i] = -f.toFilter[i];
+        } else {
+            const Vec3f direction = light.getDirection(0.f);
+            f.toFilter[8] = direction.x;
+            f.toFilter[9] = direction.y;
+            f.toFilter[10] = direction.z;
+            f.toFilter[11] = -dot(direction, light.getPosition(0.f));
+        }
+        const rdl2::LightFilter* object = ramp->mRdlLightFilter;
+        float begin = object->get<rdl2::Float>("begin_distance"), end = object->get<rdl2::Float>("end_distance");
+        if (begin >= end) {
+            begin = 0.f;
+            end = 1.f;
+        }
+        const auto& stops = object->get<rdl2::FloatVector>("distances");
+        float low = 0.f, high = 1.f;
+        for (float stop : stops) {
+            low = min(low, stop);
+            high = max(high, stop);
+        }
+        const float first = begin + low * (end - begin), size = (high - low) * (end - begin);
+        f.range[0] = first;
+        f.range[1] = 1.f / size;
+        f.curve = addCurve([&](float t) { return ramp->mColorRamp.eval1D(first + t * size); }, curves);
+
+    } else if (const auto* group = dynamic_cast<const pbr::CombineLightFilter*>(filter)) {
+        if (combined) return "combined light filters inside others";
+        f.type = native::LIGHTFILTER_COMBINE;
+        f.mode = group->mMode;
+        f.children = group->mLightFiltersVec.size();
+        filters.push_back(f);
+        for (const pbr::LightFilter* child : group->mLightFiltersVec) {
+            const std::string problem = add(child, light, true, filters, curves);
+            if (!problem.empty()) return problem;
+        }
+        return "";
+
+    } else {
+        return filter->getRdlLightFilter()->getSceneClass().getName();
+    }
+    filters.push_back(f);
+    return "";
+}
+
+} // namespace rndr
+} // namespace moonray

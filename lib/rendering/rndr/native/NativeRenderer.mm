@@ -5,6 +5,7 @@
 #include "NativeScene.h"
 
 #include <moonray/rendering/pbr/core/Aov.h>
+#include <moonray/rendering/pbr/core/Cryptomatte.h>
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/integrator/WalkAlbedo.h>
 #include <moonray/rendering/rndr/Film.h>
@@ -89,7 +90,7 @@ struct NativeRenderer::Impl
 
     NativeScene mScene;
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables, mTileTable;
+        mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves;
     Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
@@ -484,7 +485,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
         mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables
+        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
     std::vector<id<MTLResource>> tiles;
@@ -564,7 +565,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         }
         if (!m.upload(m.mAssignments, m.mScene.mAssignments) || !m.upload(m.mMaterials, m.mScene.mMaterials) ||
             !m.upload(m.mTextures, m.mScene.mTextures) || !m.upload(m.mLights, m.mScene.mLights) ||
-            !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers)) return false;
+            !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers) ||
+            !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves)) return false;
 
         native::Frame& frame = m.mScene.mFrame;
         frame.hitGroupCount = accelerator.getRecordCount();
@@ -580,6 +582,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.instances = [m.mInstances.get() gpuAddress];
         frame.layers = [m.mLayers.get() gpuAddress];
         frame.tables = [m.mTables.get() gpuAddress];
+        frame.filters = [m.mFilters.get() gpuAddress];
+        frame.curves = [m.mCurves.get() gpuAddress];
         if (!m.upload(m.mFrame, std::vector<native::Frame>{frame})) return false;
 
         // Room for every pixel, and for as many paths as run at once
@@ -708,6 +712,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     const auto* values = static_cast<const float*>([m.mLayerValues.get() contents]);
     const pbr::AovSchema& schema = *fs.mAovSchema;
     const bool layers = !schema.empty();
+    pbr::CryptomatteBuffer* cryptomatte = frame.cryptomatteAttribute >= 0 ? film.getCryptomatteBuffer() : nullptr;
     tbb::parallel_for(tbb::blocked_range<size_t>(0, pixels.size(), 1024), [&](const tbb::blocked_range<size_t>& range) {
         std::vector<float> aovs(schema.numChannels());
         for (size_t i = range.begin(); i < range.end(); ++i) {
@@ -715,8 +720,18 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             using scene_rdl2::fb_util::RenderColor;
             const RenderColor sum(p.sum[0], p.sum[1], p.sum[2], p.sum[3]), odd(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
             film.addSamplesToRenderBuffer(pixels[i].x, pixels[i].y, sum, float(samples), &odd);
+            const float* own = values + i * frame.layerFloats;
+            if (cryptomatte) {
+                using namespace scene_rdl2::math;
+                const float* slot = own + frame.cryptomatteOffset;
+                for (int k = 0; k < native::kCryptomatteIds && slot[2 * k + 1] > 0.f; ++k) {
+                    cryptomatte->addSampleVector(pixels[i].x, pixels[i].y, slot[2 * k], slot[2 * k + 1], Vec3f(0.f),
+                                                 Vec3f(0.f), Color4(0.f), Vec3f(0.f), Vec3f(0.f), Vec3f(0.f),
+                                                 Vec2f(0.f), 0, true);
+                }
+            }
             if (!layers) continue;
-            std::copy_n(values + i * frame.layerFloats, frame.layerFloats, aovs.begin());
+            std::copy_n(own, aovs.size(), aovs.begin());
             size_t offset = 0;
             for (const auto& entry : schema) {
                 if (entry.type() == pbr::AOV_TYPE_BEAUTY) std::copy_n(p.sum, 3, &aovs[offset]);

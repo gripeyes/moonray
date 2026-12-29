@@ -1219,6 +1219,21 @@ MetalGPUAccelerator::~MetalGPUAccelerator()
     }
 }
 
+std::shared_ptr<void>
+MetalGPUAccelerator::keepStructures() const
+{
+    auto kept = std::make_shared<std::vector<std::shared_ptr<MetalGPUTriangleStructure>>>();
+    const auto keep = [&](const MetalGPUPrimitiveGroup* group) {
+        if (!group) return;
+        for (const auto* mesh : group->mTriMeshes) {
+            if (mesh->mStructure) kept->push_back(mesh->mStructure);
+        }
+    };
+    keep(mRootGroup);
+    for (const auto& entry : mSharedGroups) keep(entry.second);
+    return kept;
+}
+
 void
 MetalGPUAccelerator::releaseScene()
 {

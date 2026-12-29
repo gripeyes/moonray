@@ -11,6 +11,8 @@
 
 using namespace simd;
 
+#include <array>
+#include <memory>
 #include <vector>
 
 namespace moonray {
@@ -55,6 +57,22 @@ public:
 // have been tessellated into tris.
 // Triangle meshes are hardware accelerated and do not have intersection programs.
 
+// The structure of a mesh, found again by what is in the mesh
+struct MetalGPUTriangleStructure
+{
+    using Key = std::array<uint64_t, 4>;
+
+    MetalGPUTriangleStructure(id<MTLAccelerationStructure> accel) : mAccel([accel retain]) {}
+    ~MetalGPUTriangleStructure() { [mAccel release]; }
+    MetalGPUTriangleStructure(const MetalGPUTriangleStructure&) = delete;
+    MetalGPUTriangleStructure& operator=(const MetalGPUTriangleStructure&) = delete;
+
+    static std::shared_ptr<MetalGPUTriangleStructure> find(const Key& key);
+    static void add(const Key& key, const std::shared_ptr<MetalGPUTriangleStructure>& structure);
+
+    const id<MTLAccelerationStructure> mAccel;
+};
+
 class MetalGPUTriMesh : public MetalGPUPrimitive
 {
 public:
@@ -74,6 +92,9 @@ public:
 
     bool mQuad = false;
     bool                       mEnableMotionBlur;
+
+    MetalGPUTriangleStructure::Key getKey() const;
+    std::shared_ptr<MetalGPUTriangleStructure> mStructure;
 };
 
 // Linear or BSpline round curves.  This is supported as a built-in type by Optix 7.1,

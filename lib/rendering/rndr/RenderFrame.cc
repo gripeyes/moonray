@@ -26,6 +26,7 @@
 #include "TileSampleSpecialEvent.h"
 #include "PathVisualizerManager.h"
 
+#include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <moonray/rendering/shading/ShadingTLState.h>
 
 #include <tbb/task_arena.h>
@@ -195,6 +196,10 @@ RenderDriver::renderFrame(RenderDriver *driver, const FrameState &fs)
         const NativeResult result = nativeRenderFrame(driver, fs);
         rendered = result != NativeResult::UNSUPPORTED;
         canceled = result == NativeResult::CANCELED;
+        if (!rendered) {
+            driver->createXPUQueues(fs.mGPUAccel);
+            fs.mEmbreeAccel->finish();
+        }
     }
 #endif
 
