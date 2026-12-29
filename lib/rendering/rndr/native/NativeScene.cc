@@ -1379,6 +1379,7 @@ NativeScene::addLayers(const FrameState& fs)
 {
     using namespace pbr;
     mFrame.layerFloats = 0;
+    bool motion = false;
     uint32_t attributeFloats = 0;
     std::vector<int> expressions;
     for (const auto& entry : *fs.mAovSchema) {
@@ -1412,8 +1413,11 @@ NativeScene::addLayers(const FrameState& fs)
             case AOV_SCHEMA_ID_STATE_NG: layer.source = native::LAYER_NG; break;
             case AOV_SCHEMA_ID_STATE_N: layer.source = native::LAYER_N; break;
             case AOV_SCHEMA_ID_STATE_ST: layer.source = native::LAYER_ST; break;
+            case AOV_SCHEMA_ID_STATE_DPDS: layer.source = native::LAYER_DPDS; break;
+            case AOV_SCHEMA_ID_STATE_DPDT: layer.source = native::LAYER_DPDT; break;
+            case AOV_SCHEMA_ID_STATE_MOTION: layer.source = native::LAYER_MOTION; motion = true; break;
             case AOV_SCHEMA_ID_STATE_DEPTH: layer.source = native::LAYER_DEPTH; break;
-            default: refuse("a render output of surface derivatives, motion or wires"); break;
+            default: refuse("an unsupported surface state output"); break;
             }
         } else if (type == AOV_TYPE_MATERIAL_AOV) {
             // Match the parsed schema ID, including the absence of an associated LPE.
@@ -1472,6 +1476,8 @@ NativeScene::addLayers(const FrameState& fs)
             mAttributeMissing.push_back(pos_inf);
         }
     }
+    mFrame.motionOutput = motion;
+    if (motion && mFrame.shutterDuration == 0.f) refuse("motion vectors with a zero shutter interval");
     if (fs.mRequiresHeatMap) refuse("the heat map");
     if (fs.mDisplayFilterCount) refuse("display filters");
 }
@@ -1505,16 +1511,33 @@ NativeScene::addCamera(const FrameState& fs)
         mFrame.focusDistance = perspective.getDofFocusDistance();
     }
     const float w = fs.mWidth, h = fs.mHeight;
+    const Mat4f projection = perspective.computeCamera2Screen(0.f);
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) mFrame.projection[4 * r + c] = projection[c][r == 2 ? 3 : r];
+    }
+    mFrame.shutterDuration = camera.getRdlCamera()->get(rdl2::Camera::sMbShutterCloseKey) -
+                             camera.getRdlCamera()->get(rdl2::Camera::sMbShutterOpenKey);
+    mFrame.cameraFlags = 0;
+    mFrame.shutterBias = camera.getShutterBias();
     if (camera.getMotionBlur()) {
-        // Only a camera that moves blurs anything
-        for (const float px : { 0.f, w }) {
-            const Vec3f atStart = through(px, h * .3f, 0.f), eyeAtStart = eye;
-            const Vec3f atEnd = through(px, h * .3f, 1.f);
-            if (!isEqual(atStart, atEnd) || !isEqual(eyeAtStart, eye)) refuse("motion blur");
+        if (projection != perspective.computeCamera2Screen(1.f)) refuse("animated camera projection");
+        // Interpolate in shutter-open camera space, like Camera::computeCamera2Render.
+        const Mat4f delta = camera.computeCamera2Render(1.f) * camera.getRender2Camera();
+        const Mat4f inverse = toRender * camera.computeRender2Camera(1.f);
+        Quaternion3f q(asVec3(delta.vx), asVec3(delta.vy), asVec3(delta.vz));
+        if (q.r < 0.f) q *= -1.f;
+        const Vec3f rotation(q.i, q.j, q.k);
+        if (!isZero(length(rotation)) || !isZero(length(asVec3(delta.vw)))) {
+            mFrame.cameraFlags = 1;
+            mFrame.cameraRotation = toNative(rotation);
+            mFrame.cameraCos = q.r;
+            mFrame.cameraShift = toNative(asVec3(delta.vw));
+            mFrame.inverseShift = toNative(asVec3(inverse.vw));
         }
     }
     const Vec3f origin = through(0.f, 0.f, 0.f);
     const Vec3f right = (through(w, 0.f, 0.f) - origin) / w, up = (through(0.f, h, 0.f) - origin) / h;
+    if (mFrame.cameraFlags && !isEqual(eye, axis(3))) refuse("moving offset camera");
     mFrame.eye = toNative(eye);
     mFrame.through = toNative(origin);
     mFrame.right = toNative(right);
@@ -1695,6 +1718,10 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         if (!user) continue;
         if (user->mPrimitive->hasAutobump()) refuse("bump added to missing detail");
         mMeshes[meshes[i].mRecord].firstCorner = uint32_t(corners);
+        if (meshes[i].mKeyStride) {
+            mMeshes[meshes[i].mRecord].cornerStride = 3u * meshes[i].mTriangles;
+            corners += 3ull * meshes[i].mTriangles;
+        }
         corners += 3ull * meshes[i].mTriangles;
         if (meshes[i].mOldCorners) continue;
         for (uint32_t t = 0; t < meshes[i].mTriangles; t += runLength) {
@@ -1710,6 +1737,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     mcrt_common::forEachTLS([&](mcrt_common::ThreadLocalState* tls) { states.push_back(tls); });
     std::atomic<uint32_t> nextRun{0};
     std::atomic<bool> stopped{false};
+    std::atomic<bool> animatedAttributes{false};
     std::vector<std::atomic<bool>> varies(meshes.size());
     std::vector<float> firstValues(meshes.size() * floats);
     for (size_t i = 0; i < meshes.size(); ++i) {
@@ -1720,15 +1748,15 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     }
 
     const auto visit = [&](mcrt_common::ThreadLocalState* tls, const NativeMeshInput& mesh, uint32_t triangle,
-                           int corner, const auto& use) {
+                           int corner, const auto& use, bool close = false) {
         const unsigned* index = mesh.mIndices + 3 * triangle;
         const auto point = [&](int k) {
-            const float* v = mesh.mVertices + 4 * index[k];
+            const float* v = mesh.mVertices + 4 * (index[k] + (close ? mesh.mKeyStride : 0));
             return Vec3f(v[0], v[1], v[2]);
         };
         const Vec3f a = point(0), ng = cross(point(1) - a, point(2) - a);
         // Seen from the front, so that nothing is turned over
-        mcrt_common::Ray ray(point(corner) + ng, -ng, 0.f, 1.f);
+        mcrt_common::Ray ray(point(corner) + ng, -ng, 0.f, 1.f, close ? 1.f : 0.f);
         const float u = corner == 1 ? 1.f : 0.f, v = corner == 2 ? 1.f : 0.f;
         const bool second = mesh.mQuad && (triangle & 1);
         ray.u = second ? 1.f - v : u;
@@ -1779,10 +1807,28 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
             for (int c = 0; c < 3; ++c, ++out) {
                 *out = native::Corner{};
                 if (mesh.mAssignments[t] < 0) continue;
+                if (mesh.mKeyStride) {
+                    visit(tls, mesh, t, c, [&](const shading::Intersection& isect, const Vec3f& ng) {
+                        const Vec3f n = isect.isEntering() || isZero(ng) ? isect.getN() : -isect.getN();
+                        out[3ull * mesh.mTriangles] = {packNormal(n), isect.getSt().x, isect.getSt().y};
+                        for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
+                            readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &values[offsets[k]]);
+                        }
+                    }, true);
+                }
                 visit(tls, mesh, t, c, [&](const shading::Intersection& isect, const Vec3f& ng) {
                     // A collapsed triangle has no side
                     const Vec3f n = isect.isEntering() || isZero(ng) ? isect.getN() : -isect.getN();
                     *out = {packNormal(n), isect.getSt().x, isect.getSt().y};
+                    if (mesh.mKeyStride && floats) {
+                        for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
+                            float open[3];
+                            readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, open);
+                            if (memcmp(open, values.data() + offsets[k], attributeChannels(mAttributeKeys[k]) * sizeof(float))) {
+                                animatedAttributes.store(true, std::memory_order_relaxed);
+                            }
+                        }
+                    }
                     if (!floats || varies[r.mesh].load(std::memory_order_relaxed)) return;
                     for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
                         readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &values[offsets[k]]);
@@ -1795,6 +1841,10 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         }
     })) return false;
 
+    if (animatedAttributes) {
+        refuse("time-varying primvars on deforming geometry");
+        return false;
+    }
     if (!floats) return true;
     size_t size = 0;
     for (size_t i = 0; i < meshes.size(); ++i) {

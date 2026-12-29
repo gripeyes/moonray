@@ -322,7 +322,7 @@ struct Mesh
     uint firstCorner;
     uint firstAttribute;
     uint attributeStride;       // floats per corner, 0 when the mesh has one value
-    uint flags;
+    uint cornerStride;          // second normal and UV key for deforming meshes, otherwise zero
 };
 
 // Which material and lights a layer assignment uses
@@ -338,13 +338,14 @@ struct InstanceTransform
 {
     float rows[12];             // 3 rows of 4, instance to parent
     float shadowEpsilon;        // negative when no override is present
+    uint motion, keyCount;      // row keys in frame.attributes, zero count for static instances
     uint firstOverride;         // one-based offset into frame.attributes, zero if absent
 };
 
 enum LayerSource
 {
     LAYER_BEAUTY, LAYER_ALPHA, LAYER_POSITION, LAYER_WORLD_POSITION,
-    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
+    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_DPDS, LAYER_DPDT, LAYER_MOTION, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
     LAYER_ZERO,
     LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
 };
@@ -387,6 +388,11 @@ struct Frame
     NativeVec3 viewX;     float farPlane;
     NativeVec3 viewY;     uint cameraFlags;
     NativeVec3 viewZ;     uint maxPresence;     // cutouts in a row, 0 when nothing is cut out
+    NativeVec3 cameraRotation; float cameraCos;
+    NativeVec3 cameraShift; float shutterBias;
+    NativeVec3 inverseShift; float shutterDuration;
+    float projection[12]; // screen x, y and homogeneous denominator
+    uint motionOutput, geometryMotion;
     float cameraToWorld[12];    // render to world, 3 rows of 4
 
     uint width, height;         // of the rendered region
@@ -458,6 +464,7 @@ struct Path
     uint sample;                                // sequence number
     uint shadowReceiver;
     float tMin;
+    float time;
     NativeVec3 lightPathScale;  // share of the throughput that is of the lobes in lightPath
     uint lightPath;             // state
 };

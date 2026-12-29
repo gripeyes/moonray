@@ -50,6 +50,7 @@ struct NativeMeshInput
     bool mQuad = false;
     const int* mAssignments = nullptr;
     const unsigned* mIndices = nullptr;
+    uint64_t mKeyStride = 0;             // vertex offset to shutter close
     const float* mVertices = nullptr;       // 4 floats each
     // From the last bake, when nothing about the mesh has changed
     const native::Corner* mOldCorners = nullptr;

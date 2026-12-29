@@ -110,26 +110,26 @@ inline float3 unpackNormal(uint packed)
     return normalize(n);
 }
 
-inline float3 transformPoint(const device InstanceTransform& m, float3 p)
+inline float3 transformPoint(thread const InstanceTransform& m, float3 p)
 {
-    const device float* r = m.rows;
+    thread const float* r = m.rows;
     return float3(r[0]*p.x + r[1]*p.y + r[2]*p.z + r[3],
                   r[4]*p.x + r[5]*p.y + r[6]*p.z + r[7],
                   r[8]*p.x + r[9]*p.y + r[10]*p.z + r[11]);
 }
 
-inline float3 transformVector(const device InstanceTransform& m, float3 v)
+inline float3 transformVector(thread const InstanceTransform& m, float3 v)
 {
-    const device float* r = m.rows;
+    thread const float* r = m.rows;
     return float3(r[0]*v.x + r[1]*v.y + r[2]*v.z,
                   r[4]*v.x + r[5]*v.y + r[6]*v.z,
                   r[8]*v.x + r[9]*v.y + r[10]*v.z);
 }
 
 // By the cofactors, which is the inverse transpose without its scale
-inline float3 transformNormal(const device InstanceTransform& m, float3 n)
+inline float3 transformNormal(thread const InstanceTransform& m, float3 n)
 {
-    const device float* r = m.rows;
+    thread const float* r = m.rows;
     const float3 a(r[0], r[1], r[2]), b(r[4], r[5], r[6]), c(r[8], r[9], r[10]);
     const float3 result(dot(cross(b, c), n), dot(cross(c, a), n), dot(cross(a, b), n));
     return dot(a, cross(b, c)) < 0.f ? -result : result;
