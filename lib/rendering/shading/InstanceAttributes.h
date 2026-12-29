@@ -33,9 +33,15 @@ public:
     finline bool isSupported(AttributeKey key) const;
 
     // Constant attributes are packed without padding in the constructor.
-    bool containsOnly(AttributeKey key) const
+    // Accepted keys must be distinct.
+    template <typename Keys>
+    bool containsOnly(const Keys& keys) const
     {
-        return isSupported(key) && mConstants.size() == key.getSize();
+        size_t bytes = 0;
+        for (const auto& key : keys) {
+            if (isSupported(key)) bytes += key.getSize();
+        }
+        return bytes == mConstants.size();
     }
 
     size_t getMemory() const {

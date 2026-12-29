@@ -104,7 +104,8 @@ public:
     std::vector<NativeMesh> getNativeMeshes() const;
     uint32_t getRecordCount() const { return mHitGroupRecordBuf.count(); }
     // Object to world, three rows of four. The identity where there is no instance.
-    void getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon) const;
+    void getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon,
+                    float* ids, uint32_t& idMask) const;
     id<MTLDevice> getDevice() const { return mContext; }
     id<MTLLibrary> getLibrary() const { return mModule; }
     // Makes a native kernel for materials with these native::Features, or only loads one that was
