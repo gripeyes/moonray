@@ -604,7 +604,9 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     std::vector<native::InstanceTransform> instances(accelerator.getRecordCount());
     for (uint32_t i = 0; i < instances.size(); ++i) {
         auto& instance = instances[i];
-        accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, instance.ids, instance.idMask);
+        accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, mScene.mAttributeKeys,
+                                    mScene.mAttributes, instance.firstOverride);
+        if (mScene.mAttributes.size() >= ~0u) return stop("too many instance attributes");
     }
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
         !upload(mAttributes, mScene.mAttributes) || !upload(mInstances, instances)) return false;
@@ -680,7 +682,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("reading the scene");
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
-        const std::string obstacle = accelerator.findNativeObstacle();
+        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys);
         if (!obstacle.empty()) return m.stop(obstacle);
         if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;
         step("programs");

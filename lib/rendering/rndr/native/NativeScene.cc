@@ -904,16 +904,6 @@ NativeScene::addLightPaths(const FrameState& fs, const std::vector<int>& express
     mLightLists.insert(mLightLists.end(), table.begin(), table.end());
 }
 
-static unsigned
-pickingIdLevel(const std::string& name)
-{
-    if (name == "instanceId") return 1;
-    if (name == "instanceIdA") return 2;
-    if (name == "instanceIdB") return 3;
-    if (name == "instanceIdC") return 4;
-    return 0;
-}
-
 void
 NativeScene::addLayers(const FrameState& fs)
 {
@@ -944,10 +934,6 @@ NativeScene::addLayers(const FrameState& fs)
             attributeFloats += layer.channels;
             if (layer.channels > 3) refuse("a render output with more than three channels");
             mAttributeKeys.push_back(aovToGeomIndex(entry.id()));
-            const shading::AttributeKey key(mAttributeKeys.back());
-            if (key.getType() == rdl2::TYPE_FLOAT) {
-                layer.instanceIdLevel = pickingIdLevel(key.getName());
-            }
             mAttributeMissing.push_back(layer.fallback);
         } else if (type == AOV_TYPE_STATE_VAR) {
             switch (entry.id()) {
@@ -990,7 +976,6 @@ NativeScene::addLayers(const FrameState& fs)
         if (names.empty()) {
             refuse("Cryptomatte without an id attribute");
         } else {
-            if (pickingIdLevel(names.front())) refuse("picking IDs as Cryptomatte keys");
             mFrame.cryptomatteAttribute = attributeFloats;
             mFrame.cryptomatteOffset = mFrame.layerFloats;
             mFrame.layerFloats += 2 * native::kCryptomatteIds;

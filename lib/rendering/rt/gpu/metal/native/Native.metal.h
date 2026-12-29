@@ -30,8 +30,8 @@ struct Hit
     float2 st, footprint;
     float distance;
     float shadowEpsilon;
-    float4 ids;
-    uint idMask;
+    uint overrides[MLI_MAX_LEVELS_COUNT];
+    uint overrideCount;
     uint mesh;
     uint corner;
     float3 weights;
@@ -96,19 +96,13 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
     hit.shadowEpsilon = -1.f;
-    hit.idMask = 0;
-    hit.ids = 0.f;
+    hit.overrideCount = 0;
     for (int level = int(found.instance_count) - 2; level >= 0; --level) {
         const device InstanceTransform& m = frame.instances[found.user_instance_id[level]];
         // CPU getInstanceAttr searches from the innermost instance out.
         if (hit.shadowEpsilon < 0.f) hit.shadowEpsilon = m.shadowEpsilon;
         // Ordinary attribute overrides run from child to parent (geom/prim/Util.cc).
-        if (m.idMask) {
-            for (uint i = 0; i < 4; ++i) {
-                if (m.idMask & (1u << i)) hit.ids[i] = m.ids[i];
-            }
-            hit.idMask |= m.idMask;
-        }
+        if (m.firstOverride) hit.overrides[hit.overrideCount++] = m.firstOverride - 1;
         hit.position = transformPoint(m, hit.position);
         hit.ng = transformNormal(m, hit.ng);
         hit.n = normalize(transformNormal(m, hit.n));
@@ -281,12 +275,25 @@ inline void addToLightPaths(const device Frame& frame, device float* values, con
     }
 }
 
+// Rows are stored innermost first. Resolve from the parent toward the
+// prototype, matching the CPU's child-to-parent assignment order.
+inline const device float* instanceValue(const device Frame& frame, thread const Hit& hit,
+                                        uint offset, uint channels)
+{
+    for (uint i = hit.overrideCount; i; --i) {
+        const device float* row = frame.attributes + hit.overrides[i - 1] + 2 * offset;
+        if (row[0] != 0.f) return row + channels;
+    }
+    return nullptr;
+}
+
 inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
 {
     const device Mesh& mesh = frame.meshes[hit.mesh];
     const device float* attribute = frame.attributes + mesh.firstAttribute + frame.cryptomatteAttribute;
     if (mesh.attributeStride) attribute += (hit.corner - mesh.firstCorner) * mesh.attributeStride;
-    const uint id = as_type<uint>(attribute[0]);
+    const device float* overrideId = instanceValue(frame, hit, frame.cryptomatteAttribute, 1);
+    const uint id = as_type<uint>(overrideId ? overrideId[0] : attribute[0]);
     // Without room left the smallest one makes way
     device float* slot = values + frame.cryptomatteOffset;
     device float* smallest = slot;
@@ -325,8 +332,9 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_DEPTH: v = -dot(hit.position - float3(frame.eye), float3(frame.viewZ)); break;
         case LAYER_ALBEDO: v = albedo; break;
         case LAYER_ATTRIBUTE: {
-            if (layer.instanceIdLevel && (hit.idMask & (1u << (layer.instanceIdLevel - 1)))) {
-                v.x = hit.ids[layer.instanceIdLevel - 1];
+            const device float* value = instanceValue(frame, hit, layer.attribute, layer.channels);
+            if (value) {
+                for (uint c = 0; c < layer.channels; ++c) v[c] = value[c];
                 break;
             }
             const device Mesh& mesh = frame.meshes[hit.mesh];
