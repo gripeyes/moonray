@@ -466,6 +466,21 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             // ImageMap uses point derivatives for explicit coordinates.
             const float3 uvw = results[op.amountInput];
             value *= uvw.z < 0.f ? float3(0.f) : sampleTexture(frame, tiles, op.input.texture, uvw.xy, float2(0.f));
+        } else if (op.operation >= MAP_MX_RAMPLR && op.operation <= MAP_MX_CHECKER) {
+            const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
+            const float3 a = results[op.colorA], b = results[op.colorB];
+            if (op.operation == MAP_MX_CHECKER) {
+                const float2 q = uv * results[op.lowerInput].xy - results[op.upperInput].xy;
+                const int2 cell = int2(floor(q));
+                value *= ((cell.x ^ cell.y) & 1) ? a : b;
+            } else if (op.operation == MAP_MX_RAMP4) {
+                value *= mix(mix(a, b, uv.x), mix(results[op.lowerInput], results[op.upperInput], uv.x), uv.y);
+            } else if (op.operation == MAP_MX_SPLITLR || op.operation == MAP_MX_SPLITTB) {
+                const float t = op.operation == MAP_MX_SPLITLR ? uv.x : uv.y;
+                value *= t < results[op.lowerInput].x ? a : b;
+            } else {
+                value *= mix(a, b, op.operation == MAP_MX_RAMPLR ? uv.x : uv.y);
+            }
         } else if (op.operation == MAP_CHECKER) {
             const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
             const float2 cell = fract(uv * float2(op.thresholdMin, op.thresholdMax) * .5f);
