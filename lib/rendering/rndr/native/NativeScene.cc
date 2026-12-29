@@ -1443,7 +1443,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.presence = on;
     m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
     m.filmThickness = off;
-    m.tangentX = 1.f;
+    m.shadingTangent = {{1.f, 0.f, 0.f}, -1};
     const auto normalMap = [&](native::Slot& slot, const char* name, const char* dialName, uint32_t flag) {
         const float dial = read.get<rdl2::Float>(dialName, 1.f);
         const auto* map = read.get<rdl2::SceneObject*>(name, nullptr);
@@ -1612,13 +1612,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (showSpecular) {
             if (brushed) {
                 m.anisotropy = read.scalar("anisotropy", 0.f);
-                read.requireUnbound("shading_tangent");
                 const Vec2f way = read.get<rdl2::Vec2f>("shading_tangent", Vec2f(1.f, 0.f));
-                const float size = scene_rdl2::math::sqrt(way.x * way.x + way.y * way.y);
-                if (size > 0.f) {
-                    m.tangentX = way.x / size;
-                    m.tangentY = way.y / size;
-                }
+                m.shadingTangent = read.slot("shading_tangent", Color(way.x, way.y, 0.f));
             }
             if (read.get<rdl2::Int>("specular_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN;
         }
@@ -1676,7 +1671,14 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     m.transmissionRoughness = read.scalar("independent_transmission_roughness", .5f);
                     m.flags |= native::MATERIAL_OWN_GLASS_ROUGHNESS;
                 }
-                if (read.get<rdl2::Bool>("use_dispersion", false)) read.requireOff("dispersion_abbe_number", "dispersion");
+                if (read.get<rdl2::Bool>("use_dispersion", false)) {
+                    const float abbe = read.get<rdl2::Float>("dispersion_abbe_number", 34.f);
+                    if (abbe > sEpsilon) {
+                        const float delta = std::abs(m.glassIor - 1.f) / (2.f * abbe);
+                        if (!(delta < m.glassIor)) refuse("nonpositive spectral refractive index");
+                        m.abbeNumber = abbe;
+                    }
+                }
                 read.requireOff("priority", "nested glass");
                 // The CPU anisotropic builder does not handle these two cases (MOONSHINE-1035).
                 if (brushed &&

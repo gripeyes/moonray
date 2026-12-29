@@ -229,6 +229,7 @@ struct Material
     float ior;
     float coatIor;
     uint flags;
+    float abbeNumber;           // primary-ray dispersion, zero disables
     float glassIor;             // for refraction
     Slot walkColor, walkDensity, fiberDirection;
     float fiberRoughness, fiberExtinction;
@@ -247,7 +248,7 @@ struct Material
     int dielectricFilm;         // filmed dielectric table or thickness series
     int filmTarget;             // 1 base, 2 clearcoat
     Slot filmThickness;         // in nanometres
-    float tangentX, tangentY;   // direction of the brushing
+    Slot shadingTangent;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
     uint diffuseLightSet, specularLightSet; // one plus the membership mask offset in Frame::lightLists
     int frontMaterial, backMaterial;       // one-based indices for two-sided selection, zero for a leaf

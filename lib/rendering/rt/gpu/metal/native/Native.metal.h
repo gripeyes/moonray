@@ -819,6 +819,25 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                 if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
             }
         }
+        // DwaBase disperses only the first interface. Condition both MIS
+        // strategies on the same channel, after recording full-RGB guides.
+        // Leave lobe picks as the broadband proposal. The channel probability
+        // cancels in the MIS ratio and is divided out once in the tint.
+        if (kGlass && camera && hit.entering && material.abbeNumber > 0.f) {
+            Random spectral = {path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))), 0x53504543u};
+            const float u = spectral.pair().x;
+            const int band = u < .35f ? 0 : (u < .70f ? 1 : 2);
+            float3 mask = 0.f;
+            mask[band] = 1.f / (band == 2 ? .30f : .35f);
+            const float eta = material.glassIor;
+            const float blue = eta + (eta - 1.f) / (2.f * material.abbeNumber);
+            for (uint j = 0; j < surface.count; ++j) {
+                thread Lobe& glass = surface.lobes[j];
+                if ((glass.kind != LOBE_GLASS && glass.kind != LOBE_CLEAR) || glass.ratio == 1.f) continue;
+                glass.ratio = 1.f / (band == 0 ? 2.f * eta - blue : band == 1 ? eta : blue);
+                glass.color *= mask;
+            }
+        }
         const float3 emitted = clampSample(frame, nonMirror, throughput * surface.emission);
         radiance += emitted;
         if (kLightPaths && path.lightPath && maxOf(emitted) > 0.f) {
