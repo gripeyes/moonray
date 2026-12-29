@@ -1335,11 +1335,16 @@ inline float2 anisoWidths(float roughness, float anisotropy, float minimum)
     return max(roughness * float2(1.f - max(anisotropy, 0.f), 1.f - max(-anisotropy, 0.f)), minimum);
 }
 
-inline void addSpecular(thread Surface& surface, const device Frame& frame, thread const Lobe& start,
+// Return effective reflection roughness and the added slope variance for
+// the coupled transmission, even when reflection itself has zero weight.
+inline float2 addSpecular(thread Surface& surface, const device Frame& frame, thread const Lobe& start,
                         float roughness, float3 weight, float minRoughness,
                         float3 variance = float3(0.f), float3 smooth = float3(0.f))
 {
-    if (maxOf(weight) < kLightEpsilon || surface.count >= kMaxLobes) return;
+    const bool emit = maxOf(weight) >= kLightEpsilon && surface.count < kMaxLobes;
+    const bool filteredNormal = kSurfaceExtras && any(variance != float3(0.f));
+    if (!emit && !filteredNormal) return float2(max(roughness, minRoughness), 0.f);
+    float spread = 0.f;
     Lobe lobe = start;
     lobe.weight = weight;
     lobe.roughness = clamp(roughness, minRoughness, 1.f);
@@ -1353,7 +1358,7 @@ inline void addSpecular(thread Surface& surface, const device Frame& frame, thre
         lobe.roughness = .5f * (widths.x + widths.y);
         lobe.average = 0.f;
     }
-    if (kSurfaceExtras && any(variance != float3(0.f))) {
+    if (filteredNormal) {
         const float3 s = surface.tangent - dot(surface.tangent, smooth) * smooth;
         const float3 tangent = dot(s, s) > 1e-20f ? normalize(s) : basisAround(smooth).x;
         const float3 n = lobe.normal;
@@ -1362,6 +1367,7 @@ inline void addSpecular(thread Surface& surface, const device Frame& frame, thre
         shading::filterRoughness(variance, tangent, cross(smooth, tangent), smooth, x, cross(n, x), n,
                                  square(widths.x), square(widths.y), filtered);
         lobe.flags = (lobe.flags & ~LOBE_BRUSHED) | LOBE_DIRECTIONAL;
+        spread = filtered.mSpread;
         lobe.tangent = filtered.mTangent;
         lobe.alpha = filtered.mAlphaU;
         lobe.alphaV = filtered.mAlphaV;
@@ -1374,7 +1380,8 @@ inline void addSpecular(thread Surface& surface, const device Frame& frame, thre
             : reflectionOneMinusAverage(frame.tables + (lobe.flags & LOBE_BECKMANN ? TABLE_BECKMANN : TABLE_GGX),
                                         lobe.roughness);
     }
-    surface.lobes[surface.count++] = lobe;
+    if (emit) surface.lobes[surface.count++] = lobe;
+    return float2(lobe.roughness, spread);
 }
 
 inline void packInterface(thread float* p, float3 normal, float3 tangent, float2 width, bool buried)
@@ -1773,6 +1780,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
     }
     float through = 1.f;
+    const float3 variance = kSurfaceExtras && (material.flags & MATERIAL_DIRECTIONAL_NORMAL)
+        ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side) : float3(0.f);
+    const bool filteredBase = any(variance != float3(0.f));
     const float metal = specular * metallic;
     if (metal > kLightEpsilon) {
         const float3 metalColor = saturate(VALUE(metallicColor));
@@ -1794,8 +1804,6 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.filmBlend = 0.f;
             lobe.average = filmRow(lobe.film, kFilmTableSize - 3);
         }
-        const float3 variance = kSurfaceExtras && (material.flags & MATERIAL_DIRECTIONAL_NORMAL)
-            ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side) : float3(0.f);
         addSpecular(surface, frame, lobe, roughness, metal * (1.f - second), minRoughness, variance, smooth);
         addSpecular(surface, frame, lobe, secondRoughness, metal * second, minRoughness, variance, smooth);
         lobe.film = nullptr;
@@ -1817,16 +1825,16 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 if (reflected + transmitted <= 0.f) continue;
                 const float baseBlur = saturate(i ? secondRoughness : roughness);
                 const float blur = max(baseBlur, minRoughness);
-                const float transBlur = ownRoughness && blur >= kLightEpsilon
+                const float transBlur = ownRoughness && (filteredBase || blur >= kLightEpsilon)
                     ? saturate(mix(AMOUNT(transmissionRoughness),
                                    sqrt(lostBumps + square(AMOUNT(transmissionRoughness))), material.normalFiltering))
                     : baseBlur;
                 // BsdfBuilder_addMicrofacetAnisotropicBSDF uses the two widths for
                 // reflection and their arithmetic mean for the transmission lobe.
-                const bool brushed = kBrushed && (lobe.flags & LOBE_BRUSHED) && blur >= kLightEpsilon;
-                const float glassBlur = brushed ? dot(anisoWidths(transBlur, anisotropy, minRoughness), float2(.5f))
+                const bool brushed = kBrushed && (lobe.flags & LOBE_BRUSHED) && (filteredBase || blur >= kLightEpsilon);
+                float glassBlur = brushed ? dot(anisoWidths(transBlur, anisotropy, minRoughness), float2(.5f))
                                                 : max(transBlur, minRoughness);
-                const float reflectionBlur = brushed ? dot(anisoWidths(baseBlur, anisotropy, minRoughness), float2(.5f))
+                float reflectionBlur = brushed ? dot(anisoWidths(baseBlur, anisotropy, minRoughness), float2(.5f))
                                                      : blur;
                 lobe.kind = LOBE_DIELECTRIC;
                 lobe.film = material.filmTarget == 1 ? dielectricFilm : nullptr;
@@ -1837,7 +1845,12 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 lobe.under = above;
                 const uint flags = lobe.flags;
                 if (transmitted > 0.f) lobe.flags |= LOBE_COUPLED;
-                addSpecular(surface, frame, lobe, baseBlur, reflected * through, minRoughness);
+                const float2 filtered = addSpecular(surface, frame, lobe, baseBlur, reflected * through,
+                                                    minRoughness, variance, smooth);
+                if (filteredBase) {
+                    reflectionBlur = filtered.x;
+                    glassBlur = sqrt(sqrt(min(1.f, square(square(glassBlur)) + filtered.y)));
+                }
                 lobe.flags = flags;
                 if (transmitted > kLightEpsilon && surface.count < kMaxLobes) {
                     Lobe glass = lobe;
@@ -1845,7 +1858,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                     glass.color = saturate(VALUE(transmissionColor));
                     glass.weight = transmitted * through;
                     glass.ratio = thin ? 1.f : bending;
-                    glass.kind = blur < kLightEpsilon || glass.ratio == 1.f ? LOBE_CLEAR : LOBE_GLASS;
+                    glass.kind = (!filteredBase && blur < kLightEpsilon) || glass.ratio == 1.f ? LOBE_CLEAR : LOBE_GLASS;
                     glass.roughness = glass.kind == LOBE_CLEAR ? 0.f : glassBlur;
                     glass.alpha = max(.001f, glassBlur * glassBlur);
                     glass.reflected = reflected;
@@ -1862,8 +1875,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                         filmUnder *= filmTransmission(lobe, bent, reflected, spread);
                         filmWalkUnder *= filmTransmission(lobe, cn, reflected, spread);
                     } else {
-                        under *= underDielectric(c, bent, reflecting, directional ? blur : glassBlur, reflected, directional);
-                        walkUnder *= underDielectric(c, cn, reflecting, directional ? blur : glassBlur, reflected, directional);
+                        under *= underDielectric(c, bent, reflecting, directional ? reflectionBlur : glassBlur, reflected, directional);
+                        walkUnder *= underDielectric(c, cn, reflecting, directional ? reflectionBlur : glassBlur, reflected, directional);
                     }
                 }
             }

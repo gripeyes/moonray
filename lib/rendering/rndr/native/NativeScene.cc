@@ -1464,10 +1464,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
                 (dial != 0.f || read.binding("input_normal_dial"))) {
                 read.requireUnbound("input_normal_dial");
-                if (!allMetal || !showSpecular || read.get<rdl2::Float>("specular", 1.f) != 1.f ||
-                    read.binding("specular") || coat || (!zero("fuzz") && read.get<rdl2::Bool>("show_fuzz", false)) ||
-                    read.get<rdl2::Bool>("physical_layers", false)) {
-                    refuse("directional normal filtering outside standalone metal specular");
+                if (read.get<rdl2::Bool>("physical_layers", false)) {
+                    refuse("directional normal filtering on physical layer interfaces");
                 } else {
                     m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
                     m.normalVarianceDial = filterDial * dial * dial;
