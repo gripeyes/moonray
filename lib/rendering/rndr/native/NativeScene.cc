@@ -1310,7 +1310,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
             !(m.flags & native::MATERIAL_COAT_DARKEN) && !read.get<rdl2::Bool>("prevent_light_culling", false)) {
             m.flags |= native::MATERIAL_PIGMENT;
         }
-        read.requireOff("microfacet_normals", "microfacet normals");
+        if (read.get<rdl2::Bool>("microfacet_normals", false)) {
+            if (coat || read.get<rdl2::Bool>("physical_layers", false))
+                refuse("microfacet normals across layered interfaces");
+            m.flags |= native::MATERIAL_FACETS;
+        }
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
         m.filmTarget = read.get<rdl2::Int>("film_target", 0);
         if (m.filmTarget < 0 || m.filmTarget > 2) {
@@ -2173,6 +2177,7 @@ NativeScene::features() const
         if (m.flags & native::MATERIAL_COAT_RETURNS) features |= native::FEATURE_COAT_RETURNS;
         if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
         if (m.fuzzStructure) features |= native::FEATURE_FLAKES;
+        if (m.flags & native::MATERIAL_FACETS) features |= native::FEATURE_FACETS;
         if (m.flags & native::MATERIAL_PIGMENT) features |= native::FEATURE_PIGMENT;
         if (m.flags & native::MATERIAL_WALK_SPATIAL) features |= native::FEATURE_SPATIAL_GRAPH;
         if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
