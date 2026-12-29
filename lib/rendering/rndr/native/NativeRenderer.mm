@@ -272,8 +272,11 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
         ++level;
     }
 
-    const int channels = std::min(spec.nchannels, 4);
-    const bool bytes = spec.format == OIIO::TypeDesc::UINT8;
+    const bool moments = image.mChannelCount != 0;
+    const int channels = moments ? image.mChannelCount : std::min(spec.nchannels, 4);
+    const int endChannel = image.mFirstChannel + channels;
+    if (endChannel > spec.nchannels) return nil;
+    const bool bytes = !moments && spec.format == OIIO::TypeDesc::UINT8;
     OCIO::ConstCPUProcessorRcPtr processor;
     bool gamma = false;
     if (!image.mRaw) {
@@ -287,6 +290,7 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
     MTLPixelFormat format = bytes ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatRGBA16Float;
     if (bytes && converted) format = MTLPixelFormatRGBA8Unorm_sRGB;
     else if (channels == 1) format = bytes ? MTLPixelFormatR8Unorm : MTLPixelFormatR16Float;
+    if (moments) format = MTLPixelFormatRGBA32Float;
 
     MTLTextureDescriptor* descriptor =
         [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:spec.width height:spec.height mipmapped:YES];
@@ -305,6 +309,11 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
     bool complete = true;
     std::vector<uint8_t> out;
     const auto upload = [&](const float* pixels, NSUInteger m, int width, int y, int rows) {
+        if (moments) {
+            [texture replaceRegion:MTLRegionMake2D(0, y, width, rows)
+                       mipmapLevel:m withBytes:pixels bytesPerRow:size_t(width) * 4 * sizeof(float)];
+            return;
+        }
         const size_t values = size_t(width) * rows * stored;
         const auto value = [&](size_t i) { return one ? pixels[4 * i] : pixels[i]; };
         if (bytes) {
@@ -352,7 +361,9 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
             next = input->spec();
             more = next.width == w && next.height == h;
         }
-        const int n = spec.nchannels;
+        if (endChannel > spec.nchannels) return nil;
+        const int n = moments ? channels : spec.nchannels;
+        const int last = moments ? endChannel : n;
         const int tile = std::max(1, spec.tile_height);
         const int step = tile * std::max(2, (64 + tile - 1) / tile / 2 * 2);
         for (int y = 0; y < height && complete; y += step) {
@@ -362,8 +373,8 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
             const int top = spec.y + y;
             complete = spec.tile_width
                 ? input->read_tiles(0, level + int(m), spec.x, spec.x + width, top, top + rows, spec.z, spec.z + 1,
-                                    0, n, OIIO::TypeDesc::FLOAT, row.data())
-                : input->read_scanlines(0, level + int(m), top, top + rows, spec.z, 0, n,
+                                    image.mFirstChannel, last, OIIO::TypeDesc::FLOAT, row.data())
+                : input->read_scanlines(0, level + int(m), top, top + rows, spec.z, image.mFirstChannel, last,
                                         OIIO::TypeDesc::FLOAT, row.data());
             if (!complete) break;
             strip.assign(count * 4, 0.f);
@@ -410,6 +421,9 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
     uint64_t texels = 0;
     for (size_t i = 0; i < mScene.mImages.size(); ++i) {
         const NativeImage& image = mScene.mImages[i];
+        if (image.mChannelCount != 0 && !mDevice.supports32BitFloatFiltering) {
+            return stop("normal variance textures require 32-bit float filtering");
+        }
         const size_t mark = image.mFile.find("<UDIM>");
         if (mark == std::string::npos) {
             wanted.push_back({i, -1, image.mFile});
@@ -424,8 +438,10 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
     for (const auto& w : wanted) {
         if (auto input = OIIO::ImageInput::open(w.file)) {
             const auto& spec = input->spec();
-            texels += uint64_t(spec.width) * spec.height *
+            const bool moments = mScene.mImages[w.texture].mChannelCount != 0;
+            const int bytesPerTexel = moments ? 16 :
                 (spec.format == OIIO::TypeDesc::UINT8 ? 1 : 2) * (spec.nchannels == 1 ? 1 : 4);
+            texels += uint64_t(spec.width) * spec.height * bytesPerTexel;
         } else {
             return stop("an image that is missing: " + w.file);
         }
@@ -440,6 +456,7 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
     const auto keyOf = [&](const Wanted& w) {
         const NativeImage& image = mScene.mImages[w.texture];
         return w.file + '\n' + image.mColorSpace + '\n' + std::to_string(image.mGammaMode) + (image.mRaw ? "r" : "") +
+            '\n' + std::to_string(image.mFirstChannel) + ':' + std::to_string(image.mChannelCount) +
             '\n' + std::to_string(largest);
     };
     std::map<std::string, size_t> missing;
@@ -604,7 +621,9 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     std::vector<native::InstanceTransform> instances(accelerator.getRecordCount());
     for (uint32_t i = 0; i < instances.size(); ++i) {
         auto& instance = instances[i];
-        accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, instance.ids, instance.idMask);
+        accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, mScene.mAttributeKeys,
+                                    mScene.mAttributes, instance.firstOverride);
+        if (mScene.mAttributes.size() >= ~0u) return stop("too many instance attributes");
     }
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
         !upload(mAttributes, mScene.mAttributes) || !upload(mInstances, instances)) return false;
@@ -680,7 +699,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("reading the scene");
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
-        const std::string obstacle = accelerator.findNativeObstacle();
+        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys);
         if (!obstacle.empty()) return m.stop(obstacle);
         if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;
         step("programs");

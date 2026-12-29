@@ -20,6 +20,8 @@
 #include <moonray/rendering/pbr/lightfilter/LightFilter.h>
 #include <moonray/rendering/pbr/sampler/PixelFilter.h>
 #include <moonray/rendering/shading/Intersection.h>
+#include <moonray/rendering/shading/Ior.h>
+#include <moonray/rendering/shading/WalkInterior.h>
 #include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/shading/bsdf/FilmOptics.h>
 #include <moonray/rendering/shading/bsdf/Fresnel.h>
@@ -28,10 +30,13 @@
 #include <scene_rdl2/scene/rdl2/rdl2.h>
 
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <mutex>
+#include <utility>
 
 namespace moonray {
 namespace rndr {
@@ -63,6 +68,7 @@ public:
         mScene(scene), mObject(object), mClass(object->getSceneClass()) {}
 
     bool has(const char* name) const { return mClass.hasAttribute(name); }
+    bool isScalar(const char* name) const { return mClass.getAttribute(name)->getType() == rdl2::TYPE_FLOAT; }
 
     template <typename T>
     T get(const char* name, T missing) const
@@ -119,6 +125,42 @@ private:
     const rdl2::SceneClass& mClass;
 };
 
+namespace {
+
+bool isColorCorrection(const std::string& type)
+{
+    return type == "ColorCorrectMap" || type == "ColorCorrectGammaMap" ||
+           type == "ColorCorrectGainOffsetMap" || type == "ColorCorrectSaturationMap" ||
+           type == "ColorCorrectContrastMap" || type == "ColorCorrectHueShiftMap" ||
+           type == "ColorCorrectTMIMap" || type == "ClampMap";
+}
+
+native::MapOperation materialXOperation(const std::string& type)
+{
+    using namespace native;
+    if (type.compare(0, 3, "ND_") != 0) return MAP_LEAF;
+    const auto suffix = type.find('_', 3);
+    if (suffix == std::string::npos) return MAP_LEAF;
+    const auto variant = type.substr(suffix + 1);
+    if (variant != "color3" && variant != "color3FA" && variant != "float") return MAP_LEAF;
+    const auto name = type.substr(3, suffix - 3);
+    if (name == "add") return MAP_ADD;
+    if (name == "subtract" || name == "invert") return MAP_SUBTRACT;
+    if (name == "multiply") return MAP_MULTIPLY;
+    if (name == "divide") return MAP_DIVIDE;
+    if (name == "power") return MAP_POWER;
+    if (name == "min") return MAP_MINIMUM;
+    if (name == "max") return MAP_MAXIMUM;
+    if (name == "absval") return MAP_ABS;
+    if (name == "floor") return MAP_FLOOR;
+    if (name == "ceil") return MAP_CEIL;
+    if (name == "modulo") return MAP_MODULO;
+    if (name == "clamp") return MAP_MX_CLAMP;
+    return MAP_LEAF;
+}
+
+} // namespace
+
 native::Slot
 NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
 {
@@ -126,7 +168,8 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     MaterialReader read(*this, map);
     if (type == "ConstantScalarMap") return {toNative(value * read.get<rdl2::Float>("scalar_value", 1.f)), -1};
     if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
-    if (type != "BlendMap") return {toNative(value), addTexture(map, false)};
+    if (type != "BlendMap" && type != "OpMap" && !isColorCorrection(type) &&
+        materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
     const auto known = mMapPrograms.find(map);
     if (known != mMapPrograms.end()) return {toNative(value), known->second};
@@ -143,16 +186,41 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
 }
 
 int
+NativeScene::appendMapInstruction(std::vector<native::MapInstruction>& program, native::MapInstruction op)
+{
+    if (program.size() == native::kMapInstructions) {
+        refuse("a map graph exceeds native limits");
+        return -1;
+    }
+    const int index = program.size();
+    program.push_back(op);
+    return index;
+}
+
+int
+NativeScene::addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
+                          std::vector<native::MapInstruction>& program)
+{
+    if (!read.isScalar(name)) {
+        return addMapInstruction(read.binding(name), read.get<rdl2::Rgb>(name, sBlack), depth, program);
+    }
+    const float factor = read.get<rdl2::Float>(name, 0.f);
+    const auto* binding = isZero(factor) ? nullptr : read.binding(name);
+    const int index = addMapInstruction(binding, Color(factor), depth, program);
+    if (binding && index >= 0) program[index].flags |= native::MAP_AVERAGE;
+    return index;
+}
+
+int
 NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                                unsigned depth, std::vector<native::MapInstruction>& program)
 {
     // The depth limit also bounds cycles before any of their instructions are emitted.
     constexpr unsigned maxDepth = 8;
-    const auto tooLarge = [&] {
-        refuse("a blend map graph exceeds native limits");
+    if (depth == maxDepth || program.size() == native::kMapInstructions) {
+        refuse("a map graph exceeds native limits");
         return -1;
-    };
-    if (depth == maxDepth || program.size() == native::kMapInstructions) return tooLarge();
+    }
 
     native::MapInstruction op = {};
     op.input = {toNative(value), -1};
@@ -174,7 +242,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 refuse("invalid blend map settings");
                 return -1;
             }
-            op.flags = native::MAP_BLEND;
+            op.operation = native::MAP_BLEND;
             if (blendType == 1) op.flags |= native::MAP_CUBIC;
             op.amountInput = -1;
             if (const auto* amountMap = read.binding("blend_amount"); amountMap && !isZero(op.amount)) {
@@ -187,6 +255,72 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             op.colorB = addMapInstruction(read.binding("color_B"), read.get<rdl2::Rgb>("color_B", sWhite),
                                           depth + 1, program);
             if (op.colorB < 0) return -1;
+        } else if (isColorCorrection(type)) {
+            return addColorCorrection(MaterialReader(*this, map), type, value, depth + 1, program);
+        } else if (type == "OpMap") {
+            using namespace native;
+            MaterialReader read(*this, map);
+            // These are OpMap's published operation numbers.
+            constexpr MapOperation operations[] = {
+                MAP_ADD, MAP_SUBTRACT, MAP_MULTIPLY, MAP_OP_DIVIDE, MAP_MAXIMUM, MAP_MINIMUM,
+                MAP_OP_POWER, MAP_LEAF, MAP_LEAF, MAP_SUBTRACT, MAP_LEAF, MAP_PASS, MAP_PASS,
+                MAP_LEAF, MAP_LEAF, MAP_ABS, MAP_CEIL, MAP_FLOOR, MAP_MODULO, MAP_FRACTION
+            };
+            const int operation = read.get<rdl2::Int>("operation", 0);
+            if (operation < 0 || operation >= int(sizeof(operations) / sizeof(*operations)) ||
+                operations[operation] == MAP_LEAF) {
+                refuse("an unsupported OpMap operation");
+                return -1;
+            }
+            const auto operand = [&](const char* name, const char* factorName) {
+                const int color = addMapOperand(read, name, depth + 1, program);
+                if (color < 0) return -1;
+                if (!read.binding(factorName) && read.get<rdl2::Float>(factorName, 1.f) == 1.f) return color;
+                const int factor = addMapOperand(read, factorName, depth + 1, program);
+                if (factor < 0) return -1;
+                MapInstruction scale = {};
+                scale.input = {toNative(sWhite), -1};
+                scale.operation = MAP_MULTIPLY;
+                scale.colorA = color;
+                scale.colorB = factor;
+                return appendMapInstruction(program, scale);
+            };
+            op.operation = operations[operation];
+            if (operation != 12) op.colorA = operand("op1", "op1_factor");
+            else op.colorA = operand("op2", "op2_factor");
+            if (op.colorA < 0) return -1;
+            if (operation <= 6 || operation == 18) {
+                op.colorB = operand("op2", "op2_factor");
+                if (op.colorB < 0) return -1;
+            } else if (operation == 9) {
+                op.colorB = op.colorA;
+                op.colorA = addMapInstruction(nullptr, sWhite, depth + 1, program);
+                if (op.colorA < 0) return -1;
+            }
+            if (read.get<rdl2::Bool>("clamp", false)) op.flags |= MAP_UNIT_CLAMP;
+        } else if (const auto operation = materialXOperation(type); operation != native::MAP_LEAF) {
+            using namespace native;
+            MaterialReader read(*this, map);
+            const bool invert = type.compare(0, 10, "ND_invert_") == 0;
+            const bool unary = invert || operation == MAP_MX_CLAMP || operation == MAP_ABS ||
+                               operation == MAP_FLOOR || operation == MAP_CEIL;
+            op.colorA = addMapOperand(read, unary ? "in" : "in1", depth + 1, program);
+            if (op.colorA < 0) return -1;
+            if (read.get<rdl2::Bool>("disable", false) || std::getenv("DISABLE_MATERIALX_STUBS")) {
+                op.operation = MAP_PASS;
+            } else {
+                op.operation = operation;
+                if (invert || !unary || operation == MAP_MX_CLAMP) {
+                    op.colorB = addMapOperand(read, invert ? "amount" : unary ? "low" : "in2",
+                                              depth + 1, program);
+                    if (op.colorB < 0) return -1;
+                }
+                if (invert) std::swap(op.colorA, op.colorB);
+                if (operation == MAP_MX_CLAMP) {
+                    op.amountInput = addMapOperand(read, "high", depth + 1, program);
+                    if (op.amountInput < 0) return -1;
+                }
+            }
         } else if (type == "ConstantScalarMap" || type == "ConstantColorMap" ||
                    type == "ImageMap" || type == "UsdUVTexture") {
             op.input = mapSlot(map, value);
@@ -197,24 +331,119 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
         }
     }
 
-    if (program.size() == native::kMapInstructions) return tooLarge();
-    const int index = program.size();
-    program.push_back(op);
-    return index;
+    return appendMapInstruction(program, op);
+}
+
+int
+NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
+                                unsigned depth, std::vector<native::MapInstruction>& program)
+{
+    using namespace native;
+    const int input = addMapOperand(read, "input", depth, program);
+    if (input < 0) return -1;
+
+    MapInstruction finish = {};
+    finish.input = {toNative(value), -1};
+    finish.operation = MAP_PASS;
+    finish.colorA = input;
+    if (!read.get<rdl2::Bool>("on", true)) return appendMapInstruction(program, finish);
+
+    // ClampMap has no mix; ColorCorrectMap clamps after mixing, except at zero mix.
+    finish.amount = read.get<rdl2::Float>("mix", 1.f);
+    if (isZero(finish.amount)) return appendMapInstruction(program, finish);
+    const bool full = type == "ColorCorrectMap";
+    const auto selected = [&](const char* mapType, const char* enable) {
+        return type == mapType || (full && read.get<rdl2::Bool>(enable, true));
+    };
+    const auto constant = [&](int index, const Color& color) {
+        const auto& op = program[index];
+        const auto c = op.input.value;
+        return op.operation == MAP_LEAF && op.input.texture == -1 && op.flags == 0 &&
+               c.x == color.r && c.y == color.g && c.z == color.b;
+    };
+    const auto control = [&](const char* name, const char* perChannel) {
+        if (!perChannel || !read.get<rdl2::Bool>(perChannel, false)) {
+            return addMapOperand(read, name, depth, program);
+        }
+        const std::string r = std::string(name) + "_r";
+        const std::string g = std::string(name) + "_g";
+        const std::string b = std::string(name) + "_b";
+        if (!read.binding(r.c_str()) && !read.binding(g.c_str()) && !read.binding(b.c_str())) {
+            return addMapInstruction(nullptr, Color(read.get<rdl2::Float>(r.c_str(), 0.f),
+                                                     read.get<rdl2::Float>(g.c_str(), 0.f),
+                                                     read.get<rdl2::Float>(b.c_str(), 0.f)), depth, program);
+        }
+        MapInstruction pack = {};
+        pack.input = {toNative(sWhite), -1};
+        pack.operation = MAP_PACK;
+        pack.colorA = addMapOperand(read, r.c_str(), depth, program);
+        pack.colorB = addMapOperand(read, g.c_str(), depth, program);
+        pack.amountInput = addMapOperand(read, b.c_str(), depth, program);
+        if (pack.colorA < 0 || pack.colorB < 0 || pack.amountInput < 0) return -1;
+        return appendMapInstruction(program, pack);
+    };
+    int corrected = input;
+    const auto stage = [&](MapOperation operation, const char* name, const Color& neutral,
+                           const char* perChannel = nullptr, const char* second = nullptr) {
+        const size_t start = program.size();
+        MapInstruction step = {};
+        step.input = {toNative(sWhite), -1};
+        step.operation = operation;
+        step.colorA = corrected;
+        step.colorB = control(name, perChannel);
+        if (step.colorB < 0) return false;
+        if (second) {
+            step.amountInput = control(second, perChannel);
+            if (step.amountInput < 0) return false;
+        }
+        if (constant(step.colorB, neutral) && (!second || constant(step.amountInput, sBlack))) {
+            program.resize(start);
+            return true;
+        }
+        corrected = appendMapInstruction(program, step);
+        return corrected >= 0;
+    };
+
+    if (selected("ColorCorrectHueShiftMap", "hue_shift_enabled") &&
+        !stage(MAP_HUE, "hue_shift", sBlack)) return -1;
+    if (selected("ColorCorrectSaturationMap", "saturation_enabled") &&
+        !stage(MAP_SATURATION, "saturation", sWhite, "use_per_channel_saturation")) return -1;
+    if (selected("ColorCorrectContrastMap", "contrast_enabled") &&
+        !stage(MAP_CONTRAST, "contrast", sBlack, "use_per_channel_contrast")) return -1;
+    if (selected("ColorCorrectGammaMap", "gamma_enabled") &&
+        !stage(MAP_GAMMA, "gamma", sWhite, "use_per_channel_gamma")) return -1;
+    if (selected("ColorCorrectGainOffsetMap", "gain_offset_enabled") &&
+        !stage(MAP_GAIN_OFFSET, "gain", sWhite, "use_per_channel_gain_offset", "offset")) return -1;
+    if (selected("ColorCorrectTMIMap", "TMI_enabled") && !stage(MAP_TMI, "TMI", sBlack)) return -1;
+
+    finish.operation = MAP_MIX;
+    finish.colorB = corrected;
+    finish.amountInput = -1;
+    if (read.binding("mix")) {
+        finish.amountInput = addMapOperand(read, "mix", depth, program);
+        if (finish.amountInput < 0) return -1;
+    }
+    if (read.get<rdl2::Bool>("clamp", false)) {
+        finish.flags |= MAP_MIX_CLAMP;
+        finish.thresholdMin = read.get<rdl2::Float>("clamp_min", 0.f);
+        finish.thresholdMax = read.get<rdl2::Float>("clamp_max", 1.f);
+    }
+    return appendMapInstruction(program, finish);
 }
 
 int
 NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
 {
-    const auto known = mTextureIndices.find(map);
-    if (known != mTextureIndices.end()) return known->second;
-
+    // Validate the consumer before sharing an upload. NormalVarianceMap's
+    // cached raw moments are not a sampled RGB texture.
     const std::string& type = map->getSceneClass().getName();
-    if (type == "UsdUVTexture") return addUsdTexture(map);
-    if (type != (normal ? "ImageNormalMap" : "ImageMap")) {
+    if (type != "UsdUVTexture" && type != (normal ? "ImageNormalMap" : "ImageMap")) {
         refuse(type);
         return -1;
     }
+    const auto known = mTextureIndices.find(map);
+    if (known != mTextureIndices.end()) return known->second;
+    if (type == "UsdUVTexture") return addUsdTexture(map);
 
     MaterialReader read(*this, map);
     for (const char* name : { "mip_bias", "offset", "scale", "input_texture_coordinates" }) read.requireUnbound(name);
@@ -269,6 +498,51 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
 }
 
 int
+NativeScene::addNormalVarianceTexture(const rdl2::SceneObject* map)
+{
+    const auto known = mTextureIndices.find(map);
+    if (known != mTextureIndices.end()) return known->second;
+
+    MaterialReader read(*this, map);
+    read.requireOff("texture_coordinates", "normal variance coordinates other than st");
+    NativeImage image;
+    image.mFile = read.get<rdl2::String>("texture", "");
+    image.mRaw = true;
+
+    native::Texture texture = {};
+    texture.scaleX = texture.scaleY = texture.rotationCos = 1.f;
+    if (read.get<rdl2::Bool>("wrap_around", true)) texture.flags = native::TEXTURE_WRAP;
+    if (image.mFile.find("<UDIM>") == std::string::npos) {
+        read.requireUnbound("scale");
+        read.requireUnbound("offset");
+        const Vec2f scale = read.get<rdl2::Vec2f>("scale", Vec2f(1.f, 1.f));
+        const Vec2f offset = read.get<rdl2::Vec2f>("offset", Vec2f(0.f, 0.f));
+        const Vec2f center = read.get<rdl2::Vec2f>("rotation_center", Vec2f(.5f, .5f));
+        const float angle = -deg2rad(read.get<rdl2::Float>("rotation_angle", 0.f));
+        texture.scaleX = scale.x;
+        texture.scaleY = scale.y;
+        texture.offsetX = offset.x;
+        texture.offsetY = offset.y;
+        texture.centerX = center.x;
+        texture.centerY = center.y;
+        texture.rotationSin = scene_rdl2::math::sin(angle);
+        texture.rotationCos = scene_rdl2::math::cos(angle);
+    }
+
+    // maketx --bumpslopes writes height, slope U and V, U², V², and UV.
+    const int first = mTextures.size();
+    image.mFirstChannel = 1;
+    image.mChannelCount = 3;
+    mImages.push_back(image);
+    image.mFirstChannel = 4;
+    image.mChannelCount = 2;
+    mImages.push_back(image);
+    mTextures.push_back(texture);
+    mTextures.push_back(texture);
+    return mTextureIndices[map] = first;
+}
+
+int
 NativeScene::addUsdTexture(const rdl2::SceneObject* map)
 {
     MaterialReader read(*this, map);
@@ -308,28 +582,53 @@ NativeScene::addUsdTexture(const rdl2::SceneObject* map)
     return mTextureIndices[map] = index;
 }
 
-// The reflection of a measured metal, with a thin film on it if there is one,
-// in the table that Dwa Base makes too
-int
-NativeScene::addMetal(const rdl2::Material* object)
+using FilmTable = std::array<float, native::kFilmTableSize>;
+constexpr size_t kFilmCacheFloats = 4 * 1024 * 1024;
+
+static void
+appendFilmKnot(std::vector<float>& atlas, float nm, const FilmTable& response)
+{
+    atlas.push_back(nm);
+    atlas.insert(atlas.end(), response.begin(), response.end());
+}
+
+static float
+filmInterpolationError(const FilmTable& probe, const FilmTable& a, const FilmTable& b, float t)
+{
+    float error = 0.f;
+    for (size_t i = 0; i < probe.size(); ++i) {
+        error = std::max(error, std::abs(probe[i] - (a[i] + t * (b[i] - a[i]))));
+    }
+    return error;
+}
+
+static bool
+refineFilmInterval(std::vector<float>& atlas, film::Medium& sample, const film::Matrix& matrix,
+                   float start, const FilmTable& a, float end, const FilmTable& b,
+                   const FilmTable& middle, int depth)
+{
+    const float mid = (start + end) * .5f;
+    FilmTable left, right;
+    sample.thickness = (start + mid) * .5f;
+    film::build(sample, matrix, left.data());
+    sample.thickness = (mid + end) * .5f;
+    film::build(sample, matrix, right.data());
+    constexpr float tolerance = .00075f;
+    if (filmInterpolationError(middle, a, b, .5f) <= tolerance &&
+        filmInterpolationError(left, a, b, .25f) <= tolerance &&
+        filmInterpolationError(right, a, b, .75f) <= tolerance) return true;
+    if (depth >= 8 || atlas.size() >= kFilmCacheFloats ||
+        !refineFilmInterval(atlas, sample, matrix, start, a, mid, middle, left, depth + 1)) return false;
+    appendFilmKnot(atlas, mid, middle);
+    return refineFilmInterval(atlas, sample, matrix, mid, middle, end, b, right, depth + 1);
+}
+
+static int
+addFilmResponse(std::vector<float>& curves, const film::Medium& medium, bool mapped)
 {
     using namespace shading::texture_color_management;
-    MaterialReader read(*this, object);
-    film::Medium metal;
-    metal.metal = std::clamp(read.get<rdl2::Int>("metal_optics", 0), 0, 6);
-    if (!metal.metal) return -1;
-    const Vec3f eta = read.get<rdl2::Vec3f>("metal_eta", Vec3f(.2f, .9f, 1.1f));
-    const Vec3f k = read.get<rdl2::Vec3f>("metal_k", Vec3f(3.9f, 2.45f, 2.14f));
-    for (int c = 0; c < 3; ++c) {
-        metal.n[c] = std::clamp(eta[c], .001f, 100.f);
-        metal.k[c] = std::clamp(k[c], 0.f, 100.f);
-    }
-    metal.index = std::clamp(read.get<rdl2::Float>("film_ior", 1.4f), 1.f, 3.f);
-    if (read.get<rdl2::Int>("film_target", 0) == 1) {
-        metal.thickness = std::clamp(read.get<rdl2::Float>("film_thickness_nm", 0.f), 0.f, 2000.f);
-    }
     film::Matrix matrix;
-    const auto transform = createTextureProcessor("native metal", "lin_rec709");
+    const auto transform = createTextureProcessor("native metal and film", "lin_rec709");
     if (transform.mProcessor) {
         for (int j = 0; j < 3; ++j) {
             float rgb[3] = {};
@@ -339,24 +638,109 @@ NativeScene::addMetal(const rdl2::Material* object)
         }
     }
 
-    // Edits of other things ask for the same few again
-    using Table = std::array<float, 198>;
-    std::vector<double> key = {double(metal.metal), metal.thickness, metal.index};
-    key.insert(key.end(), metal.n, metal.n + 3);
-    key.insert(key.end(), metal.k, metal.k + 3);
-    key.insert(key.end(), &matrix.m[0][0], &matrix.m[0][0] + 9);
+    // The GPU interpolates knots in nanometres for a bound thickness.
+    // Uniform responses retain exactly the same integration as DwaBase.
+    using Table = std::vector<float>;
+    std::vector<double> key = {double(medium.metal), medium.incident, mapped ? 0. : medium.thickness,
+                               medium.index, double(mapped)};
+    key.insert(key.end(), medium.n, medium.n + 3);
+    key.insert(key.end(), medium.k, medium.k + 3);
+    for (const auto& row : matrix.m) key.insert(key.end(), row, row + 3);
     static std::mutex mutex;
     static std::map<std::vector<double>, Table> tables;
-    std::lock_guard<std::mutex> lock(mutex);
+    static size_t cachedFloats = 0;
+    std::unique_lock<std::mutex> lock(mutex);
     auto found = tables.find(key);
     if (found == tables.end()) {
-        if (tables.size() > 64) tables.clear();
-        found = tables.emplace(key, Table()).first;
-        film::build(metal, matrix, found->second.data());
+        lock.unlock();
+        Table table;
+        if (mapped) {
+            table.resize(native::kFilmBins + 1);
+            // Independent bins can be integrated concurrently. Share endpoint
+            // samples and concatenate in thickness order for stable offsets.
+            std::vector<FilmTable> endpoints(native::kFilmBins + 1);
+            std::vector<Table> bins(native::kFilmBins);
+            std::atomic<size_t> size{table.size() + 1 + native::kFilmTableSize};
+            std::atomic<bool> failed{false};
+            tbb::task_arena arena(4);
+            arena.execute([&] {
+                tbb::parallel_for(0, int(native::kFilmBins) + 1, [&](int i) {
+                    auto sample = medium;
+                    sample.thickness = i * native::kFilmStepNm;
+                    film::build(sample, matrix, endpoints[i].data());
+                });
+                tbb::parallel_for(0, int(native::kFilmBins), [&](int i) {
+                    if (failed.load()) return;
+                    auto sample = medium;
+                    const float start = i * native::kFilmStepNm, end = start + native::kFilmStepNm;
+                    appendFilmKnot(bins[i], start, endpoints[i]);
+                    sample.thickness = (start + end) * .5f;
+                    FilmTable middle;
+                    film::build(sample, matrix, middle.data());
+                    if (!refineFilmInterval(bins[i], sample, matrix, start, endpoints[i], end,
+                                            endpoints[i + 1], middle, 0) ||
+                        (size += bins[i].size()) > kFilmCacheFloats) failed.store(true);
+                });
+            });
+            if (failed.load()) return -1;
+            table.reserve(size.load());
+            for (int i = 0; i < native::kFilmBins; ++i) {
+                table[i] = float(table.size());
+                table.insert(table.end(), bins[i].begin(), bins[i].end());
+            }
+            table[native::kFilmBins] = float(table.size());
+            appendFilmKnot(table, native::kFilmMaxNm, endpoints.back());
+        } else {
+            table.resize(native::kFilmTableSize);
+            film::build(medium, matrix, table.data());
+        }
+        lock.lock();
+        if (cachedFloats + table.size() > kFilmCacheFloats || tables.size() >= 64) {
+            tables.clear();
+            cachedFloats = 0;
+        }
+        const auto inserted = tables.emplace(std::move(key), std::move(table));
+        found = inserted.first;
+        if (inserted.second) cachedFloats += found->second.size();
     }
-    const int first = mCurves.size();
-    mCurves.insert(mCurves.end(), found->second.begin(), found->second.end());
+    const int first = curves.size();
+    curves.insert(curves.end(), found->second.begin(), found->second.end());
     return first;
+}
+
+static film::Medium
+conductorMedium(const MaterialReader& read, const native::Material* artistMaterial = nullptr)
+{
+    film::Medium metal;
+    metal.metal = std::clamp(read.get<rdl2::Int>("metal_optics", 0), 0, 6);
+    if (metal.metal == 0 && artistMaterial) {
+        const auto color = artistMaterial->metallicColor.value;
+        const auto edge = artistMaterial->metallicEdgeColor.value;
+        const auto artist = shading::ShaderComplexIor::createComplexIorFromColor(
+            Color(color.x, color.y, color.z), Color(edge.x, edge.y, edge.z));
+        metal.metal = 1;
+        for (int c = 0; c < 3; ++c) {
+            metal.n[c] = std::max(.001f, artist.getEta()[c]);
+            metal.k[c] = artist.getAbsorption()[c];
+        }
+    } else {
+        const Vec3f eta = read.get<rdl2::Vec3f>("metal_eta", Vec3f(.2f, .9f, 1.1f));
+        const Vec3f k = read.get<rdl2::Vec3f>("metal_k", Vec3f(3.9f, 2.45f, 2.14f));
+        for (int c = 0; c < 3; ++c) {
+            metal.n[c] = std::clamp(eta[c], .001f, 100.f);
+            metal.k[c] = std::clamp(k[c], 0.f, 100.f);
+        }
+    }
+    return metal;
+}
+
+int
+NativeScene::addMetal(const rdl2::Material* object)
+{
+    const MaterialReader read(*this, object);
+    if (!read.get<rdl2::Int>("metal_optics", 0)) return -1;
+    const auto metal = conductorMedium(read);
+    return metal.metal ? addFilmResponse(mCurves, metal, false) : -1;
 }
 
 // Layers that the CPU follows photon by photon, over pigment or metal. It
@@ -386,9 +770,11 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
         layer.scattering = read.color(name("scattering").c_str(), sBlack);
         layer.particles = read.get<rdl2::Int>(name("particles").c_str(), 0);
         layer.particleRoughness = read.scalar(name("particle_roughness").c_str(), .5f);
-        read.requireUnbound(name("normal").c_str());
+        // evalVec3f replaces the value on binding, unlike a colour slot.
+        const auto* normalMap = read.binding(name("normal").c_str());
         const Vec3f normal = read.get<rdl2::Vec3f>(name("normal").c_str(), Vec3f(0.f));
-        if (dot(normal, normal) > 1e-12f) refuse("a constant normal of a physical layer");
+        layer.normal = normalMap ? mapSlot(normalMap, sWhite)
+                                 : native::Slot{{normal.x, normal.y, normal.z}, -1};
         const auto& s = layer.scattering.value;
         const float most = max(s.x, max(s.y, s.z));
         if (most > 0.f && (layer.scattering.texture != -1 || layer.thickness.texture != -1 ||
@@ -430,7 +816,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.normal = m.coatNormal = m.fuzzNormal = {{1.f, 1.f, 1.f}, -1};
     m.anisotropy = off;
     m.presence = on;
-    m.metalFilm = m.layers = -1;
+    m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
+    m.filmThickness = off;
     m.tangentX = 1.f;
     const auto normalMap = [&](native::Slot& slot, const char* name, const char* dialName, uint32_t flag) {
         const float dial = read.get<rdl2::Float>(dialName, 1.f);
@@ -530,10 +917,40 @@ NativeScene::addMaterial(const rdl2::Material* object)
         read.requireOff("diffuse_lightset", "light sets on lobes");
         read.requireOff("specular_lightset", "light sets on lobes");
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
-        const int film = read.get<rdl2::Int>("film_target", 0);
-        if (film && (film != 1 || !allMetal || m.metalFilm < 0 || read.binding("film_thickness_nm") ||
-                     read.binding("film_ior"))) {
-            refuse("thin films on anything but measured metal");
+        m.filmTarget = read.get<rdl2::Int>("film_target", 0);
+        if (m.filmTarget < 0 || m.filmTarget > 2) {
+            refuse("thin film on a physical layer");
+        } else if (m.filmTarget != 0) {
+            read.requireUnbound("film_ior");
+            m.filmThickness = read.scalar("film_thickness_nm", 0.f);
+            const bool mapped = m.filmThickness.texture != -1;
+            const auto& thickness = m.filmThickness.value;
+            const float nm = std::clamp((thickness.x + thickness.y + thickness.z) * (1.f / 3.f),
+                                        0.f, float(native::kFilmMaxNm));
+            const float index = std::clamp(read.get<rdl2::Float>("film_ior", 1.4f), 1.f, 3.f);
+            if (mapped || nm > 0.f) {
+                if (m.filmTarget == 1 && showSpecular && (metallic != 0.f || read.binding("metallic"))) {
+                    if (m.metalFilm < 0 && (m.metallicColor.texture != -1 || m.metallicEdgeColor.texture != -1)) {
+                        refuse("textured artist metal colours under a thin film");
+                    } else {
+                        auto metal = conductorMedium(read, &m);
+                        metal.index = index;
+                        metal.thickness = nm;
+                        m.conductorFilm = addFilmResponse(mCurves, metal, mapped);
+                        if (m.conductorFilm < 0) refuse("thin film thickness response needs a finer conductor table");
+                    }
+                }
+                if ((m.filmTarget == 1 && !allMetal) || (m.filmTarget == 2 && coat)) {
+                    film::Medium dielectric;
+                    dielectric.index = index;
+                    dielectric.thickness = nm;
+                    for (double& n : dielectric.n) {
+                        n = std::clamp(m.filmTarget == 2 ? m.coatIor : m.ior, 1.f, 10.f);
+                    }
+                    m.dielectricFilm = addFilmResponse(mCurves, dielectric, mapped);
+                    if (m.dielectricFilm < 0) refuse("thin film thickness response needs a finer dielectric table");
+                }
+            }
         }
         if (showSpecular) {
             const rdl2::SceneObject* brushed = read.binding("anisotropy");
@@ -582,12 +999,26 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     m.walkAnisotropy = read.get<rdl2::Float>("walk_anisotropy", 0.f);
                     m.walkExitIor = clamp(read.get<rdl2::Float>("walk_exit_ior", 1.f), 1.f, 2.5f);
                     m.walkExitRoughness = saturate(read.get<rdl2::Float>("walk_exit_roughness", 0.f));
-                    read.requireUnbound("walk_interior_color");
-                    read.requireUnbound("walk_interior_density");
-                    read.requireOff("walk_fibers", "fibers below the surface");
-                    if (read.get<rdl2::Rgb>("walk_interior_color", sWhite) != sWhite ||
+                    // The current map program depends only on st and its footprint.
+                    // Both belong to the copied entry intersection in WalkInterior.
+                    const bool fibers = read.get<rdl2::Float>("walk_fibers", 0.f) > 0.f;
+                    if (fibers || read.binding("walk_interior_color") || read.binding("walk_interior_density") ||
+                        read.get<rdl2::Rgb>("walk_interior_color", sWhite) != sWhite ||
                         read.get<rdl2::Float>("walk_interior_density", 1.f) != 1.f) {
-                        refuse("a varying inside of a random walk");
+                        m.flags |= native::MATERIAL_WALK_INTERIOR;
+                        m.walkColor = read.color("walk_interior_color", sWhite);
+                        m.walkDensity = read.scalar("walk_interior_density", 1.f);
+                    }
+                    shading::WalkInterior interior;
+                    interior.mFibers = saturate(read.get<rdl2::Float>("walk_fibers", 0.f));
+                    if (interior.hasFibers()) {
+                        m.flags |= native::MATERIAL_WALK_INTERIOR;
+                        m.walkAnisotropy = 0.f;
+                        m.fiberRoughness = max(1.f - interior.mFibers, .05f);
+                        m.fiberExtinction = interior.fiberExtinction();
+                        const auto* axis = read.binding("walk_fiber_direction");
+                        m.fiberDirection = axis ? mapSlot(axis, sWhite) : native::Slot{
+                            toNative(read.get<rdl2::Vec3f>("walk_fiber_direction", Vec3f(0.f, 1.f, 0.f))), -1};
                     }
                     if (read.get<rdl2::Bool>("resolve_self_intersections", true)) {
                         m.flags |= native::MATERIAL_WALK_OVERLAPS;
@@ -614,10 +1045,34 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_PRESENCE;
         }
         normalMap(m.normal, "input_normal", "input_normal_dial", native::MATERIAL_NORMAL_MAP);
-        if (m.flags & native::MATERIAL_NORMAL_MAP) {
-            const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
-            if (filtering == 1) m.normalFiltering = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
-            else if (filtering && read.binding("normal_variance")) refuse("directional normal map filtering");
+        const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
+        const float filterDial = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
+        if (filtering == 1 && (m.flags & native::MATERIAL_NORMAL_MAP)) m.normalFiltering = filterDial;
+        if (filtering == 2 && filterDial > 0.f) {
+            const auto* map = read.binding("normal_variance");
+            const Vec3f variance = read.get<rdl2::Vec3f>("normal_variance", Vec3f(0.f));
+            const float dial = read.get<rdl2::Float>("input_normal_dial", 1.f);
+            if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
+                (dial != 0.f || read.binding("input_normal_dial"))) {
+                read.requireUnbound("input_normal_dial");
+                if (!allMetal || !showSpecular || read.get<rdl2::Float>("specular", 1.f) != 1.f ||
+                    read.binding("specular") || coat || (!zero("fuzz") && read.get<rdl2::Bool>("show_fuzz", false)) ||
+                    read.get<rdl2::Bool>("physical_layers", false)) {
+                    refuse("directional normal filtering outside standalone metal specular");
+                } else {
+                    m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
+                    m.normalVarianceDial = filterDial * dial * dial;
+                    m.normalVarianceMoments = -1;
+                    if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
+                        const int first = addNormalVarianceTexture(map);
+                        m.normalVariance = {toNative(sWhite), first};
+                        m.normalVarianceMoments = first + 1;
+                    } else {
+                        m.normalVariance = map ? mapSlot(map, sWhite)
+                            : native::Slot{{variance.x, variance.y, variance.z}, -1};
+                    }
+                }
+            }
         }
         if (eon || porous) m.flags |= native::MATERIAL_EON;
         if (porous) m.flags |= native::MATERIAL_POROUS;
@@ -761,9 +1216,8 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
     l.shadowColor = toNative(light.getShadowColor());
     l.minShadowDistance = light.getClearRadius();
     l.maxShadowDistance = l.minShadowDistance + light.getClearRadiusFalloffDistance();
-    if (light.getClearRadiusFalloffDistance() > 0.f && light.getClearRadiusInterpolationType() != 0) {
-        refuse("a curved shadow falloff");
-    }
+    l.shadowCurve = light.getClearRadiusInterpolationType();
+    if (l.shadowCurve > 3 && light.getClearRadiusFalloffDistance() > 0.f) refuse("unknown shadow falloff");
     if (!isBlack(light.getShadowColor()) || l.maxShadowDistance > 0.f) l.flags |= native::LIGHT_SAMPLED_ONLY;
     if (!fs.mIntegrator->getEnableShadowing()) l.flags |= native::LIGHT_NO_SHADOW;
     l.id = reinterpret_cast<uint64_t>(object);
@@ -832,6 +1286,15 @@ NativeScene::addAssignments(const FrameState& fs)
         }
         if (part.first) {
             assignment.material = addMaterial(layer.lookupMaterial(id));
+            if (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f) {
+                // Same object-to-render vector transform as shading::Xform.
+                assignment.fiberTransform = mCurves.size();
+                const auto xform = part.first->getRender2Object().inverse();
+                for (const Vec3f& axis : {Vec3f(1,0,0), Vec3f(0,1,0), Vec3f(0,0,1)}) {
+                    const Vec3f v = transformVector(xform, axis);
+                    mCurves.insert(mCurves.end(), {v.x, v.y, v.z});
+                }
+            }
             if (layer.lookupVolumeShader(id)) refuse("volumes");
         }
         mAssignments.push_back(assignment);
@@ -905,16 +1368,6 @@ NativeScene::addLightPaths(const FrameState& fs, const std::vector<int>& express
     mLightLists.insert(mLightLists.end(), table.begin(), table.end());
 }
 
-static unsigned
-pickingIdLevel(const std::string& name)
-{
-    if (name == "instanceId") return 1;
-    if (name == "instanceIdA") return 2;
-    if (name == "instanceIdB") return 3;
-    if (name == "instanceIdC") return 4;
-    return 0;
-}
-
 void
 NativeScene::addLayers(const FrameState& fs)
 {
@@ -945,10 +1398,6 @@ NativeScene::addLayers(const FrameState& fs)
             attributeFloats += layer.channels;
             if (layer.channels > 3) refuse("a render output with more than three channels");
             mAttributeKeys.push_back(aovToGeomIndex(entry.id()));
-            const shading::AttributeKey key(mAttributeKeys.back());
-            if (key.getType() == rdl2::TYPE_FLOAT) {
-                layer.instanceIdLevel = pickingIdLevel(key.getName());
-            }
             mAttributeMissing.push_back(layer.fallback);
         } else if (type == AOV_TYPE_STATE_VAR) {
             switch (entry.id()) {
@@ -960,6 +1409,25 @@ NativeScene::addLayers(const FrameState& fs)
             case AOV_SCHEMA_ID_STATE_DEPTH: layer.source = native::LAYER_DEPTH; break;
             default: refuse("a render output of surface derivatives, motion or wires"); break;
             }
+        } else if (type == AOV_TYPE_MATERIAL_AOV) {
+            // Match the parsed schema ID, including the absence of an associated LPE.
+            const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
+            for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
+                const auto* ro = outputs.getRenderOutput(i);
+                if (ro->getResult() != rdl2::RenderOutput::RESULT_MATERIAL_AOV) continue;
+                if (ro->getMaterialAovSecondaryRays()) refuse("secondary material outputs");
+            }
+            bool matched = false;
+            for (const std::string prefix : {"RD.", "TD.", "D."}) {
+                const bool albedo = fs.mMaterialAovs->findEntry(prefix + "albedo", AOV_SCHEMA_ID_UNKNOWN) == entry.id();
+                if (!albedo && fs.mMaterialAovs->findEntry(prefix + "color", AOV_SCHEMA_ID_UNKNOWN) != entry.id()) continue;
+                layer.source = albedo ? native::LAYER_ALBEDO : native::LAYER_DIFFUSE_COLOR;
+                layer.attribute = prefix[0] == 'R' ? 1u : prefix[0] == 'T' ? 2u : 3u;
+                matched = true;
+                break;
+            }
+            if (!matched || layer.channels != 3 || layer.filter != native::FILTER_SUM)
+                refuse("unsupported material output expression or filter");
         } else if (type == AOV_TYPE_LIGHT_AOV) {
             layer.source = native::LAYER_LIGHT_PATH;
             layer.attribute = expressions.size();
@@ -969,7 +1437,7 @@ NativeScene::addLayers(const FrameState& fs)
             }
             if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unoccluded light path outputs");
         } else {
-            refuse(type == AOV_TYPE_MATERIAL_AOV ? "material render outputs" : "visibility render outputs");
+            refuse("visibility render outputs");
         }
         mLayers.push_back(layer);
     }
@@ -991,7 +1459,6 @@ NativeScene::addLayers(const FrameState& fs)
         if (names.empty()) {
             refuse("Cryptomatte without an id attribute");
         } else {
-            if (pickingIdLevel(names.front())) refuse("picking IDs as Cryptomatte keys");
             mFrame.cryptomatteAttribute = attributeFloats;
             mFrame.cryptomatteOffset = mFrame.layerFloats;
             mFrame.layerFloats += 2 * native::kCryptomatteIds;
@@ -1175,6 +1642,10 @@ NativeScene::features() const
         return slot.texture != -1 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
     };
     uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
+    for (const auto& layer : mLayers) {
+        if (layer.source == native::LAYER_ALBEDO || layer.source == native::LAYER_DIFFUSE_COLOR)
+            features |= native::FEATURE_MATERIAL_AOV;
+    }
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
     for (const native::Material& m : mMaterials) {
         if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;
@@ -1182,7 +1653,8 @@ NativeScene::features() const
         if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
         if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
         if (used(m.translucency)) features |= native::FEATURE_TRANSLUCENCY;
-        if (used(m.anisotropy) || m.metalFilm >= 0 || (m.flags & (native::MATERIAL_POROUS | native::MATERIAL_PRESENCE))) {
+        if (used(m.anisotropy) || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0 ||
+            (m.flags & (native::MATERIAL_POROUS | native::MATERIAL_PRESENCE | native::MATERIAL_DIRECTIONAL_NORMAL))) {
             features |= native::FEATURE_SURFACE_EXTRAS;
         }
     }

@@ -31,9 +31,21 @@ enum { kMapInstructions = 16 };
 
 enum MapFlags
 {
-    MAP_BLEND = 1 << 0,
-    MAP_CUBIC = 1 << 1,
-    MAP_END   = 1 << 2
+    MAP_CUBIC      = 1 << 0,
+    MAP_END        = 1 << 1,
+    MAP_AVERAGE    = 1 << 2,
+    MAP_UNIT_CLAMP = 1 << 3,
+    MAP_MIX_CLAMP  = 1 << 4
+};
+
+enum MapOperation : uint
+{
+    MAP_LEAF, MAP_BLEND, MAP_PASS, MAP_PACK, MAP_MIX,
+    MAP_MX_CLAMP, MAP_GAIN_OFFSET, MAP_SATURATION, MAP_GAMMA,
+    MAP_CONTRAST, MAP_HUE, MAP_TMI,
+    MAP_ADD, MAP_SUBTRACT, MAP_MULTIPLY, MAP_DIVIDE, MAP_POWER,
+    MAP_OP_DIVIDE, MAP_OP_POWER, MAP_MINIMUM, MAP_MAXIMUM,
+    MAP_ABS, MAP_FLOOR, MAP_CEIL, MAP_MODULO, MAP_FRACTION
 };
 
 // Operands refer to preceding instructions in the same postorder program.
@@ -47,6 +59,7 @@ struct MapInstruction
     int colorA;
     int colorB;
     uint flags;
+    MapOperation operation;
 };
 
 // What the materials of a scene use. The GPU program leaves the rest out.
@@ -58,11 +71,12 @@ enum Features
     FEATURE_FUZZ            = 1 << 3,
     FEATURE_WALK            = 1 << 4,
     FEATURE_TRANSLUCENCY    = 1 << 5,
-    FEATURE_SURFACE_EXTRAS  = 1 << 6,   // filmed and brushed metal, porous diffuse, presence
+    FEATURE_SURFACE_EXTRAS  = 1 << 6,   // optical films, brushed metal, porous diffuse, presence
     FEATURE_LIGHT_EXTRAS    = 1 << 7,   // filters, shaping, spread, spots and cylinders
     FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
     FEATURE_MAP_PROGRAMS    = 1 << 9,   // procedural maps on material slots
-    FEATURE_ALL             = (1 << 10) - 1
+    FEATURE_MATERIAL_AOV    = 1 << 10,
+    FEATURE_ALL             = (1 << 11) - 1
 };
 
 enum MaterialFlags
@@ -87,7 +101,17 @@ enum MaterialFlags
     MATERIAL_COAT_NORMAL    = 1 << 18,  // maps of their own
     MATERIAL_FUZZ_NORMAL    = 1 << 19,
     MATERIAL_OPACITY        = 1 << 20,  // transmission holds its opposite
-    MATERIAL_POROUS         = 1 << 21   // with MATERIAL_EON, whose layering it shares
+    MATERIAL_POROUS         = 1 << 21,  // with MATERIAL_EON, whose layering it shares
+    MATERIAL_DIRECTIONAL_NORMAL = 1 << 22,
+    MATERIAL_WALK_INTERIOR = 1 << 23
+};
+
+enum {
+    kFilmTableSize = 198,
+    kFilmKnotSize = kFilmTableSize + 1,
+    kFilmStepNm = 5,
+    kFilmMaxNm = 2000,
+    kFilmBins = kFilmMaxNm / kFilmStepNm
 };
 
 struct Material
@@ -104,6 +128,7 @@ struct Material
     Slot coat;
     Slot coatRoughness;
     Slot normal;                // value.x is the dial
+    Slot normalVariance;        // covariance, or the first three slope moments
     Slot emission;
     Slot coatThickness;
     Slot coatColor;             // of the light that passes a unit of the coat
@@ -124,6 +149,8 @@ struct Material
     float coatIor;
     uint flags;
     float glassIor;             // for refraction
+    Slot walkColor, walkDensity, fiberDirection;
+    float fiberRoughness, fiberExtinction;
     float walkAnisotropy;
     float walkExitIor;
     float walkExitRoughness;
@@ -131,7 +158,13 @@ struct Material
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
-    int metalFilm;              // first entry in Frame::curves of measured or filmed metal, -1 is none
+    float normalVarianceDial;   // normal strength squared, times the AA dial
+    int normalVarianceMoments;  // remaining slope moments, -1 for a direct covariance
+    int metalFilm;              // bare optical conductor, -1 is artist reflectivity
+    int conductorFilm;          // filmed conductor table or thickness series in Frame::curves
+    int dielectricFilm;         // filmed dielectric table or thickness series
+    int filmTarget;             // 1 base, 2 clearcoat
+    Slot filmThickness;         // in nanometres
     float tangentX, tangentY;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
 };
@@ -143,7 +176,7 @@ struct PhysicalLayers
 {
     struct
     {
-        Slot mask, ior, roughness, anisotropy;
+        Slot mask, ior, roughness, anisotropy, normal;
         Slot thickness, absorption, phase, scattering, particleRoughness;
         int particles;          // 0 grains, 1 flakes, 2 threads
         int pad0, pad1, pad2;
@@ -231,7 +264,7 @@ struct Light
     float focalDistance, focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;
     float shadowStart, shadowEnd;   // occluders only count in this range
-    uint pad0;
+    uint shadowCurve;           // PathIntegratorUtil clearRadiusFalloffType
     uint64_t id;                // names the light in shadow links
 };
 
@@ -255,6 +288,8 @@ enum LightFilterFlags
 enum { kCurveSteps = 512 };
 
 // Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
+enum { kFilterDepth = 8 };
+
 struct LightFilter
 {
     uint type;
@@ -294,6 +329,7 @@ struct Assignment
 {
     int material;               // -1 is not renderable
     uint firstLight, lightCount;
+    uint fiberTransform;        // three basis vectors in curves when fibers are enabled
     uint filtered;              // the light list is followed by one chain of filters per light
 };
 
@@ -301,14 +337,13 @@ struct InstanceTransform
 {
     float rows[12];             // 3 rows of 4, instance to parent
     float shadowEpsilon;        // negative when no override is present
-    float ids[4];
-    uint idMask;
+    uint firstOverride;         // one-based offset into frame.attributes, zero if absent
 };
 
 enum LayerSource
 {
     LAYER_BEAUTY, LAYER_ALPHA, LAYER_POSITION, LAYER_WORLD_POSITION,
-    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO,
+    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
     LAYER_ZERO,
     LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
 };
@@ -337,7 +372,7 @@ struct Layer
     uint offset;                // first float in the pixel
     uint attribute;             // first float in the corner's attributes
     float fallback;             // value when nothing is hit
-    uint instanceIdLevel;       // one-based, zero for an ordinary attribute
+    uint pad0;
     uint pad1;
 };
 
@@ -449,7 +484,9 @@ struct Walk
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
     float shadowEpsilon;
-    uint pad0, pad1, pad2;
+    NativeVec3 interiorColor;
+    NativeVec3 fiber;
+    float density;
 };
 
 struct Pixel

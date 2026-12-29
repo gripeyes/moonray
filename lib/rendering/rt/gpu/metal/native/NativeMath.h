@@ -41,11 +41,15 @@ inline uint owen(uint x, uint seed)
 
 inline uint sobolSecond(uint i)
 {
-    uint result = 0;
-    for (uint v = 1u << 31; i; i >>= 1, v ^= v >> 1) {
-        if (i & 1) result ^= v;
-    }
-    return result;
+    // Pascal's triangle modulo two. Direction j contains precisely the
+    // submasks of j. Accumulate all 32 columns in five fixed XOR stages
+    // instead of iterating over the high bits of each scrambled index.
+    i ^= (i >> 1) & 0x55555555u;
+    i ^= (i >> 2) & 0x33333333u;
+    i ^= (i >> 4) & 0x0f0f0f0fu;
+    i ^= (i >> 8) & 0x00ff00ffu;
+    i ^= i >> 16;
+    return reverse_bits(i);
 }
 
 struct Random

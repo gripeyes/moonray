@@ -20,6 +20,7 @@
 #include <moonray/rendering/geom/prim/Instance.h>
 #include <moonray/rendering/shading/InstanceAttributes.h>
 #include <array>
+#include <cstring>
 #include <moonray/rendering/geom/prim/Mesh.h>
 #include <moonray/rendering/geom/prim/OpenSubdivMesh.h>
 #include <moonray/rendering/geom/prim/Points.h>
@@ -1624,19 +1625,43 @@ static const auto& nativeInstanceKeys()
 
 void
 MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon,
-                    float* ids, uint32_t& idMask) const
+                    const std::vector<int>& keys, std::vector<float>& values, uint32_t& first) const
 {
     const MetalGPUInstance* instance = record < mInstanceByUserID.size() ? mInstanceByUserID[record] : nullptr;
     const auto* attrs = instance ? instance->mInstance->getAttributes() : nullptr;
     const auto key = shading::StandardAttributes::sShadowRayEpsilon;
     shadowEpsilon = attrs && attrs->isSupported(key) ? std::max(0.f, attrs->getAttribute(key)) : -1.f;
-    idMask = 0;
+    first = 0;
+    // Each overridden component has a separate presence bit (stored as a
+    // float), so all float payloads, including signed zeros, remain legal.
     if (attrs) {
-        const auto& keys = nativeInstanceKeys();
-        for (unsigned i = 0; i < 4; ++i) {
-            if (!attrs->isSupported(keys[i])) continue;
-            ids[i] = attrs->getAttribute(keys[i]);
-            idMask |= 1u << i;
+        for (int index : keys) {
+            if (attrs->isSupported(shading::AttributeKey(index))) {
+                first = uint32_t(values.size()) + 1;
+                break;
+            }
+        }
+        if (first) {
+            for (int index : keys) {
+                const shading::AttributeKey key(index);
+                const size_t count = key.getSize() / sizeof(float);
+                const size_t start = values.size();
+                values.resize(start + 2 * count, 0.f);
+                if (!attrs->isSupported(key)) continue;
+                const auto append = [&](const auto& v) {
+                    static_assert(sizeof(v) <= 3 * sizeof(float));
+                    std::memcpy(&values[start + count], &v, sizeof(v));
+                    values[start] = 1.f;
+                };
+                using namespace scene_rdl2::rdl2;
+                switch (key.getType()) {
+                case TYPE_FLOAT: append(attrs->getAttribute(shading::TypedAttributeKey<float>(key))); break;
+                case TYPE_VEC2F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec2f>(key))); break;
+                case TYPE_VEC3F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec3f>(key))); break;
+                case TYPE_RGB: append(attrs->getAttribute(shading::TypedAttributeKey<Rgb>(key))); break;
+                default: break;
+                }
+            }
         }
     }
     const MetalGPUXform xform = instance ? instance->mXforms[0] : MetalGPUXform::identityXform();
@@ -1656,11 +1681,20 @@ MetalGPUAccelerator::waitUntilReady() const
 }
 
 std::string
-MetalGPUAccelerator::findNativeObstacle() const
+MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes) const
 {
     if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
     if (mHasMotionBlur) return "motion blur";
-    const auto check = [](const MetalGPUPrimitiveGroup* group) -> std::string {
+    std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
+    for (int index : attributes) {
+        const shading::AttributeKey key(index);
+        using namespace scene_rdl2::rdl2;
+        if (key.getType() != TYPE_FLOAT && key.getType() != TYPE_VEC2F &&
+            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB) return "unsupported attribute type";
+        if (std::none_of(accepted.begin(), accepted.end(), [index](const auto& k) { return k.getIndex() == index; }))
+            accepted.push_back(key);
+    }
+    const auto check = [&](const MetalGPUPrimitiveGroup* group) -> std::string {
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
             return custom->mVolume ? "volumes" : "points, spheres or boxes";
@@ -1668,7 +1702,7 @@ MetalGPUAccelerator::findNativeObstacle() const
         if (group->mHasVdb) return "volumes";
         for (const auto* instance : group->mInstances) {
             const auto* attrs = instance->mInstance->getAttributes();
-            if (attrs && !attrs->containsOnly(nativeInstanceKeys())) {
+            if (attrs && !attrs->containsOnly(accepted)) {
                 return "unsupported instance attributes";
             }
         }

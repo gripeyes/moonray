@@ -82,7 +82,21 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
 {
     const device Material& material = frame.materials[walk.material];
     const bool overlaps = material.flags & MATERIAL_WALK_OVERLAPS;
-    const Medium medium = makeMedium(frame, material, float3(walk.color), float3(walk.distance));
+    Medium medium = makeMedium(frame, material, float3(walk.color), float3(walk.distance));
+    const bool interior = material.flags & MATERIAL_WALK_INTERIOR;
+    const bool aligned = material.fiberRoughness > 0.f;
+    shading::Microflake fibers;
+    if (interior) {
+        // Extinction uses the entry colour. Only a real collision sees the
+        // interior albedo. A null collision keeps its direction and weight.
+        medium.albedo = makeMedium(frame, material, float3(walk.color) * float3(walk.interiorColor),
+                                   float3(walk.distance)).albedo;
+        if (aligned) {
+            medium.sigma *= material.fiberExtinction;
+            shading::microflakeInit(fibers, true, walk.fiber.x, walk.fiber.y, walk.fiber.z,
+                                    material.fiberRoughness, 0.f);
+        }
+    }
     const float g = walkAnisotropy(material);
 
     float3 position(path.origin), direction(path.direction), throughput(path.throughput);
@@ -142,7 +156,22 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
         const float3 density = medium.sigma * exp(-medium.sigma * distance);
         const float pdf = dot(share, density);
         if (!(pdf > 0.f)) return false;
-        throughput *= density * medium.albedo / pdf;
+        if (interior) {
+            throughput *= density / pdf;
+            float local = walk.density;
+            if (aligned) local *= shading::microflakeArea(fibers, direction.x, direction.y, direction.z);
+            if (random.pair().x >= local) continue;
+            throughput *= medium.albedo;
+            if (aligned) {
+                const float2 phase = random.pair();
+                float x, y, z;
+                shading::microflakeSample(fibers, -direction.x, -direction.y, -direction.z, phase.x, phase.y, x, y, z);
+                direction = normalize(float3(x, y, z));
+                continue;
+            }
+        } else {
+            throughput *= density * medium.albedo / pdf;
+        }
 
         // The phase function of Henyey and Greenstein
         const float2 v = random.pair();

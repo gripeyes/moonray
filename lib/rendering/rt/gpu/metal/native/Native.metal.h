@@ -30,8 +30,8 @@ struct Hit
     float2 st, footprint;
     float distance;
     float shadowEpsilon;
-    float4 ids;
-    uint idMask;
+    uint overrides[MLI_MAX_LEVELS_COUNT];
+    uint overrideCount;
     uint mesh;
     uint corner;
     float3 weights;
@@ -96,19 +96,13 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
     hit.shadowEpsilon = -1.f;
-    hit.idMask = 0;
-    hit.ids = 0.f;
+    hit.overrideCount = 0;
     for (int level = int(found.instance_count) - 2; level >= 0; --level) {
         const device InstanceTransform& m = frame.instances[found.user_instance_id[level]];
         // CPU getInstanceAttr searches from the innermost instance out.
         if (hit.shadowEpsilon < 0.f) hit.shadowEpsilon = m.shadowEpsilon;
         // Ordinary attribute overrides run from child to parent (geom/prim/Util.cc).
-        if (m.idMask) {
-            for (uint i = 0; i < 4; ++i) {
-                if (m.idMask & (1u << i)) hit.ids[i] = m.ids[i];
-            }
-            hit.idMask |= m.idMask;
-        }
+        if (m.firstOverride) hit.overrides[hit.overrideCount++] = m.firstOverride - 1;
         hit.position = transformPoint(m, hit.position);
         hit.ng = transformNormal(m, hit.ng);
         hit.n = normalize(transformNormal(m, hit.n));
@@ -214,7 +208,13 @@ inline float3 shadowScale(const device Light& light, float distance)
     const float t = light.maxShadowDistance > light.minShadowDistance
         ? saturate((distance - light.minShadowDistance) / (light.maxShadowDistance - light.minShadowDistance))
         : (distance > light.minShadowDistance ? 1.f : 0.f);
-    return mix(float3(1.f), float3(light.shadowColor), t);
+    float weight = t;
+    switch (light.shadowCurve) {
+    case 1: weight = t * t; break;
+    case 2: weight = 1.f - (1.f - t) * (1.f - t); break;
+    case 3: weight = t * t * (3.f - 2.f * t); break;
+    }
+    return mix(float3(1.f), float3(light.shadowColor), weight);
 }
 
 inline float powerWeight(float a, float b)
@@ -275,12 +275,25 @@ inline void addToLightPaths(const device Frame& frame, device float* values, con
     }
 }
 
+// Rows are stored innermost first. Resolve from the parent toward the
+// prototype, matching the CPU's child-to-parent assignment order.
+inline const device float* instanceValue(const device Frame& frame, thread const Hit& hit,
+                                        uint offset, uint channels)
+{
+    for (uint i = hit.overrideCount; i; --i) {
+        const device float* row = frame.attributes + hit.overrides[i - 1] + 2 * offset;
+        if (row[0] != 0.f) return row + channels;
+    }
+    return nullptr;
+}
+
 inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
 {
     const device Mesh& mesh = frame.meshes[hit.mesh];
     const device float* attribute = frame.attributes + mesh.firstAttribute + frame.cryptomatteAttribute;
     if (mesh.attributeStride) attribute += (hit.corner - mesh.firstCorner) * mesh.attributeStride;
-    const uint id = as_type<uint>(attribute[0]);
+    const device float* overrideId = instanceValue(frame, hit, frame.cryptomatteAttribute, 1);
+    const uint id = as_type<uint>(overrideId ? overrideId[0] : attribute[0]);
     // Without room left the smallest one makes way
     device float* slot = values + frame.cryptomatteOffset;
     device float* smallest = slot;
@@ -296,8 +309,37 @@ inline void addToCryptomatte(const device Frame& frame, device float* values, th
     smallest[1] = 1.f;
 }
 
+constant bool kMaterialAovs = kFeatures & FEATURE_MATERIAL_AOV;
+
+// An independent sample stream keeps the beauty sequence invariant when guides
+// are toggled. Invalid draws still count, as in MaterialAovs::computeAlbedo.
+inline float3 diffuseOutput(const device Frame& frame, thread const Surface& surface,
+                            const device Layer& layer, uint sample, uint seed)
+{
+    Random rng = {sample, seed ^ 0xab52c479u, 0};
+    float3 value = 0.f;
+    uint count = 0;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread const Lobe& lobe = surface.lobes[i];
+        if (!lobe.diffuse() || !(layer.attribute & (lobe.transmits() ? 2u : 1u))) continue;
+        ++count;
+        if (layer.source == LAYER_DIFFUSE_COLOR) {
+            value += lobe.color;
+            continue;
+        }
+        bool trapped = false;
+        float3 f = 0.f;
+        float pdf = 0.f;
+        const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
+        if (!(dot(wi, wi) > .5f) || (dot(wi, surface.ng) <= 0.f) != lobe.transmits()) continue;
+        if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
+        if (pdf > 0.f && all(isfinite(f / pdf))) value += f / pdf;
+    }
+    return layer.source == LAYER_ALBEDO && count ? value / float(count) : value;
+}
+
 inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
-                        thread const Hit& hit, float3 albedo)
+                        thread const Hit& hit, thread const Surface& surface, uint sample, uint seed)
 {
     const bool closest = hit.distance < pixel.depth;
     for (uint i = 0; i < frame.layerCount; ++i) {
@@ -317,10 +359,14 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_N: v = hit.n; break;
         case LAYER_ST: v = float3(hit.st, 0.f); break;
         case LAYER_DEPTH: v = -dot(hit.position - float3(frame.eye), float3(frame.viewZ)); break;
-        case LAYER_ALBEDO: v = albedo; break;
+        case LAYER_DIFFUSE_COLOR:
+        case LAYER_ALBEDO:
+            if (kMaterialAovs) v = diffuseOutput(frame, surface, layer, sample, seed);
+            break;
         case LAYER_ATTRIBUTE: {
-            if (layer.instanceIdLevel && (hit.idMask & (1u << (layer.instanceIdLevel - 1)))) {
-                v.x = hit.ids[layer.instanceIdLevel - 1];
+            const device float* value = instanceValue(frame, hit, layer.attribute, layer.channels);
+            if (value) {
+                for (uint c = 0; c < layer.channels; ++c) v[c] = value[c];
                 break;
             }
             const device Mesh& mesh = frame.meshes[hit.mesh];
@@ -485,13 +531,14 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.entering, path.minRoughness,
+        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.side, hit.entering, path.minRoughness,
                      onlyDiffuse, walks);
 
         if (camera) {
             path.flags |= PATH_ALPHA;
             if (path.sample % frame.splits == 0) {
-                addToLayers(frame, pixel, layers, hit, material.albedo.value);
+                addToLayers(frame, pixel, layers, hit, surface, path.sample / frame.splits,
+                            mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
                 if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
             }
         }
@@ -592,6 +639,19 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         path.distance += hit.distance;
         path.width += path.spread * hit.distance;
         path.shadowReceiver = hit.assignment;
+        if (material.flags & MATERIAL_WALK_INTERIOR) {
+            walk->interiorColor = evaluate(frame, tiles, material.walkColor, hit.st, hit.footprint);
+            const float rho = average(evaluate(frame, tiles, material.walkDensity, hit.st, hit.footprint));
+            walk->density = isfinite(rho) ? saturate(rho) : 0.f;
+            if (material.fiberRoughness > 0.f) {
+                const float3 axis = evaluate(frame, tiles, material.fiberDirection, hit.st, hit.footprint);
+                const device float* t = frame.curves + assignment->fiberTransform;
+                const float3 v = axis.x * float3(t[0], t[1], t[2]) + axis.y * float3(t[3], t[4], t[5])
+                               + axis.z * float3(t[6], t[7], t[8]);
+                const float len = length(v);
+                walk->fiber = isfinite(len) && len > 1e-12f ? v / len : float3(0.f, 1.f, 0.f);
+            }
+        }
         walk->color = surface.scatter.color;
         walk->distance = surface.scatter.distance;
         walk->normal = hit.n;

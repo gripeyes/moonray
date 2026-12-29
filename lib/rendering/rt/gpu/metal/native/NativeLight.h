@@ -393,27 +393,40 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
 inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s)
 {
     if (!kLightExtras) return 1.f;
+    // Host emits a preorder tree with direct child counts. Reduce a group
+    // only after its last child, so saturation and subtraction remain local.
+    struct Group { float3 value; uint index, remaining; };
+    Group stack[kFilterDepth];
+    uint depth = 0;
     float3 total = 1.f;
     for (uint i = first; frame.filters[i].type != LIGHTFILTER_END; ++i) {
         const device LightFilter& f = frame.filters[i];
-        if (f.type != LIGHTFILTER_COMBINE) {
-            total *= filterValue(frame, f, p, s);
-            continue;
-        }
-        // CombineMode: multiply, min, max, add, subtract
-        float3 v = f.mode == 2 || f.mode == 3 ? 0.f : 1.f;
-        for (uint k = 0; k < f.children; ++k) {
-            const float3 next = filterValue(frame, frame.filters[i + 1 + k], p, s);
-            switch (f.mode) {
-            case 0: v *= next; break;
-            case 1: v = min(v, next); break;
-            case 2: v = max(v, next); break;
-            case 3: v += next; break;
-            default: v = k ? v - next : next; break;
+        float3 next;
+        if (f.type == LIGHTFILTER_COMBINE) {
+            next = f.mode == 2 || f.mode == 3 ? 0.f : 1.f;
+            if (f.children) {
+                stack[depth++] = Group{next, i, f.children};
+                continue;
             }
+        } else {
+            next = filterValue(frame, f, p, s);
         }
-        total *= f.mode == 3 ? min(v, 1.f) : f.mode == 4 ? max(v, 0.f) : v;
-        i += f.children;
+        while (depth) {
+            thread Group& group = stack[depth - 1];
+            const device LightFilter& parent = frame.filters[group.index];
+            switch (parent.mode) {
+            case 0: group.value *= next; break;
+            case 1: group.value = min(group.value, next); break;
+            case 2: group.value = max(group.value, next); break;
+            case 3: group.value += next; break;
+            default: group.value = group.remaining == parent.children ? next : group.value - next; break;
+            }
+            if (--group.remaining) break;
+            next = parent.mode == 3 ? min(group.value, 1.f)
+                 : parent.mode == 4 ? max(group.value, 0.f) : group.value;
+            --depth;
+        }
+        if (!depth) total *= next;
     }
     return total;
 }

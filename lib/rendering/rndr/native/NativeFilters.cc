@@ -55,7 +55,7 @@ NativeFilters::add(const pbr::LightFilterList& list, const pbr::Light& light,
                    std::vector<native::LightFilter>& filters, std::vector<float>& curves)
 {
     for (int i = 0; i < list.getLightFilterCount(); ++i) {
-        const std::string problem = add(list.getLightFilter(i), light, false, filters, curves);
+        const std::string problem = add(list.getLightFilter(i), light, 0, filters, curves);
         if (!problem.empty()) return problem;
     }
     filters.push_back({});
@@ -63,7 +63,7 @@ NativeFilters::add(const pbr::LightFilterList& list, const pbr::Light& light,
 }
 
 std::string
-NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, bool combined,
+NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth,
                    std::vector<native::LightFilter>& filters, std::vector<float>& curves)
 {
     native::LightFilter f = {};
@@ -167,13 +167,13 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, bool
         f.curve = addCurve([&](float t) { return ramp->mColorRamp.eval1D(first + t * size); }, curves);
 
     } else if (const auto* group = dynamic_cast<const pbr::CombineLightFilter*>(filter)) {
-        if (combined) return "combined light filters inside others";
+        if (depth >= native::kFilterDepth) return "light filters nested too deeply";
         f.type = native::LIGHTFILTER_COMBINE;
         f.mode = group->mMode;
         f.children = group->mLightFiltersVec.size();
         filters.push_back(f);
         for (const pbr::LightFilter* child : group->mLightFiltersVec) {
-            const std::string problem = add(child, light, true, filters, curves);
+            const std::string problem = add(child, light, depth + 1, filters, curves);
             if (!problem.empty()) return problem;
         }
         return "";

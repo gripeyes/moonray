@@ -8,7 +8,12 @@
 // 2010). The lobe follows Heitz, "Understanding the Masking-Shadowing Function
 // in Microfacet-Based BRDFs" (JCGT 2014).
 
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+namespace moonray {
+namespace shading {
+#define DIRECTIONAL_ARG const thread metal::float3&
+#define DIRECTIONAL_OUT thread
+#elif !defined(ISPC)
 #include <scene_rdl2/common/math/Math.h>
 #include <scene_rdl2/common/math/ReferenceFrame.h>
 #include <algorithm>
@@ -24,7 +29,9 @@ namespace shading {
 
 struct DirectionalRoughness
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using Vec3f = metal::float3;
+#elif !defined(ISPC)
     using Vec3f = scene_rdl2::math::Vec3f;
 #endif
     Vec3f mTangent;        // direction of mAlphaU
@@ -41,7 +48,15 @@ filterRoughness(DIRECTIONAL_ARG variance,
                 const float alphaU, const float alphaV,
                 DIRECTIONAL_OUT DirectionalRoughness& r)
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using metal::atan2;
+    using metal::cos;
+    using metal::dot;
+    using metal::max;
+    using metal::min;
+    using metal::sin;
+    using metal::sqrt;
+#elif !defined(ISPC)
     using std::atan2;
     using std::cos;
     using std::max;
@@ -65,9 +80,9 @@ filterRoughness(DIRECTIONAL_ARG variance,
     // A lobe of width alpha has slope variance alpha^2 / 2
     const float a = 0.5f * alphaU * alphaU + xx;
     const float b = 0.5f * alphaV * alphaV + yy;
-    const float mean = 0.5f * (a + b), half = 0.5f * (a - b);
-    const float reach = sqrt(half * half + xy * xy);
-    const float angle = reach > 0.f ? 0.5f * atan2(xy, half) : 0.f;
+    const float mean = 0.5f * (a + b), halfDifference = 0.5f * (a - b);
+    const float reach = sqrt(halfDifference * halfDifference + xy * xy);
+    const float angle = reach > 0.f ? 0.5f * atan2(xy, halfDifference) : 0.f;
     r.mTangent = X * cos(angle) + Y * sin(angle);
     r.mAlphaU = max(min(sqrt(2.f * (mean + reach)), 1.f), 0.001f);
     r.mAlphaV = max(min(sqrt(2.f * max(mean - reach, 0.f)), 1.f), 0.001f);
@@ -78,7 +93,9 @@ static inline float
 directionalD4(const bool beckmann, const float alphaU, const float alphaV,
               const float mx, const float my, const float mz)
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using metal::exp;
+#elif !defined(ISPC)
     using std::exp;
 #endif
     const float x = mx / (alphaU * mz), y = my / (alphaV * mz);
@@ -92,7 +109,9 @@ static inline float
 directionalG1(const bool beckmann, const float alphaU, const float alphaV,
               const float vx, const float vy, const float vz)
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using metal::sqrt;
+#elif !defined(ISPC)
     using std::sqrt;
 #endif
     const float x = alphaU * vx, y = alphaV * vy;
@@ -110,7 +129,13 @@ directionalSample(const bool beckmann, const float alphaU, const float alphaV,
                   const float r1, const float r2,
                   DIRECTIONAL_OUT float& mx, DIRECTIONAL_OUT float& my, DIRECTIONAL_OUT float& mz)
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using metal::cos;
+    using metal::log;
+    using metal::max;
+    using metal::sin;
+    using metal::sqrt;
+#elif !defined(ISPC)
     using std::cos;
     using std::log;
     using std::max;

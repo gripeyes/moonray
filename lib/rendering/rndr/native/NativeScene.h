@@ -22,6 +22,8 @@ namespace moonray {
 namespace pbr { class Light; class ImageDistribution; }
 namespace rndr {
 
+class MaterialReader;
+
 /// An image file, or a <UDIM> set of them.
 struct NativeImage
 {
@@ -29,9 +31,14 @@ struct NativeImage
     std::string mColorSpace;
     int mGammaMode = 0;
     bool mRaw = false;          // vectors, never converted
+    int mFirstChannel = 0;
+    int mChannelCount = 0;      // lossless slope moment channels, zero for ordinary images
 
     bool operator<(const NativeImage& o) const
-    { return std::tie(mFile, mColorSpace, mGammaMode, mRaw) < std::tie(o.mFile, o.mColorSpace, o.mGammaMode, o.mRaw); }
+    {
+        return std::tie(mFile, mColorSpace, mGammaMode, mRaw, mFirstChannel, mChannelCount) <
+               std::tie(o.mFile, o.mColorSpace, o.mGammaMode, o.mRaw, o.mFirstChannel, o.mChannelCount);
+    }
 };
 
 struct NativeMeshInput
@@ -91,9 +98,16 @@ private:
     int addMaterial(const scene_rdl2::rdl2::Material* material);
     int addPhysicalLayers(const scene_rdl2::rdl2::Material* material, const native::Material& base);
     int addTexture(const scene_rdl2::rdl2::SceneObject* map, bool normal);
+    int addNormalVarianceTexture(const scene_rdl2::rdl2::SceneObject* map);
+    friend class MaterialReader;
     native::Slot mapSlot(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value);
     int addMapInstruction(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value,
                           unsigned depth, std::vector<native::MapInstruction>& program);
+    int appendMapInstruction(std::vector<native::MapInstruction>& program, native::MapInstruction op);
+    int addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
+                      std::vector<native::MapInstruction>& program);
+    int addColorCorrection(const MaterialReader& read, const std::string& type, const scene_rdl2::math::Color& value,
+                           unsigned depth, std::vector<native::MapInstruction>& program);
     int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);
     void addLights(const FrameState& fs);
     void addLight(const pbr::Light& light, const FrameState& fs);
@@ -103,7 +117,6 @@ private:
     void addAssignments(const FrameState& fs);
     void refuse(const std::string& what) { mObstacles.insert(what); }
 
-    friend class MaterialReader;
     std::map<const scene_rdl2::rdl2::SceneObject*, int> mMaterialIndices, mTextureIndices;
     std::map<const scene_rdl2::rdl2::SceneObject*, int> mMapPrograms;
     std::map<const pbr::Light*, uint32_t> mLightIndices;

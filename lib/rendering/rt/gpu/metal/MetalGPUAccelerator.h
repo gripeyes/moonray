@@ -100,12 +100,12 @@ public:
     bool waitUntilReady() const;    // false when the scene did not reach the GPU
     uint64_t getGeneration() const { return mGeneration; }  // changes with the geometry
     // Empty unless something here cannot be drawn by the native renderer
-    std::string findNativeObstacle() const;
+    std::string findNativeObstacle(const std::vector<int>& attributes) const;
     std::vector<NativeMesh> getNativeMeshes() const;
     uint32_t getRecordCount() const { return mHitGroupRecordBuf.count(); }
     // Object to world, three rows of four. The identity where there is no instance.
     void getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon,
-                    float* ids, uint32_t& idMask) const;
+                    const std::vector<int>& keys, std::vector<float>& values, uint32_t& first) const;
     id<MTLDevice> getDevice() const { return mContext; }
     id<MTLLibrary> getLibrary() const { return mModule; }
     // Makes a native kernel for materials with these native::Features, or only loads one that was
