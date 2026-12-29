@@ -7,7 +7,7 @@
 ///
 
 #pragma once
-#include <moonray/rendering/shading/bsdf/LayerResponse.h>
+#include <moonray/rendering/shading/bsdf/LayeredTransport.h>
 
 #include <moonray/rendering/shading/bsdf/PigmentCoat.h>
 
@@ -84,6 +84,7 @@ public:
         mFlatnessFalloff(flatnessFalloff)
     {}
 
+    // Layers packed for LayeredTransport.h, in the frame of the normal
     void setLayerResponse(const float* table) { mLayerResponse = table; }
     void setUseEon(bool enabled) { mUseEon = enabled; }
 
@@ -144,6 +145,11 @@ public:
     scene_rdl2::math::Color sample(const BsdfSlice& slice, float r1, float r2,
                                     scene_rdl2::math::Vec3f& wi, float& pdf) const override
     {
+        if (mLayerResponse) {
+            const LtVec d = ltSample(mLayerResponse, layerLocal(slice.getWo()), r1, r2);
+            wi = normalize(mFrame.localToGlobal(scene_rdl2::math::Vec3f(d.x, d.y, d.z)));
+            return eval(slice, wi, &pdf);
+        }
         if (mUsePorous) {
             scene_rdl2::math::Vec3f local;
             vmfSample(mPorous, r1, r2, local.x, local.y, local.z);
@@ -167,14 +173,12 @@ public:
     {
         if (mLayerResponse) {
             using namespace scene_rdl2::math;
-            const Vec3f d = mFrame.globalToLocal(wi);
-            if (pdf) *pdf = max(0.f, d.z) * sOneOverPi;
-            if (d.z <= 0.f) return sBlack;
-            const auto l = layerLookup(d.x, d.y, d.z);
-            const Color flux(layerValue(mLayerResponse, l, 0), layerValue(mLayerResponse, l, 1),
-                             layerValue(mLayerResponse, l, 2));
-            return flux * getScale() * slice.computeShadowTerminatorFix(mFrame.getN(), wi) *
-                   (slice.getIncludeCosineTerm() ? d.z : 1.f) * sOneOverPi;
+            const LtVec o = layerLocal(slice.getWo()), d = layerLocal(wi);
+            if (pdf) *pdf = ltPdf(mLayerResponse, o, d);
+            if (o.z <= 0.f || d.z <= 0.f) return sBlack;
+            const LtColor f = ltReflection(mLayerResponse, o, d);
+            return Color(f.r, f.g, f.b) * getScale() * slice.computeShadowTerminatorFix(mFrame.getN(), wi) *
+                   (slice.getIncludeCosineTerm() ? 1.f : 1.f / d.z);
         }
         if (mCoat.eta > 0.f) {
             using namespace scene_rdl2::math;
@@ -304,6 +308,12 @@ public:
     }
 
 private:
+    LtVec layerLocal(const scene_rdl2::math::Vec3f& v) const
+    {
+        const scene_rdl2::math::Vec3f d = mFrame.globalToLocal(v);
+        return ltVec(d.x, d.y, d.z);
+    }
+
     bool mUseEon = false;
     bool mUsePorous = false;
     VmfDiffuse mPorous;

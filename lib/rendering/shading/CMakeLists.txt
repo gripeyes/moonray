@@ -49,6 +49,7 @@ target_sources(${component}
         bsdf/BsdfTableAniso.cc
         bsdf/Bsdfv.cc
         bsdf/Fresnel.cc
+        bsdf/LayeredTransport.cc
         bsdf/LightStage.cc
         bsdf/ashikhmin_shirley/BsdfAshikhminShirley.cc
         bsdf/cook_torrance/BsdfCookTorrance.cc
@@ -140,7 +141,7 @@ Moonray_link_options(${component})
 include(GNUInstallDirs)
 
 # Shared C++ and ISPC lobe math, also used by the public Fresnel interface.
-install(FILES bsdf/Eon.h bsdf/PigmentCoat.h bsdf/LayerResponse.h bsdf/LtcSheen.h bsdf/Microflake.h bsdf/VmfDiffuse.h bsdf/GgxLayer.h
+install(FILES bsdf/Eon.h bsdf/PigmentCoat.h bsdf/LayeredTransport.h bsdf/LayeredEnergy.h bsdf/LtcSheen.h bsdf/Microflake.h bsdf/VmfDiffuse.h bsdf/GgxLayer.h
         bsdf/DirectionalRoughness.h bsdf/NormalFacets.h bsdf/CoatEscape.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${installIncludeDir}/bsdf)
 
