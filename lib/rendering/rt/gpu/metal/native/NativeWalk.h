@@ -95,12 +95,16 @@ inline float3 cosineAround(float3 n, float2 u)
     return basisAround(n).toGlobal(float3(p, sqrt(max(0.f, 1.f - dot(p, p)))));
 }
 
+#include "NativeDiffusion.h"
+
 // Returns true when the path goes on, below the surface or from its way out
 template <typename Trace>
 inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
                      thread const Trace& tracer, device Path& path, device Walk& walk, uint2 coordinates)
 {
     const device Material& material = frame.materials[walk.material];
+    if (kDiffusion && material.diffusion)
+        return diffuseBelow(frame, tiles, records, tracer, path, walk, coordinates);
     const bool overlaps = material.flags & MATERIAL_WALK_OVERLAPS;
     Medium medium = makeMedium(frame, material, float3(walk.color), float3(walk.distance));
     const bool interior = material.flags & MATERIAL_WALK_INTERIOR;

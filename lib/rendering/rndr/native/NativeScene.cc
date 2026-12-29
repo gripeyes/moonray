@@ -1388,13 +1388,15 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 if (coat) refuse("clearcoat on glass");
             }
             if (showDiffuse) {
-                const bool walk = read.get<rdl2::Int>("bssrdf", 0) == 2;
+                const int model = read.get<rdl2::Int>("bssrdf", 0);
+                const bool walk = model == 2;
                 const int input = walk ? read.get<rdl2::Int>("walk_input", 0) : 0;
                 const bool scatters = input ? read.binding("walk_distance_mm") || !black("walk_distance_mm")
                                             : !zero("scattering_radius") && !black("scattering_color");
-                if (scatters && !walk) refuse("subsurface scattering by diffusion instead of random walk");
-                if (scatters && walk && !input) {
-                    if (mFrame.legacyTrials > 64) refuse("more than 64 primary legacy walk samples");
+                if (scatters && !input) {
+                    if (model < 0 || model > 2) refuse("unknown subsurface profile");
+                    if (mFrame.legacyTrials > 64) refuse("more than 64 primary legacy subsurface samples");
+                    if (!walk) m.diffusion = model + 1;
                     m.flags |= native::MATERIAL_WALK | native::MATERIAL_LEGACY_WALK;
                     // Legacy radius is a scalar times RGB in scene units. The
                     // density slot is otherwise unused on this material path.
@@ -1455,7 +1457,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
                         if (position) m.flags |= native::MATERIAL_WALK_SPATIAL;
                     }
                 }
-                if (scatters && walk) {
+                if (scatters) {
                     if (read.get<rdl2::Bool>("resolve_self_intersections", true)) {
                         m.flags |= native::MATERIAL_WALK_OVERLAPS;
                     }
@@ -2191,6 +2193,7 @@ NativeScene::features() const
         if (m.flags & native::MATERIAL_FACETS) features |= native::FEATURE_FACETS;
         if (m.flags & native::MATERIAL_PIGMENT) features |= native::FEATURE_PIGMENT;
         if (m.flags & native::MATERIAL_WALK_SPATIAL) features |= native::FEATURE_SPATIAL_GRAPH;
+        if (m.diffusion) features |= native::FEATURE_DIFFUSION;
         if (m.flags & native::MATERIAL_LEGACY_WALK) features |= native::FEATURE_LEGACY_WALK;
         if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
         if (used(m.translucency)) features |= native::FEATURE_TRANSLUCENCY;
