@@ -875,6 +875,14 @@ inline float lostEnergyShare(thread const Lobe& lobe)
     return max(0.f, lobe.roughness - (lobe.flags & LOBE_COUPLED && lobe.ratio > 1.f ? .3f : .5f));
 }
 
+// The transmission compensation term extends beyond the narrow Beckmann
+// peak. Give it cosine support, especially at grazing angles, and use the
+// identical proposal mixture for light samples and BSDF samples.
+inline float glassCosineShare(thread const Lobe& lobe, float co)
+{
+    return min(.25f, lobe.alpha * (.25f + .5f * (1.f - saturate(co))));
+}
+
 inline float3 evalGlass(const device Frame& frame, thread const Lobe& lobe, float3 wo, float3 wi, thread float& pdf)
 {
     const float3 n = lobe.normal;
@@ -891,7 +899,8 @@ inline float3 evalGlass(const device Frame& frame, thread const Lobe& lobe, floa
     const float g = beckmannSmith(co, lobe.alpha) * beckmannSmith(ci, lobe.alpha);
     const float3 f = cmo * cmi * inverse * g * beckmann(c2, square(lobe.alpha)) / co * fresnel * lobe.weight +
                      glassTransmitted(frame, 1.f / lobe.ratio, lobe.roughness, co, ci);
-    pdf = beckmann(c2, square(widened(lobe.alpha, co))) * cm * cmi * inverse;
+    const float refractionPdf = beckmann(c2, square(widened(lobe.alpha, co))) * cm * cmi * inverse;
+    pdf = mix(refractionPdf, ci * kInvPi, glassCosineShare(lobe, co));
     return f * lobe.color * lobe.under;
 }
 
@@ -1176,6 +1185,12 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
     if (kGlass && (lobe.kind == LOBE_CLEAR || lobe.kind == LOBE_GLASS)) {
         float3 m = n;
         if (lobe.kind == LOBE_GLASS) {
+            const float share = glassCosineShare(lobe, co);
+            if (u.x < share) {
+                const float2 disk = toDisk(float2(u.x / share, u.y));
+                return basis.toGlobal(float3(disk, -sqrt(max(0.f, 1.f - dot(disk, disk)))));
+            }
+            u.x = (u.x - share) / (1.f - share);
             const float tan2 = -square(widened(lobe.alpha, abs(co))) * log(1.f - u.x);
             const float c = 1.f / sqrt(1.f + tan2), s = c * sqrt(tan2), phi = 2.f * kPi * u.y;
             m = basis.toGlobal(float3(s * cos(phi), s * sin(phi), c));
@@ -1315,6 +1330,11 @@ inline float underDielectric(float c, float bent, float ratio, float roughness, 
         : blurredFresnel(bent, ratio, weight, roughness);
 }
 
+inline float2 anisoWidths(float roughness, float anisotropy, float minimum)
+{
+    return max(roughness * float2(1.f - max(anisotropy, 0.f), 1.f - max(-anisotropy, 0.f)), minimum);
+}
+
 inline void addSpecular(thread Surface& surface, const device Frame& frame, thread const Lobe& start,
                         float roughness, float3 weight, float minRoughness,
                         float3 variance = float3(0.f), float3 smooth = float3(0.f))
@@ -1327,8 +1347,7 @@ inline void addSpecular(thread Surface& surface, const device Frame& frame, thre
     const bool brushed = kBrushed && (lobe.flags & LOBE_BRUSHED);
     float2 widths(lobe.roughness);
     if (brushed) {
-        const float a = lobe.alphaV;
-        widths = max(roughness * float2(1.f - max(a, 0.f), 1.f - max(-a, 0.f)), minRoughness);
+        widths = anisoWidths(roughness, lobe.alphaV, minRoughness);
         lobe.alpha = max(.001f, widths.x * widths.x);
         lobe.alphaV = max(.001f, widths.y * widths.y);
         lobe.roughness = .5f * (widths.x + widths.y);
@@ -1796,11 +1815,19 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 const float share = i ? second : 1.f - second;
                 const float reflected = specular * share, transmitted = transmission * share;
                 if (reflected + transmitted <= 0.f) continue;
-                const float blur = clamp(i ? secondRoughness : roughness, minRoughness, 1.f);
-                const float glassBlur = ownRoughness && blur >= kLightEpsilon
-                    ? clamp(mix(AMOUNT(transmissionRoughness),
-                                sqrt(lostBumps + square(AMOUNT(transmissionRoughness))), material.normalFiltering),
-                            minRoughness, 1.f) : blur;
+                const float baseBlur = saturate(i ? secondRoughness : roughness);
+                const float blur = max(baseBlur, minRoughness);
+                const float transBlur = ownRoughness && blur >= kLightEpsilon
+                    ? saturate(mix(AMOUNT(transmissionRoughness),
+                                   sqrt(lostBumps + square(AMOUNT(transmissionRoughness))), material.normalFiltering))
+                    : baseBlur;
+                // BsdfBuilder_addMicrofacetAnisotropicBSDF uses the two widths for
+                // reflection and their arithmetic mean for the transmission lobe.
+                const bool brushed = kBrushed && (lobe.flags & LOBE_BRUSHED) && blur >= kLightEpsilon;
+                const float glassBlur = brushed ? dot(anisoWidths(transBlur, anisotropy, minRoughness), float2(.5f))
+                                                : max(transBlur, minRoughness);
+                const float reflectionBlur = brushed ? dot(anisoWidths(baseBlur, anisotropy, minRoughness), float2(.5f))
+                                                     : blur;
                 lobe.kind = LOBE_DIELECTRIC;
                 lobe.film = material.filmTarget == 1 ? dielectricFilm : nullptr;
                 lobe.filmBlend = dielectricBlend;
@@ -1810,7 +1837,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 lobe.under = above;
                 const uint flags = lobe.flags;
                 if (transmitted > 0.f) lobe.flags |= LOBE_COUPLED;
-                addSpecular(surface, frame, lobe, blur, reflected * through, minRoughness);
+                addSpecular(surface, frame, lobe, baseBlur, reflected * through, minRoughness);
                 lobe.flags = flags;
                 if (transmitted > kLightEpsilon && surface.count < kMaxLobes) {
                     Lobe glass = lobe;
@@ -1823,7 +1850,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                     glass.alpha = max(.001f, glassBlur * glassBlur);
                     glass.reflected = reflected;
                     glass.reflectedRatio = reflecting;
-                    glass.spread = ownRoughness && reflected > 0.f ? saturate(1.f - pow(1.f - blur * blur, 3.f)) : 0.f;
+                    glass.spread = ownRoughness && reflected > 0.f
+                        ? saturate(1.f - pow(1.f - square(reflectionBlur), 3.f)) : 0.f;
                     surface.lobes[surface.count++] = glass;
                 }
                 if (reflected > kLightEpsilon && transmitted < 1.f) {
@@ -1926,6 +1954,16 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             strength = lobeAlbedo(l, surface.wo);
         }
         l.pick = max(luma(strength), 1e-4f);
+        if (kGlass && l.kind == LOBE_GLASS && l.ratio > 1.f) {
+            // At total internal reflection the smooth Fresnel estimate vanishes.
+            // Facets tilted toward the eye can still transmit. Estimate their
+            // contribution at one RMS slope, only for proposal selection.
+            const float c = saturate(dot(l.normal, surface.wo));
+            const float tilted = min(1.f, (c + l.alpha * sqrt(1.f - c * c)) * rsqrt(1.f + square(l.alpha)));
+            const float3 tint = l.color * l.weight * l.under;
+            const float3 rough = max(glassFresnelTransmission(l, tilted) * .5f, float3(.25f * l.alpha));
+            l.pick = max(l.pick, luma(tint * rough));
+        }
         total += l.pick;
     }
     total = max(total, 1e-20f);
