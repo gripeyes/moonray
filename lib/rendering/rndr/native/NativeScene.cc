@@ -1321,6 +1321,37 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
     }
     if (!used) return -1;
 
+    const int target = base.filmTarget - 3;
+    if (target >= 0 && target < native::kPhysicalLayers && !is(layers.layer[target].mask, 0.f) &&
+        !is(base.filmThickness, 0.f)) {
+        auto& surface = layers.layer[target];
+        if (surface.ior.texture != -1) {
+            refuse("varying substrate IOR at a filmed layer");
+            return -1;
+        }
+        film::Medium medium;
+        medium.index = std::clamp(read.get<rdl2::Float>("film_ior", 1.4f), 1.f, 3.f);
+        medium.thickness = std::clamp(base.filmThickness.value.x, 0.f, float(native::kFilmMaxNm));
+        for (auto& index : medium.n) index = std::clamp(surface.ior.value.x, 1.f, 3.f);
+        // A mask can expose the film to any preceding medium. Store their
+        // responses separately so a covered column never assumes air.
+        for (int j = 0; j <= target; ++j) {
+            if (j && is(layers.layer[j - 1].mask, 0.f)) continue;
+            if (j && layers.layer[j - 1].ior.texture != -1) {
+                refuse("varying incident IOR above a filmed layer");
+                return -1;
+            }
+            medium.incident = j ? std::clamp(layers.layer[j - 1].ior.value.x, 1.f, 3.f) : 1.f;
+            const int offset = addFilmResponse(mCurves, medium, base.filmThickness.texture != -1);
+            if (offset < 0) {
+                refuse("layer film thickness response needs a finer table");
+                return -1;
+            }
+            surface.film[j] = offset + 1;
+        }
+        layers.mayUseFlux = 1;
+    }
+
     // The CPU chooses LayerFlux per hit when the base supplies a
     // spectral table. A zero mapped thickness can restore accurate transport.
     if (base.metalFilm >= 0 || base.conductorFilm >= 0 || base.dielectricFilm >= 0 || base.iridescenceTarget)
@@ -1574,7 +1605,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         }
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
         m.filmTarget = read.get<rdl2::Int>("film_target", 0);
-        if (m.filmTarget < 0 || m.filmTarget > 2) {
+        if (m.filmTarget < 0 || m.filmTarget > 5) {
             refuse("thin film on a physical layer");
         } else if (m.filmTarget != 0) {
             read.requireUnbound("film_ior");
@@ -2618,7 +2649,7 @@ NativeScene::features() const
         if (m.flags & native::MATERIAL_LEGACY_WALK) features |= native::FEATURE_LEGACY_WALK;
         if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
         if (used(m.translucency)) features |= native::FEATURE_TRANSLUCENCY;
-        if (used(m.anisotropy) || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0 ||
+        if (used(m.anisotropy) || m.filmTarget >= 3 || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0 ||
             (m.flags & (native::MATERIAL_POROUS | native::MATERIAL_PRESENCE | native::MATERIAL_DIRECTIONAL_NORMAL))) {
             features |= native::FEATURE_SURFACE_EXTRAS;
         }

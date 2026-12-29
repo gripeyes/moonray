@@ -1629,7 +1629,7 @@ constant bool kLegacyLayers = kFeatures & FEATURE_LEGACY_LAYERS;
 // and the volume return are additive, so neither receives this transmission.
 inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& frame, const device Tile* tiles,
                                const device Material& material, thread const GraphContext& ctx, float minRoughness,
-                               const device float* optical, float blend, bool dielectricTable)
+                               const device float* optical, float blend, bool dielectricTable, float nm)
 {
     if (dot(ctx.normal, surface.wo) <= 0.f) return 1.f;
     const device PhysicalLayers& set = frame.physicalLayers[material.layers];
@@ -1645,6 +1645,11 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
     const bool pigment = !complexBase && AMOUNT(material.specular) == 0.f && AMOUNT(material.diffuseRoughness) == 0.f;
     bool accurate = quality && !complexBase && (pigment || metal);
     float2 roughAniso[kPhysicalLayers];
+    int coated = -1;
+    const device float* layerFilm = nullptr;
+    float layerBlend = 0.f;
+    float3 buriedResponse[kPhysicalLayers] = {};
+    int original[kPhysicalLayers];
     thread float* table = surface.layers;
     const Basis basis = basisAround(ctx.normal);
     const float3 dp = basis.toLocal(surface.tangent);
@@ -1657,8 +1662,25 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
         const float givenIor = AMOUNT(layer.ior), thickness = max(0.f, AMOUNT(layer.thickness));
         const float3 passes = evaluate(frame, tiles, layer.absorption, ctx);
         const float3 scatter = max(evaluate(frame, tiles, layer.scattering, ctx), 0.f);
+        original[count] = i;
+        const bool filmed = nm > 0.f && layer.film[0] != 0;
+        if (filmed) {
+            accurate = false;
+            coated = count;
+            const bool mapped = material.filmThickness.texture != -1;
+            layerFilm = filmSlice(frame.curves + layer.film[0] - 1, mapped, nm, layerBlend);
+            const float mu = saturate(dot(ctx.normal, surface.wo));
+            for (int j = 0; j < count; ++j) {
+                const float eta = table[LT_HEADER + j * LT_STRIDE + 9];
+                const float inside = sqrt(max(0.f, 1.f - (1.f - mu * mu) / (eta * eta)));
+                float b;
+                const int offset = layer.film[1 + original[j]] - 1;
+                const device float* response = filmSlice(frame.curves + offset, mapped, nm, b);
+                buriedResponse[j] = filmFresnel(response, b, inside);
+            }
+        }
         // The first layer may be nothing but air
-        if (!count && givenIor <= 1.f && (thickness <= 0.f || (all(passes >= 1.f) && all(scatter <= 0.f)))) continue;
+        if (!filmed && !count && givenIor <= 1.f && (thickness <= 0.f || (all(passes >= 1.f) && all(scatter <= 0.f)))) continue;
         // LayerExit adapts the chosen shading-space normal once, before
         // LayerFlux projects the surface tangent onto each interface.
         const float3 raw = evaluate(frame, tiles, layer.normal, ctx);
@@ -1675,8 +1697,12 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
         const float anisotropy = clamp(AMOUNT(layer.anisotropy), -.99f, .99f);
         const float2 stretch = sqrt(float2(1.f + anisotropy, 1.f - anisotropy));
 
-        if (ior != 1.f && gaps > 0.f) {
+        if ((filmed || ior != 1.f) && gaps > 0.f) {
             Lobe lobe = {};
+            if (filmed) {
+                lobe.film = layerFilm;
+                lobe.filmBlend = layerBlend;
+            }
             lobe.kind = LOBE_DIELECTRIC;
             lobe.normal = mirror;
             lobe.ratio = 1.f / ior;
@@ -1750,7 +1776,8 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
             if (surface.lobes[j].roughness > 0.f) surface.lobes[j].flags |= LOBE_BRUSHED | LOBE_BECKMANN;
         }
         float3 back, transmission;
-        layerFlux(table, basis.toLocal(surface.wo), roughAniso, optical, blend, back, transmission);
+        layerFlux(table, basis.toLocal(surface.wo), roughAniso, optical, blend, coated,
+                  layerFilm, layerBlend, buriedResponse, back, transmission);
         if (maxOf(back) > 0.f && surface.count < kMaxLobes) {
             Lobe scatter = {};
             scatter.kind = LOBE_LAMBERT;
@@ -1829,7 +1856,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     const float nm = kSurfaceExtras && entering && !diffuseOnly &&
-            (material.conductorFilm >= 0 || material.dielectricFilm >= 0)
+            (material.conductorFilm >= 0 || material.dielectricFilm >= 0 || material.filmTarget >= 3)
         ? clamp(average(VALUE(filmThickness)), 0.f, float(kFilmMaxNm)) : 0.f;
     const bool mappedFilm = material.filmThickness.texture != -1;
     float dielectricBlend = 0.f;
@@ -1850,7 +1877,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const bool coatedBase = dielectricFilm && (material.filmTarget == 2 ? AMOUNT(coat) > 0.f :
                             metallic < 1.f && max(specular, transmission) > 0.f);
     const float3 layerTransmission = kLayered && material.layers >= 0 && entering && !diffuseOnly
-        ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness, conductor, conductorBlend, coatedBase)
+        ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness, conductor, conductorBlend, coatedBase, nm)
         : float3(1.f);
     const uint firstBase = surface.count;
     const float second = AMOUNT(secondarySpecular);

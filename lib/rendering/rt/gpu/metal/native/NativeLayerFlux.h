@@ -83,13 +83,14 @@ inline float3 layerTriple(thread const float* p)
 
 // Directional reflectance including the null draws of the widened Beckmann
 // sampler. Use the original widths here, before the buried mirror floor.
-inline float layerReflected(thread const float* p, float3 wo, float2 roughAniso)
+inline float3 layerReflected(thread const float* p, float3 wo, float2 roughAniso,
+                             const device float* film, float blend)
 {
     const float ior = p[9];
-    if (ior == 1.f) return 0.f;
+    if (!film && ior == 1.f) return 0.f;
     const float3 n = layerTriple(p);
     const float oz = dot(n, wo);
-    if (roughAniso.x == 0.f) return dielectricFresnel(abs(oz), 1.f / ior);
+    if (roughAniso.x == 0.f) return film ? filmFresnel(film, blend, oz) : float3(dielectricFresnel(abs(oz), 1.f / ior));
     if (oz <= 0.f) return 0.f;
 
     const float3 x = layerTriple(p + 3);
@@ -98,7 +99,7 @@ inline float layerReflected(thread const float* p, float3 wo, float2 roughAniso)
     const float2 alpha = max(width * width, .001f);
     const float widen = 1.2f - .2f * sqrt(oz);
     const float scale = widen * widen * brushedSmith(oz, o, alpha) / oz;
-    float sum = 0.f;
+    float3 sum = 0.f;
     for (int j = 0; j < 128; ++j) {
         const float3 draw = kLayerDraws[j];
         const float2 slope = (alpha * widen) * draw.xy;
@@ -109,7 +110,8 @@ inline float layerReflected(thread const float* p, float3 wo, float2 roughAniso)
         if (iz <= 0.f) continue;
         const float g = brushedSmith(iz, twice * slope - o, alpha);
         const float weight = g * exp((1.f - widen * widen) * draw.z) * along;
-        sum += weight * dielectricFresnel(along / sqrt(length2), 1.f / ior);
+        const float mu = along / sqrt(length2);
+        sum += weight * (film ? filmFresnel(film, blend, mu) : float3(dielectricFresnel(mu, 1.f / ior)));
     }
     return saturate(sum * scale / 128.f);
 }
@@ -118,7 +120,7 @@ inline float layerReflected(thread const float* p, float3 wo, float2 roughAniso)
 // the two backings separately. For F(x) = x/(1-a*x), F(p)-F(b) equals
 // (p-b)/((1-a*p)*(1-a*b)). This avoids subtracting two nearly equal floats
 // for black pigment, where LayerFlux uses a backing of only 1e-6.
-inline float3 layerAdd(float3 base, float3 r, float3 t, float escape, float front, float buried,
+inline float3 layerAdd(float3 base, float3 r, float3 t, float escape, float3 front, float3 buried,
                        thread float3& difference)
 {
     const float3 pass = (1.f - r) * t;
@@ -132,7 +134,8 @@ inline float3 layerAdd(float3 base, float3 r, float3 t, float escape, float fron
 // Each mask selects a whole column. Its visible interface already has a
 // separate lobe. Only the buried reflections contribute to backscatter.
 inline void layerFlux(thread const float* table, float3 wo, thread const float2* roughAniso,
-                      const device float* optical, float blend, thread float3& back, thread float3& transmission)
+                      const device float* optical, float blend, int coated, const device float* film, float filmBlend,
+                      thread const float3* buriedResponse, thread float3& back, thread float3& transmission)
 {
     const int count = int(table[LT_COUNT]);
     const bool isMetal = table[LT_METAL] != 0.f;
@@ -143,12 +146,12 @@ inline void layerFlux(thread const float* table, float3 wo, thread const float2*
     const float3 bare = !isMetal ? float3(1.f) :
         optical ? filmFresnel(optical, blend, mu) : conductorFresnel(mu, eta, k);
 
-    float direct[LT_LAYERS] = {};
+    float3 direct[LT_LAYERS] = {};
     float cosine[LT_LAYERS];
     float gaps = 1.f;
     for (int i = 0; i < count; ++i) {
         thread const float* p = table + LT_HEADER + i * LT_STRIDE;
-        if (gaps > 0.f) direct[i] = layerReflected(p, wo, roughAniso[i]);
+        if (gaps > 0.f) direct[i] = layerReflected(p, wo, roughAniso[i], i == coated ? film : nullptr, filmBlend);
         gaps *= 1.f - p[8];
         cosine[i] = p[9] == 1.f ? mu : sqrt(1.f - (1.f - mu * mu) / (p[9] * p[9]));
     }
@@ -174,13 +177,13 @@ inline void layerFlux(thread const float* table, float3 wo, thread const float2*
             const float above = j ? table[LT_HEADER + slots[j - 1] * LT_STRIDE + 9] : 1.f;
             const float ratio = p[9] / above;
             const float f = (ratio - 1.f) / (ratio + 1.f);
-            const float front = j ? f * f : direct[i];
+            const float3 front = !j ? direct[i] : i == coated ? buriedResponse[slots[j - 1]] : float3(f * f);
             const float escape = isMetal ? 1.f : min(1.f, (1.f - f * f) / (ratio * ratio));
             const float3 depth = min(p[10] * layerTriple(p + 11), 90.f) / max(cosine[i], 1.e-6f);
             const float3 optical = p[10] * layerTriple(p + 14) * (1.f - p[17]);
             const float3 r = optical / (2.f + optical);
             const float3 t = exp(-min(depth, 90.f));
-            const float buried = j ? front : 0.f;
+            const float3 buried = j ? front : float3(0.f);
             black = layerAdd(black, r, t, escape, front, buried, difference);
             paint = layerAdd(paint, r, t, escape, front, buried, difference);
             difference *= (1.f - front) * escape;
