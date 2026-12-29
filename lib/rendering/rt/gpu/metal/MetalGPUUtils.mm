@@ -10,10 +10,13 @@
 // #undef max
 // #include <optix_stack_size.h>
 
+#include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 // These utility functions all follow the same pattern: fill in Optix struct(s),
 // call optix API function, handle errors.  The functions condense Optix's
@@ -195,6 +198,21 @@ createMetalAccel(id<MTLDevice> context,
 {
     MTLAccelerationStructureSizes accelSizes = [context
                                                 accelerationStructureSizesWithDescriptor:input];
+    // The GPU shares the Mac's memory. Let running builds release theirs first, and
+    // leave the scene to the CPU when even a build on its own would take too much.
+    const uint64_t needed = accelSizes.accelerationStructureSize + accelSizes.buildScratchBufferSize;
+    const uint64_t budget = std::min<uint64_t>(context.recommendedMaxWorkingSetSize,
+                                               NSProcessInfo.processInfo.physicalMemory / 5 * 2);
+    while (structuresBuilding != 0 && context.currentAllocatedSize + needed > budget) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (context.currentAllocatedSize + needed > budget) {
+        [tempBufferToFree release];
+        *errorMsg = "The scene needs too much GPU memory (" +
+            std::to_string((context.currentAllocatedSize + needed) >> 20) + " MB, limit " +
+            std::to_string(budget >> 20) + " MB). Lower the subdivision level to use the GPU.";
+        return false;
+    }
     id<MTLAccelerationStructure> accel_uncompressed = [context
                                                        newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
     [accel_uncompressed setLabel:[NSString stringWithFormat:@"%@ - Uncompressed", aLabel]];
