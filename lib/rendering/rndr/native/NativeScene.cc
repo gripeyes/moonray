@@ -499,8 +499,13 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             // These are OpMap's published operation numbers.
             constexpr MapOperation operations[] = {
                 MAP_ADD, MAP_SUBTRACT, MAP_MULTIPLY, MAP_OP_DIVIDE, MAP_MAXIMUM, MAP_MINIMUM,
-                MAP_OP_POWER, MAP_LEAF, MAP_LEAF, MAP_SUBTRACT, MAP_LEAF, MAP_PASS, MAP_PASS,
-                MAP_LEAF, MAP_LEAF, MAP_ABS, MAP_CEIL, MAP_FLOOR, MAP_MODULO, MAP_FRACTION
+                MAP_OP_POWER, MAP_CROSS, MAP_DOT, MAP_SUBTRACT, MAP_NORMALIZE, MAP_PASS, MAP_PASS,
+                MAP_OVERLAY, MAP_SCREEN, MAP_ABS, MAP_CEIL, MAP_FLOOR, MAP_OP_MODULO, MAP_FRACTION,
+                MAP_LENGTH, MAP_SINE, MAP_COSINE, MAP_ROUND, MAP_ACOS,
+                MAP_LT, MAP_LE, MAP_GT, MAP_GE, MAP_EQ,
+                MAP_NE, MAP_AND, MAP_OR, MAP_NOT, MAP_XOR,
+                MAP_SHL, MAP_SHR, MAP_BIT_AND, MAP_BIT_OR, MAP_VECTOR_EQ,
+                MAP_VECTOR_NE
             };
             const int operation = read.get<rdl2::Int>("operation", 0);
             if (operation < 0 || operation >= int(sizeof(operations) / sizeof(*operations)) ||
@@ -525,7 +530,11 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             if (operation != 12) op.colorA = operand("op1", "op1_factor");
             else op.colorA = operand("op2", "op2_factor");
             if (op.colorA < 0) return -1;
-            if (operation <= 6 || operation == 18) {
+            if (operation == 29 || operation == 30 || operation >= 39) {
+                op.amount = read.get<rdl2::Float>("tolerance", .001f);
+            }
+            if (operation <= 8 || operation == 13 || operation == 14 || operation == 18 ||
+                (operation >= 25 && operation != 33)) {
                 op.colorB = operand("op2", "op2_factor");
                 if (op.colorB < 0) return -1;
             } else if (operation == 9) {
