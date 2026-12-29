@@ -246,7 +246,7 @@ struct Material
     int metalFilm;              // bare optical conductor, -1 is artist reflectivity
     int conductorFilm;          // filmed conductor table or thickness series in Frame::curves
     int dielectricFilm;         // filmed dielectric table or thickness series
-    int filmTarget;             // 1 base, 2 clearcoat
+    int filmTarget;             // 1 base, 2 clearcoat, 3..5 physical interfaces
     Slot filmThickness;         // in nanometres
     Slot shadingTangent;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
@@ -264,7 +264,7 @@ struct PhysicalLayers
         Slot mask, ior, roughness, anisotropy, normal;
         Slot thickness, absorption, phase, scattering, particleRoughness;
         int particles;          // 0 grains, 1 flakes, 2 threads
-        int pad0, pad1, pad2;
+        int film[3];            // incident from air, layer 1 or layer 2
     } layer[kPhysicalLayers];
     uint accurate;             // request the layer walk when the base and optical depth permit
     uint mayUseFlux;           // scene specialization must retain the column solver
