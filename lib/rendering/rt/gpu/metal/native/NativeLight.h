@@ -137,7 +137,7 @@ inline float sphereCap(float radius2, float distance2)
 }
 
 // The unshadowed light arriving at p from direction, if the ray meets the light
-inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
+inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera)
 {
     LightSample s = {direction, kLightDistance, float3(light.radiance), 0.f};
@@ -250,6 +250,14 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
     }
     case LIGHT_DISTANT:
         if (limit < kLightDistance || -dot(direction, z) < light.cosAngle) return s;
+        if (light.image >= 0) {
+            const float scale = .5f / sqrt(max(light.versine * (1.f - dot(direction, z)), 1e-20f));
+            const float2 st = saturate(.5f - scale * float2(dot(direction, x), dot(direction, y)));
+            s.radiance *= lightImage(tiles, light, st);
+            s.pdf = imageDensity(frame.distributions + light.distribution, light.imageWidth, light.imageHeight, st) *
+                    .125f / light.versine;
+            return s;
+        }
         s.pdf = .5f * kInvPi / max(light.versine, 1e-12f);
         return s;
     default: {
@@ -268,7 +276,7 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
     }
 }
 
-inline LightSample sampleLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
+inline LightSample sampleLightOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
                                float3 p, float2 u)
 {
     const float3 x(light.x), y(light.y), z(light.z);
@@ -340,6 +348,19 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
         break;
     }
     case LIGHT_DISTANT: {
+        if (light.image >= 0) {
+            float density;
+            const float2 st = sampleImage(frame.distributions + light.distribution,
+                                          light.imageWidth, light.imageHeight, u, density);
+            const float2 q = st - .5f;
+            if (dot(q, q) > .25f) return LightSample{};
+            // Equal-area disk to spherical cap, including rejected corners in the PDF.
+            const float b = 4.f * light.versine;
+            const float zz = b * dot(q, q) - 1.f;
+            const float scale = -sqrt(max(0.f, b * (1.f - zz)));
+            return {normalize(scale * (q.x * x + q.y * y) + zz * z), kLightDistance,
+                    float3(light.radiance) * lightImage(tiles, light, st), density * .125f / light.versine};
+        }
         // 1 - cos keeps its precision for the sun
         const float v = u.x * light.versine;
         const float s = sqrt(max(0.f, v * (2.f - v))), phi = 2.f * kPi * u.y;
@@ -367,7 +388,36 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
         break;
     }
     }
-    return lightAlong(frame, tiles, light, p, normalize(direction), limit, false);
+    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false);
+}
+
+// Transform both MIS techniques into the same shutter-open frame. Rigid
+// motion leaves distance, projected area and solid angle unchanged.
+inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
+{
+    const float3 center(light.position);
+    return center + shutterRotate(p - center - t * float3(light.motionShift),
+                                   float3(light.rotation), light.motionCos, -t);
+}
+
+inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
+                              float3 p, float3 direction, float limit, bool camera, float t)
+{
+    if (!kLightExtras || !(light.flags & LIGHT_MOVING))
+        return lightAlongOpen(frame, tiles, light, p, direction, limit, camera);
+    const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
+    LightSample s = lightAlongOpen(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, camera);
+    s.direction = direction;
+    return s;
+}
+
+inline LightSample sampleLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
+                               float3 p, float2 u, float t)
+{
+    if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u);
+    LightSample s = sampleLightOpen(frame, tiles, light, lightOpenPoint(light, p, t), u);
+    if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
+    return s;
 }
 
 // ---- light filters

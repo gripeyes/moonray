@@ -107,6 +107,7 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
     } else if (const auto* doors = dynamic_cast<const pbr::BarnDoorLightFilter*>(filter)) {
         if (doors->isMb()) return "motion blur";
         const auto* flat = dynamic_cast<const pbr::LocalParamLight*>(&light);
+        if (doors->mUseLightXform && light.isMb()) return "moving light-relative barn doors";
         if (doors->mUseLightXform && !flat) return "barn doors that follow an environment light";
         f.type = native::LIGHTFILTER_BARN_DOOR;
         f.flags = (doors->mInvert ? native::LIGHTFILTER_INVERT : 0) |

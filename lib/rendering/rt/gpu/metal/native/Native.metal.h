@@ -481,10 +481,7 @@ inline float3 cameraRender(const device Frame& frame, float3 v)
 
 inline float3 cameraRotate(const device Frame& frame, float3 v, float t)
 {
-    const float angle = acos(clamp(frame.cameraCos, 0.f, 1.f));
-    const float sine = sin(angle);
-    const float3 q = float3(frame.cameraRotation) * (sine < 1e-5f ? t : sin(t * angle) / sine);
-    return v + 2.f * cross(q, cross(q, v) + cos(t * angle) * v);
+    return shutterRotate(v, float3(frame.cameraRotation), frame.cameraCos, t);
 }
 
 inline float3 cameraPoint(const device Frame& frame, float3 p, float t)
@@ -658,7 +655,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                        : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
             if (kLobeLightSets && !camera && (!inLightSet(frame, path.lobeLightSet, which) ||
                                              !inParentLightSets(frame, path, which))) continue;
-            LightSample s = lightAlong(frame, tiles, light, origin, direction, limit, camera);
+            LightSample s = lightAlong(frame, tiles, light, origin, direction, limit, camera, path.time);
             if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
             float weight = 1.f;
             if (!camera) {
@@ -764,7 +761,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const uint which = frame.lightLists[assignment->firstLight + order];
         if (kLobeLightSets && !inParentLightSets(frame, path, which)) continue;
         const device Light& light = frame.lights[which];
-        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
+        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair(), path.time);
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         if (assignment->filtered) {
             s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],

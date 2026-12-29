@@ -323,11 +323,14 @@ enum LightFlags
     LIGHT_HEMISPHERE    = 1 << 6,
     LIGHT_NO_SHADOW     = 1 << 7,
     LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
-    LIGHT_PRESENCE_SHADOWS = 1 << 9
+    LIGHT_PRESENCE_SHADOWS = 1 << 9,
+    LIGHT_MOVING = 1 << 10
 };
 
 struct Light
 {
+    NativeVec3 motionShift;
+    NativeVec3 rotation; float motionCos;
     NativeVec3 position;  uint type;
     NativeVec3 x;         float halfWidth;      // render space, unit length
     NativeVec3 y;         float halfHeight;     // disk and sphere: radius
