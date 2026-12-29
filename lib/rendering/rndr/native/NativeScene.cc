@@ -1628,6 +1628,7 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
         l.motionCos = q.r;
         l.motionShift = toNative(asVec3(end.vw) - asVec3(xform.vw));
         l.flags |= native::LIGHT_MOVING;
+        mFrame.lightMotion = 1;
     }
     if (type != "EnvLight") {
         // Use the profile parsed and normalized by Light::updateIes. Inactive
@@ -1725,6 +1726,9 @@ NativeScene::addAssignments(const FrameState& fs)
                 const auto chain = chains.emplace(std::make_pair(list, light), uint32_t(mFilters.size()));
                 if (chain.second) {
                     const std::string problem = NativeFilters::add(*list, *light, mFilters, mCurves);
+                    for (size_t j = chain.first->second; j < mFilters.size(); ++j) {
+                        if (mFilters[j].type != native::LIGHTFILTER_END && mFilters[j].motion != -1) mFrame.lightMotion = 1;
+                    }
                     if (!problem.empty()) refuse(problem);
                 }
                 filtered.back() = chain.first->second;

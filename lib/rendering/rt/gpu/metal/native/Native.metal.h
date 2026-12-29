@@ -669,7 +669,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                     const uint diffuse = depths.y - uint(bool(path.flags & PATH_FROM_DIFFUSE));
                     const uint specular = depths.z + depths.w - uint(bool(path.flags & (PATH_FROM_GLOSSY | PATH_FROM_MIRROR)));
                     s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i],
-                                              origin, s, diffuse, specular);
+                                              origin, s, diffuse, specular, light, path.time);
                 }
                 weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
                          (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
@@ -765,7 +765,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         if (assignment->filtered) {
             s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
-                                      hit.position, s, depths.y, depths.z + depths.w);
+                                      hit.position, s, depths.y, depths.z + depths.w, light, path.time);
         }
         const float lightPdf = s.pdf * choice;
         float3 value;
@@ -1001,7 +1001,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     device Path& path = paths[index];
     path = {};
     path.tMin = frame.nearPlane / dot(direction, forward);
-    if (frame.cameraFlags || frame.geometryMotion) {
+    if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion) {
         const float u = random.pair().x, bias = frame.shutterBias;
         const float t = bias == 0.f ? u : bias > 0.f ? pow(u, 1.f / (1.f + bias)) :
                                                    1.f - pow(1.f - u, 1.f / (1.f - bias));

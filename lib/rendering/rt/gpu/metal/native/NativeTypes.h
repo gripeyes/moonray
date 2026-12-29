@@ -381,6 +381,7 @@ struct LightFilter
     uint type;
     uint flags;
     float density;
+    int motion;                 // curve storage offset, -1 static, -2 relative to moving emitter
     int curve;                  // first of kCurveSteps + 1 colors in Frame::curves
     NativeVec3 color;
     uint mode;                  // combine: how. Barn doors: what is in front of them
@@ -477,7 +478,7 @@ struct Frame
     NativeVec3 cameraShift; float shutterBias;
     NativeVec3 inverseShift; float shutterDuration;
     float projection[12]; // screen x, y and homogeneous denominator
-    uint motionOutput, geometryMotion, analytic;
+    uint motionOutput, geometryMotion, lightMotion, analytic;
     float cameraToWorld[12];    // render to world, 3 rows of 4
 
     uint width, height;         // of the rendered region

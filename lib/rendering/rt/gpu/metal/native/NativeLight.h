@@ -438,7 +438,31 @@ inline float3 curveAt(const device float* curve, float t)
     return mix(float3(c[0], c[1], c[2]), float3(c[3], c[4], c[5]), at - low);
 }
 
-inline float3 filterValue(const device Frame& frame, const device LightFilter& f, float3 p, thread const LightSample& s)
+inline float3 filterLocal(const device Frame& frame, const device LightFilter& f, const device Light& light,
+                          float3 v, float w, float t)
+{
+    if (f.motion < 0) {
+        if (f.motion == -2)
+            v = w > 0.f ? lightOpenPoint(light, v, t) : shutterRotate(v, float3(light.rotation), light.motionCos, -t);
+        return rowsTimes(f.toFilter, v, w);
+    }
+    const device float* a = frame.curves + f.motion;
+    const device float* b = a + 16;
+    v -= w * mix(float3(a[0], a[1], a[2]), float3(b[0], b[1], b[2]), t);
+    const float4 q0(a[3], a[4], a[5], a[6]), q1(b[3], b[4], b[5], b[6]);
+    const float angle = acos(clamp(dot(q0, q1), 0.f, 1.f));
+    const float4 q = angle < 1e-4f ? normalize(mix(q0, q1, t)) :
+                     (sin((1.f - t) * angle) * q0 + sin(t * angle) * q1) / sin(angle);
+    v += 2.f * cross(q.xyz, cross(q.xyz, v) - q.w * v);
+    // Invert the interpolated scale, including shear, as in RodLightFilter.
+    const float3 x = mix(float3(a[7], a[8], a[9]), float3(b[7], b[8], b[9]), t);
+    const float3 y = mix(float3(a[10], a[11], a[12]), float3(b[10], b[11], b[12]), t);
+    const float3 z = mix(float3(a[13], a[14], a[15]), float3(b[13], b[14], b[15]), t);
+    return float3(dot(v, cross(y, z)), dot(v, cross(z, x)), dot(v, cross(x, y))) / dot(x, cross(y, z));
+}
+
+inline float3 filterValue(const device Frame& frame, const device LightFilter& f, float3 p, thread const LightSample& s,
+                          const device Light& light, float t)
 {
     const device float* curve = frame.curves + max(f.curve, 0);
     const bool invert = f.flags & LIGHTFILTER_INVERT;
@@ -454,17 +478,17 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
         return scale;
     }
     case LIGHTFILTER_ROD: {
-        const float3 q = abs(rowsTimes(f.toFilter, p, 1.f)) - float3(f.corner[0], f.corner[1], f.corner[2]);
+        const float3 q = abs(filterLocal(frame, f, light, p, 1.f, t)) - float3(f.corner[0], f.corner[1], f.corner[2]);
         const float r = length(max(q, 0.f)) + min(maxOf(q), 0.f) - f.radius;
         float scale = r <= 0.f ? 0.f : r < f.edge ? curveAt(curve, r / f.edge).x : 1.f;
         if (invert) scale = 1.f - scale;
         return mix(float3(f.color), float3(1.f), mix(1.f, scale, f.density));
     }
     case LIGHTFILTER_BARN_DOOR: {
-        float3 at = rowsTimes(f.toFilter, p, 1.f);
+        float3 at = filterLocal(frame, f, light, p, 1.f, t);
         if (at.z < f.front && f.mode != 2) return f.mode == 0 ? 0.f : 1.f;
         if (f.flags & LIGHTFILTER_PHYSICAL) {
-            const float3 wi = rowsTimes(f.toFilter, s.direction, 0.f);
+            const float3 wi = filterLocal(frame, f, light, s.direction, 0.f, t);
             at += (f.focalDistance - at.z) / wi.z * wi;
         }
         const float3 screen = rowsTimes(f.toScreen, at, 1.f);
@@ -490,7 +514,7 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
 }
 
 inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s,
-                          uint diffuse, uint specular)
+                          uint diffuse, uint specular, const device Light& light, float t)
 {
     if (!kLightExtras) return 1.f;
     // Host emits a preorder tree with direct child counts. Reduce a group
@@ -515,7 +539,7 @@ inline float3 filterLight(const device Frame& frame, uint first, float3 p, threa
                 const bool active = (f.mode & 1u) ? count > 0 : count == 1;
                 next = active ? float3(f.color) : float3(1.f);
             } else {
-                next = filterValue(frame, f, p, s);
+                next = filterValue(frame, f, p, s, light, t);
             }
         }
         while (depth) {
