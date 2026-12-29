@@ -239,8 +239,10 @@ struct PhysicalLayers
         int particles;          // 0 grains, 1 flakes, 2 threads
         int pad0, pad1, pad2;
     } layer[kPhysicalLayers];
-    int metal;                  // the base is metal, else pigment
-    int pad0, pad1, pad2;
+    uint accurate;             // request the layer walk when the base and optical depth permit
+    uint mayUseFlux;           // scene specialization must retain the column solver
+    uint complexBase;
+    uint pad2;
 };
 
 // Where the energy tables start in Frame::tables

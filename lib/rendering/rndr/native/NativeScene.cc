@@ -1011,8 +1011,8 @@ NativeScene::addMetal(const rdl2::Material* object)
     return metal.metal ? addFilmResponse(mCurves, metal, false) : -1;
 }
 
-// Layers that the CPU follows photon by photon, over pigment or metal. It
-// approximates all others, those stay there.
+// LayerExit chooses between two different transport models at the hit.
+// Keep both available whenever a map can change the choice.
 int
 NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Material& base)
 {
@@ -1045,22 +1045,21 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
                                  : native::Slot{{normal.x, normal.y, normal.z}, -1};
         const auto& s = layer.scattering.value;
         const float most = max(s.x, max(s.y, s.z));
-        if (most > 0.f && (layer.scattering.texture != -1 || layer.thickness.texture != -1 ||
-                           most * layer.thickness.value.x > 8.f)) {
-            refuse("dense or varying particles in a physical layer");
-        }
+        if (layer.scattering.texture != -1 || (most > 0.f && (layer.thickness.texture != -1 ||
+            most * layer.thickness.value.x > 8.f))) layers.mayUseFlux = 1;
     }
     if (!used) return -1;
 
-    if (!read.get<rdl2::Bool>("layer_walk", false)) refuse("physical layers without the accurate mode");
-    layers.metal = is(base.metallic, 1.f) && is(base.specular, 1.f) && is(base.secondarySpecular, 0.f);
-    const bool pigment = is(base.specular, 0.f) && is(base.diffuseRoughness, 0.f);
-    if ((!layers.metal && !pigment) || base.metalFilm >= 0 || !is(base.coat, 0.f) || !is(base.transmission, 0.f) ||
-        !is(base.fuzz, 0.f) || !is(base.translucency, 0.f) || base.flags & (native::MATERIAL_WALK |
-        native::MATERIAL_NORMAL_MAP | native::MATERIAL_THIN) || read.get<rdl2::Int>("walk_mode", 0) ||
-        read.get<rdl2::Int>("film_target", 0)) {
-        refuse("physical layers over anything but plain pigment or metal");
+    if (base.metalFilm >= 0 || read.get<rdl2::Int>("film_target", 0)) {
+        refuse("film or measured optical data in a physical layer stack");
     }
+    layers.accurate = read.get<rdl2::Bool>("layer_walk", false) && !(base.flags & native::MATERIAL_THIN);
+    layers.complexBase = (base.flags & native::MATERIAL_WALK) || read.get<rdl2::Int>("walk_mode", 0);
+    const bool simple = !layers.complexBase && is(base.coat, 0.f) && is(base.transmission, 0.f) &&
+                        is(base.fuzz, 0.f) && is(base.translucency, 0.f) && !(base.flags & native::MATERIAL_NORMAL_MAP);
+    const bool metal = is(base.metallic, 1.f) && is(base.specular, 1.f) && is(base.secondarySpecular, 0.f);
+    const bool pigment = is(base.specular, 0.f) && is(base.diffuseRoughness, 0.f);
+    if (!layers.accurate || !simple || !(metal || pigment)) layers.mayUseFlux = 1;
     mPhysicalLayers.push_back(layers);
     return mPhysicalLayers.size() - 1;
 }
@@ -1986,6 +1985,9 @@ NativeScene::features() const
     for (const auto& layer : mLayers) {
         if (layer.source == native::LAYER_ALBEDO || layer.source == native::LAYER_DIFFUSE_COLOR)
             features |= native::FEATURE_MATERIAL_AOV;
+    }
+    for (const auto& stack : mPhysicalLayers) {
+        if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
     if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {

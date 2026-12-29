@@ -616,7 +616,7 @@ struct Lobe
     float3 average;     // of the Fresnel. Black turns compensation off
     float ratio;        // of the dielectric, incident / transmitted
     float3 weight;      // of the single bounce lobe
-    float under;        // what the lobes above let through
+    float3 under;       // what the lobes above let through
     float pick;         // chance of being sampled
     float oneMinusAverage;
     uint flags;
@@ -642,7 +642,9 @@ struct Lobe
     uint mask() const thread { return (diffuse() ? 1u << 2 : 1u << 4) << uint(transmits()); }
 };
 
-constant uint kMaxLobes = 9;
+// Three interfaces and a layer return, fuzz, two metal, two dielectric,
+// two glass, diffuse and translucent. A coat excludes glass.
+constant uint kMaxLobes = 13;
 
 // The coat, for what lies below it
 struct Coat
@@ -1153,17 +1155,29 @@ inline void packInterface(thread float* p, float3 normal, float3 tangent, float2
     p[6] = width.x, p[7] = width.y;
 }
 
-// Adds the visible interfaces and one lobe for all light from below them.
-// Returns the share of the surface that no layer covers. In step with
-// PhysicalLayers.h and LayerFlux.h of Dwa Base.
-inline float addPhysicalLayers(thread Surface& surface, const device Frame& frame, const device Tile* tiles,
+#include "NativeLayerFlux.h"
+
+constant bool kLegacyLayers = kFeatures & FEATURE_LEGACY_LAYERS;
+
+// Return RGB transmission to the original base lobes. The visible interfaces
+// and the volume return are additive, so neither receives this transmission.
+inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& frame, const device Tile* tiles,
                                const device Material& material, thread const GraphContext& ctx, float minRoughness)
 {
-    if (dot(surface.n, surface.wo) <= 0.f) return 1.f;
+    if (dot(ctx.normal, surface.wo) <= 0.f) return 1.f;
     const device PhysicalLayers& set = frame.physicalLayers[material.layers];
 #define AMOUNT(slot) average(evaluate(frame, tiles, slot, ctx))
+    const bool metal = AMOUNT(material.metallic) == 1.f && AMOUNT(material.specular) == 1.f &&
+        AMOUNT(material.secondarySpecular) == 0.f && (set.accurate ||
+        (AMOUNT(material.roughness) >= .1f && AMOUNT(material.anisotropy) == 0.f));
+    const bool complexBase = set.complexBase || AMOUNT(material.coat) != 0.f ||
+        AMOUNT(material.transmission) != 0.f || AMOUNT(material.fuzz) != 0.f ||
+        AMOUNT(material.translucency) != 0.f || length_squared(ctx.normal - surface.n) > 1e-12f;
+    const bool pigment = !complexBase && AMOUNT(material.specular) == 0.f && AMOUNT(material.diffuseRoughness) == 0.f;
+    bool accurate = set.accurate && !complexBase && (pigment || metal);
+    float2 roughAniso[kPhysicalLayers];
     thread float* table = surface.layers;
-    const Basis basis = basisAround(surface.n);
+    const Basis basis = basisAround(ctx.normal);
     const float3 dp = basis.toLocal(surface.tangent);
     int count = 0;
     float gaps = 1.f;
@@ -1180,8 +1194,8 @@ inline float addPhysicalLayers(thread Surface& surface, const device Frame& fram
         // LayerFlux projects the surface tangent onto each interface.
         const float3 raw = evaluate(frame, tiles, layer.normal, ctx);
         const float squared = dot(raw, raw);
-        const float3 ns = squared > 1e-12f && squared < 1e12f && dot(raw, surface.n) > 0.f
-                        ? normalize(raw) : surface.n;
+        const float3 ns = squared > 1e-12f && squared < 1e12f && dot(raw, ctx.normal) > 0.f
+                        ? normalize(raw) : ctx.normal;
         const float3 mirror = adaptNormal(ns, surface.ng, surface.wo);
         const float3 localNormal = basis.toLocal(mirror);
         const float3 n = localNormal.z > 0.f ? normalize(localNormal) : float3(0.f, 0.f, 1.f);
@@ -1201,10 +1215,11 @@ inline float addPhysicalLayers(thread Surface& surface, const device Frame& fram
             lobe.under = 1.f;
             lobe.roughness = max(roughness, minRoughness);
             lobe.alpha = max(.001f, lobe.roughness * lobe.roughness);
+            lobe.tangent = basis.toGlobal(along);
+            lobe.alphaV = lobe.alpha;
             if (anisotropy != 0.f && lobe.roughness > 0.f) {
                 const float2 widths = max(min(roughness * stretch, 1.f), minRoughness);
                 lobe.flags = LOBE_BRUSHED | LOBE_BECKMANN;
-                lobe.tangent = basis.toGlobal(along);
                 lobe.roughness = .5f * (widths.x + widths.y);
                 lobe.alpha = max(.001f, widths.x * widths.x);
                 lobe.alphaV = max(.001f, widths.y * widths.y);
@@ -1228,23 +1243,25 @@ inline float addPhysicalLayers(thread Surface& surface, const device Frame& fram
         p[18] = layer.particles;
         p[22] = AMOUNT(layer.particleRoughness);
         p[23] = 0.f;
+        roughAniso[count] = float2(max(roughness, minRoughness), anisotropy);
+        if (maxOf(scatter) * thickness > 8.f) accurate = false;
         ++count;
     }
     if (!count) return 1.f;
 
     table[LT_COUNT] = count;
-    table[LT_METAL] = set.metal;
-    const float3 r = set.metal ? clamp(evaluate(frame, tiles, material.metallicColor, ctx), 0.f, .999f)
+    table[LT_METAL] = metal;
+    const float3 r = metal ? clamp(evaluate(frame, tiles, material.metallicColor, ctx), 0.f, .999f)
                                : saturate(evaluate(frame, tiles, material.albedo, ctx));
     float3 eta = 1.f, k = 0.f;
-    if (set.metal) {
+    if (metal) {
         const float3 edge = clamp(evaluate(frame, tiles, material.metallicEdgeColor, ctx), 0.f, .999f);
         const float3 root = sqrt(r);
         eta = edge * (1.f - r) / (1.f + r) + (1.f - edge) * (1.f + root) / (1.f - root);
         k = sqrt(max(float3(0.f), r * (eta + 1.f) * (eta + 1.f) - (eta - 1.f) * (eta - 1.f)) / (1.f - r));
     }
     for (int c = 0; c < 3; ++c) {
-        table[LT_ALBEDO + c] = r[c];
+        table[LT_ALBEDO + c] = pigment || metal ? r[c] : 1.f;
         table[LT_ETA + c] = eta[c];
         table[LT_K + c] = k[c];
     }
@@ -1256,10 +1273,30 @@ inline float addPhysicalLayers(thread Surface& surface, const device Frame& fram
                   base * float2(1.f - max(a, 0.f), 1.f - max(-a, 0.f)), true);
 #undef AMOUNT
 
+    if (kLegacyLayers && !accurate) {
+        // The entire stack switches together after the final optical depth
+        // is known. Even isotropic legacy coats use the two-width Beckmann path.
+        for (uint j = 0; j < surface.count; ++j) {
+            if (surface.lobes[j].roughness > 0.f) surface.lobes[j].flags |= LOBE_BRUSHED | LOBE_BECKMANN;
+        }
+        float3 back, transmission;
+        layerFlux(table, basis.toLocal(surface.wo), roughAniso, back, transmission);
+        if (maxOf(back) > 0.f && surface.count < kMaxLobes) {
+            Lobe scatter = {};
+            scatter.kind = LOBE_LAMBERT;
+            scatter.normal = ctx.normal;
+            scatter.color = back;
+            scatter.weight = 1.f;
+            scatter.under = 1.f;
+            scatter.roughness = 1.f;
+            surface.lobes[surface.count++] = scatter;
+        }
+        return transmission;
+    }
     if (surface.count < kMaxLobes) {
         Lobe lobe = {};
         lobe.kind = LOBE_LAYERS;
-        lobe.normal = surface.n;
+        lobe.normal = ctx.normal;
         lobe.color = max(r, .1f);       // only for its chance
         lobe.weight = 1.f - gaps;
         lobe.under = 1.f;
@@ -1303,8 +1340,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #define AMOUNT(name) saturate(average(VALUE(name)))
 
     // What the physical layers leave open
-    const float bare = kLayered && material.layers >= 0 && entering && !diffuseOnly
-        ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness) : 1.f;
+    const float3 layerTransmission = kLayered && material.layers >= 0 && entering && !diffuseOnly
+        ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness) : float3(1.f);
+    const uint firstBase = surface.count;
     const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     const float nm = kSurfaceExtras && entering && !diffuseOnly &&
@@ -1333,7 +1371,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const bool eon = material.flags & MATERIAL_EON;
     const bool thin = flags & MATERIAL_THIN;
     const bool outside = entering || thin;
-    float above = bare;             // passes the fuzz
+    float above = 1.f;             // passes the fuzz
     float walkUnder = 1.f;          // the walk sees every layer with one normal
     float3 filmWalkUnder = 1.f;
 
@@ -1555,13 +1593,18 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #undef AMOUNT
 #undef VALUE
 
+    if (kLayered && material.layers >= 0) {
+        if (all(layerTransmission == 0.f)) surface.count = firstBase;
+        for (uint i = firstBase; i < surface.count; ++i) surface.lobes[i].under *= layerTransmission;
+        surface.scatter.weight *= layerTransmission;
+    }
     surface.scatter.pick = maxOf(surface.scatter.weight) > 0.f
         ? max(luma(surface.scatter.weight * max(surface.scatter.color, .05f)), 1e-4f) : 0.f;
     float total = surface.scatter.pick;
     for (uint i = 0; i < surface.count; ++i) {
         thread Lobe& l = surface.lobes[i];
         l.pick = 0.f;
-        if (l.under <= 0.f) continue;
+        if (maxOf(l.under) <= 0.f) continue;
         if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;
         float3 strength;
         if (kCoat && (l.flags & LOBE_COATED)) {
