@@ -72,10 +72,12 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
     f.color = {1.f, 1.f, 1.f};
 
     if (const auto* intensity = dynamic_cast<const pbr::IntensityLightFilter*>(filter)) {
-        if (intensity->mLightPathSelection != LIGHTPATHSELECTION_ALL_PATHS) {
-            return "a light filter for some light paths only";
+        if (intensity->mLightPathSelection < LIGHTPATHSELECTION_ALL_PATHS ||
+            intensity->mLightPathSelection > LIGHTPATHSELECTION_INDIRECT_SPECULAR_FIRST_BOUNCE) {
+            return "an invalid intensity filter path selection";
         }
         f.type = native::LIGHTFILTER_CONSTANT;
+        f.mode = intensity->mLightPathSelection;
         f.color = toNative(intensity->mRadianceMod);
 
     } else if (const auto* decay = dynamic_cast<const pbr::DecayLightFilter*>(filter)) {

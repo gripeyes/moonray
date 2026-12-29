@@ -439,7 +439,8 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
     }
 }
 
-inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s)
+inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s,
+                          uint diffuse, uint specular)
 {
     if (!kLightExtras) return 1.f;
     // Host emits a preorder tree with direct child counts. Reduce a group
@@ -458,7 +459,14 @@ inline float3 filterLight(const device Frame& frame, uint first, float3 p, threa
                 continue;
             }
         } else {
-            next = filterValue(frame, f, p, s);
+            // LightFilter.hh pairs each indirect selection with its first-bounce mode.
+            if (f.type == LIGHTFILTER_CONSTANT && f.mode) {
+                const uint count = f.mode <= 2 ? diffuse + specular : f.mode <= 4 ? diffuse : specular;
+                const bool active = (f.mode & 1u) ? count > 0 : count == 1;
+                next = active ? float3(f.color) : float3(1.f);
+            } else {
+                next = filterValue(frame, f, p, s);
+            }
         }
         while (depth) {
             thread Group& group = stack[depth - 1];

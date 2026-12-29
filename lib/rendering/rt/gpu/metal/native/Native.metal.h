@@ -653,7 +653,11 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             if (!camera) {
                 if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) continue;
                 if (from->filtered) {
-                    s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i], origin, s);
+                    // The segment reaching the emitter was sampled at the previous vertex.
+                    const uint diffuse = depths.y - uint(bool(path.flags & PATH_FROM_DIFFUSE));
+                    const uint specular = depths.z + depths.w - uint(bool(path.flags & (PATH_FROM_GLOSSY | PATH_FROM_MIRROR)));
+                    s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i],
+                                              origin, s, diffuse, specular);
                 }
                 weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
                          (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
@@ -746,7 +750,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         if (assignment->filtered) {
-            s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order], hit.position, s);
+            s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
+                                      hit.position, s, depths.y, depths.z + depths.w);
         }
         const float lightPdf = s.pdf * choice;
         float3 value;
