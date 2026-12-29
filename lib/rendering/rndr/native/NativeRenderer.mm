@@ -4,11 +4,13 @@
 #include "NativeRenderer.h"
 #include "NativeScene.h"
 
+#include <moonray/rendering/geom/prim/BVHUserData.h>
 #include <moonray/rendering/pbr/core/Aov.h>
 #include <moonray/rendering/pbr/core/Cryptomatte.h>
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/integrator/WalkAlbedo.h>
 #include <moonray/rendering/rndr/Film.h>
+#include <moonray/rendering/rt/GeometryManager.h>
 #include <moonray/rendering/rt/gpu/GPUAccelerator.h>
 #include <moonray/rendering/rt/gpu/metal/MetalGPUAccelerator.h>
 #include <moonray/rendering/shading/TextureColorManagement.h>
@@ -26,7 +28,10 @@
 
 #import <Metal/Metal.h>
 
+#include <chrono>
+#include <string_view>
 #include <sys/stat.h>
+#include <thread>
 
 namespace moonray {
 namespace rndr {
@@ -89,6 +94,16 @@ struct NativeRenderer::Impl
     uint64_t mGeneration = 0;
     std::vector<int> mBakedAttributes;
     std::vector<float> mBakedMissing;
+    struct BakedMesh
+    {
+        uint64_t serial;
+        std::shared_ptr<void> structure;
+        size_t assignments;
+        uint32_t triangles;
+        bool quad;
+        native::Mesh mesh;
+    };
+    std::vector<BakedMesh> mBakedMeshes;
 
     NativeScene mScene;
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
@@ -481,6 +496,9 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     }
     mGeneration = 0;
     std::vector<NativeMeshInput> inputs;
+    std::vector<BakedMesh> baked;
+    std::vector<uint32_t> records;
+    const bool sameAttributes = mBakedAttributes == mScene.mAttributeKeys && mBakedMissing == mScene.mAttributeMissing;
     for (const auto& mesh : accelerator.getNativeMeshes()) {
         NativeMeshInput input;
         input.mRecord = mesh.record;
@@ -491,6 +509,22 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
         input.mAssignments = mesh.assignments;
         input.mIndices = mesh.indices;
         input.mVertices = mesh.vertices;
+        const auto* user = static_cast<const geom::internal::BVHUserData*>(input.mUserData);
+        const uint64_t serial = user && mesh.structure ? rt::getTessellationSerial(user->mPrimitive) : 0;
+        if (serial) {
+            const size_t assignments = std::hash<std::string_view>()(
+                { reinterpret_cast<const char*>(mesh.assignments), mesh.triangles * sizeof(int) });
+            baked.push_back({serial, mesh.structure, assignments, mesh.triangles, input.mQuad, {}});
+            records.push_back(mesh.record);
+            for (const BakedMesh& old : mBakedMeshes) {
+                if (!sameAttributes || old.serial != serial || old.structure != mesh.structure ||
+                    old.assignments != assignments || old.triangles != mesh.triangles || old.quad != input.mQuad) continue;
+                input.mOldCorners = static_cast<const native::Corner*>([mCorners.get() contents]) + old.mesh.firstCorner;
+                input.mOldAttributes = static_cast<const float*>([mAttributes.get() contents]) + old.mesh.firstAttribute;
+                input.mOldStride = old.mesh.attributeStride;
+                break;
+            }
+        }
         inputs.push_back(input);
     }
     if (!mScene.bake(fs, inputs, accelerator.getRecordCount(), cancelled)) {
@@ -502,6 +536,8 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     }
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
         !upload(mAttributes, mScene.mAttributes) || !upload(mInstances, instances)) return false;
+    for (size_t i = 0; i < baked.size(); ++i) baked[i].mesh = mScene.mMeshes[records[i]];
+    mBakedMeshes.swap(baked);
     // Shared memory: the GPU has its copy
     std::vector<native::Corner>().swap(mScene.mCorners);
     std::vector<float>().swap(mScene.mAttributes);
@@ -633,7 +669,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mLive[0], paths * sizeof(uint32_t));
         allocate(m.mLive[1], paths * sizeof(uint32_t));
         allocate(m.mCounts, 4 * sizeof(uint32_t));
-        allocate(m.mArguments, 3 * sizeof(uint32_t));
+        allocate(m.mArguments, 4 * sizeof(uint32_t));
         allocate(m.mPixels, pixels * sizeof(native::Pixel));
         allocate(m.mPixelList, pixels * 2 * sizeof(uint32_t));
         allocate(m.mLayerValues, std::max<size_t>(pixels * frame.layerFloats, 4) * sizeof(float));
@@ -663,8 +699,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
 
     @autoreleasepool {
         id<MTLCommandBuffer> waiting = nil;
+        auto* drop = static_cast<volatile uint32_t*>([m.mArguments.get() contents]) + 3;
+        *drop = 0;
         const auto finish = [&](id<MTLCommandBuffer> commands) {
             if (!commands) return true;
+            while (commands.status < MTLCommandBufferStatusCompleted && !*drop) {
+                if (cancelled()) *drop = 1;
+                else std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
             [commands waitUntilCompleted];
             const bool good = commands.status == MTLCommandBufferStatusCompleted;
             if (!good) {
@@ -684,7 +726,8 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             const uint32_t count = std::min<uint32_t>(batch, pixels.size() - begin);
             for (uint32_t sample = 0; sample < samples; ++sample) {
                 for (uint32_t split = 0; split < frame.splits; ++split) {
-                    if (cancelled()) {
+                    if (*drop || cancelled()) {
+                        *drop = 1;
                         finish(waiting);
                         return false;
                     }
@@ -741,7 +784,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                 }
             }
         }
-        if (!finish(waiting)) return false;
+        if (!finish(waiting) || *drop) return false;
     }
 
     const auto* results = static_cast<const native::Pixel*>([m.mPixels.get() contents]);

@@ -68,9 +68,17 @@ struct MetalGPUTriangleStructure
     MetalGPUTriangleStructure& operator=(const MetalGPUTriangleStructure&) = delete;
 
     static std::shared_ptr<MetalGPUTriangleStructure> find(const Key& key);
+    /// One in use with the same faces but other points, best one that can be moved
+    static std::shared_ptr<MetalGPUTriangleStructure> findShape(const Key& key);
+
+    /// Some points of the mesh the boxes were made for
+    static std::vector<float3> samplePoints(const float3* vertices, size_t count);
+    /// Whether the points are where the boxes still fit them: moved, but not turned or bent much
+    bool canMoveTo(const std::vector<float3>& points) const;
     static void add(const Key& key, const std::shared_ptr<MetalGPUTriangleStructure>& structure);
 
     const id<MTLAccelerationStructure> mAccel;
+    std::vector<float3> mPoints;    // empty if it cannot be moved
 };
 
 class MetalGPUTriMesh : public MetalGPUPrimitive
@@ -95,6 +103,7 @@ public:
 
     MetalGPUTriangleStructure::Key getKey() const;
     std::shared_ptr<MetalGPUTriangleStructure> mStructure;
+    std::vector<float3> mStructurePoints;      // for mStructure, while it is made
 };
 
 // Linear or BSpline round curves.  This is supported as a built-in type by Optix 7.1,

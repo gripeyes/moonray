@@ -272,7 +272,8 @@ createMetalAccel(id<MTLDevice> context,
                  bool compact,
                  id<MTLAccelerationStructure>* accelHandle,
                  id<MTLBuffer> tempBufferToFree,
-                 std::string* errorMsg)
+                 std::string* errorMsg,
+                 id<MTLAccelerationStructure> moved)
 {
     MTLAccelerationStructureSizes accelSizes = [context
                                                 accelerationStructureSizesWithDescriptor:input];
@@ -294,7 +295,8 @@ createMetalAccel(id<MTLDevice> context,
     id<MTLAccelerationStructure> accel_uncompressed = [context
                                                        newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
     [accel_uncompressed setLabel:[NSString stringWithFormat:@"%@ - Uncompressed", aLabel]];
-    id<MTLBuffer> scratchBuf = [context newBufferWithLength:accelSizes.buildScratchBufferSize
+    id<MTLBuffer> scratchBuf = [context newBufferWithLength:std::max<NSUInteger>(16,
+                                                    moved ? accelSizes.refitScratchBufferSize : accelSizes.buildScratchBufferSize)
                                                     options:MTLResourceStorageModePrivate];
     [scratchBuf setLabel:[NSString stringWithFormat:@"%@ - Scratch Buffer", aLabel]];
     id<MTLBuffer> sizeBuf = [context newBufferWithLength:8 options:MTLResourceStorageModeShared];
@@ -311,14 +313,24 @@ createMetalAccel(id<MTLDevice> context,
         *errorMsg = "Metal acceleration structure allocation or encoding failed";
         return false;
     }
-    [accelEnc buildAccelerationStructure:accel_uncompressed
-                              descriptor:input
-                           scratchBuffer:scratchBuf
-                     scratchBufferOffset:0];
-    [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
-                                             toBuffer:sizeBuf
-                                               offset:0
-                                         sizeDataType:MTLDataTypeULong];
+    if (moved) {
+        [accelEnc refitAccelerationStructure:moved
+                                  descriptor:input
+                                 destination:accel_uncompressed
+                               scratchBuffer:scratchBuf
+                         scratchBufferOffset:0];
+    } else {
+        [accelEnc buildAccelerationStructure:accel_uncompressed
+                                  descriptor:input
+                               scratchBuffer:scratchBuf
+                         scratchBufferOffset:0];
+    }
+    if (compact) {
+        [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
+                                                 toBuffer:sizeBuf
+                                                   offset:0
+                                             sizeDataType:MTLDataTypeULong];
+    }
     [accelEnc endEncoding];
     [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
         /* free temp resources */
@@ -335,6 +347,12 @@ createMetalAccel(id<MTLDevice> context,
         
         /* Compact the accel structure */
         uint64_t compressed_size = *(uint64_t*)sizeBuf.contents;
+        if (!compact) {
+            [sizeBuf release];
+            *accelHandle = accel_uncompressed;
+            structuresBuilding--;
+            return;
+        }
         [sizeBuf release];
         
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -395,10 +413,24 @@ createTrianglesGAS(id<MTLDevice> context,
     int accelIndex = 0;
     for (auto& tm : triMeshes) {
         
-        if (!enableMotionBlur && (tm->mStructure = MetalGPUTriangleStructure::find(tm->getKey()))) {
-            accels.push_back([tm->mStructure->mAccel retain]);
-            ++accelIndex;
-            continue;
+        bool edited = false;
+        std::shared_ptr<MetalGPUTriangleStructure> moved;
+        tm->mStructurePoints.clear();
+        if (!enableMotionBlur) {
+            const auto key = tm->getKey();
+            if ((tm->mStructure = MetalGPUTriangleStructure::find(key))) {
+                accels.push_back([tm->mStructure->mAccel retain]);
+                ++accelIndex;
+                continue;
+            }
+            // The next edit replaces it again, so making it small is not worth the wait
+            moved = MetalGPUTriangleStructure::findShape(key);
+            edited = moved != nullptr;
+            if (edited) {
+                tm->mStructurePoints = MetalGPUTriangleStructure::samplePoints(tm->mVertices.cpu_ptr(), tm->mNumVertices);
+                if (moved->canMoveTo(tm->mStructurePoints)) tm->mStructurePoints = moved->mPoints;
+                else moved = nullptr;
+            }
         }
         scene_rdl2::logging::Logger::info("GPU: Creating AccelStruct for GPUMesh: ", tm->mName.c_str());
         MTLAccelerationStructureGeometryDescriptor *geomDesc;
@@ -452,16 +484,18 @@ createTrianglesGAS(id<MTLDevice> context,
             accelDesc.motionEndBorderMode = MTLMotionBorderModeClamp;
             accelDesc.motionKeyframeCount = 2;
         }
+        if (edited) accelDesc.usage = MTLAccelerationStructureUsageRefit;
         accels.push_back(nil);
         if (!createMetalAccel(context,
                               queue,
                               structuresBuilding,
                               accelDesc,
                               @"GPUMesh: Accel Struct",
-                              true,
+                              !edited,
                               &accels[accelIndex++],
                               nil,
-                              errorMsg)) {
+                              errorMsg,
+                              moved ? moved->mAccel : nil)) {
             return false;
         }
     }

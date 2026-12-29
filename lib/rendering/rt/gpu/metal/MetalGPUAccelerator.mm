@@ -1654,7 +1654,7 @@ MetalGPUAccelerator::getNativeMeshes() const
             const MetalGPUTriMesh& mesh = *group->mTriMeshes[i];
             meshes.push_back({record, uint32_t(mesh.mIndices.count() / 3), &records[record].mData,
                               mesh.mAssignmentIds.cpu_ptr(), mesh.mIndices.cpu_ptr(),
-                              reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr())});
+                              reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr()), mesh.mStructure});
         }
     };
     add(mRootGroup);

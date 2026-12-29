@@ -170,6 +170,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
     for (size_t i = 0; i < mTriMeshes.size(); ++i) {
         if (mTriMeshes[i]->mStructure) continue;
         mTriMeshes[i]->mStructure = std::make_shared<MetalGPUTriangleStructure>(mTrianglesGAS[i]);
+        mTriMeshes[i]->mStructure->mPoints = std::move(mTriMeshes[i]->mStructurePoints);
         MetalGPUTriangleStructure::add(mTriMeshes[i]->getKey(), mTriMeshes[i]->mStructure);
     }
 
@@ -332,7 +333,7 @@ MetalGPUPrimitiveGroup::build(id<MTLDevice> device,
                             structuresBuilding,
                             accelDesc,
                             @"PrimGroup: Accel Struct",
-                            true,
+                            false,
                             &mTopLevelIAS,
                             instanceBuf,
                             errorMsg)) {

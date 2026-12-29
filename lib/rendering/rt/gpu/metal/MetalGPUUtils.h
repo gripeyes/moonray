@@ -65,7 +65,8 @@ createMetalAccel(id<MTLDevice> context,
                  bool compact,
                  id<MTLAccelerationStructure>* accelHandle,
                  id<MTLBuffer> tempBufferToFree,
-                 std::string* errorMsg);
+                 std::string* errorMsg,
+                 id<MTLAccelerationStructure> moved = nil);     // one to adjust instead of a new build
 
 // GAS == Geometry Acceleration Structure (a BVH)
 bool

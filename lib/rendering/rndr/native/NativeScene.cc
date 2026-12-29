@@ -1092,6 +1092,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         if (user->mPrimitive->hasAutobump()) refuse("bump added to missing detail");
         mMeshes[meshes[i].mRecord].firstCorner = uint32_t(corners);
         corners += 3ull * meshes[i].mTriangles;
+        if (meshes[i].mOldCorners) continue;
         for (uint32_t t = 0; t < meshes[i].mTriangles; t += runLength) {
             runs.push_back({i, t, min(t + runLength, meshes[i].mTriangles)});
         }
@@ -1107,6 +1108,12 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     std::atomic<bool> stopped{false};
     std::vector<std::atomic<bool>> varies(meshes.size());
     std::vector<float> firstValues(meshes.size() * floats);
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        const NativeMeshInput& mesh = meshes[i];
+        if (!mesh.mOldCorners) continue;
+        std::copy_n(mesh.mOldCorners, 3ull * mesh.mTriangles, &mCorners[mMeshes[mesh.mRecord].firstCorner]);
+        std::copy_n(mesh.mOldAttributes, floats, firstValues.data() + i * floats);
+    }
 
     const auto visit = [&](mcrt_common::ThreadLocalState* tls, const NativeMeshInput& mesh, uint32_t triangle,
                            int corner, const auto& use) {
@@ -1146,7 +1153,8 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     // What the first corner of each mesh says
     if (floats) {
         for (size_t i = 0; i < meshes.size(); ++i) {
-            varies[i] = false;
+            varies[i] = meshes[i].mOldStride != 0;
+            if (meshes[i].mOldCorners) continue;
             for (uint32_t t = 0; t < meshes[i].mTriangles && meshes[i].mUserData; ++t) {
                 if (meshes[i].mAssignments[t] < 0) continue;
                 visit(states[0], meshes[i], t, 0, [&](const shading::Intersection& isect, const Vec3f&) {
@@ -1199,6 +1207,9 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     for (size_t i = 0; i < meshes.size(); ++i) {
         if (!varies[i]) {
             std::copy_n(&firstValues[i * floats], floats, &mAttributes[mMeshes[meshes[i].mRecord].firstAttribute]);
+        } else if (meshes[i].mOldCorners) {
+            std::copy_n(meshes[i].mOldAttributes, 3ull * meshes[i].mTriangles * floats,
+                        &mAttributes[mMeshes[meshes[i].mRecord].firstAttribute]);
         }
     }
     return run([&](mcrt_common::ThreadLocalState* tls, const Run& r) {

@@ -94,6 +94,7 @@ public:
         const int* assignments;
         const unsigned* indices;
         const float* vertices;      // 4 floats each
+        std::shared_ptr<void> structure;    // the same one while the points are the same
     };
     bool waitUntilReady() const;    // false when the scene did not reach the GPU
     uint64_t getGeneration() const { return mGeneration; }  // changes with the geometry

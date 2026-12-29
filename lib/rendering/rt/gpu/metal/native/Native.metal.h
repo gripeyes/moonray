@@ -733,7 +733,8 @@ kernel void nativePrepare(device uint* counts [[buffer(0)]],
                           constant uint& filled [[buffer(2)]],
                           uint index [[thread_position_in_grid]])
 {
-    const uint count = counts[filled];
+    // The last argument is set by the CPU to drop a picture that is out of date
+    const uint count = *(volatile device uint*)(arguments + 3) ? 0 : counts[filled];
     arguments[0] = (count + 63) / 64;
     arguments[1] = arguments[2] = 1;
     counts[2] = count;

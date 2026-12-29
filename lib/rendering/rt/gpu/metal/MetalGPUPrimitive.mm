@@ -46,6 +46,39 @@ MetalGPUTriangleStructure::find(const Key& key)
     return it == sStructures.end() ? nullptr : it->second.lock();
 }
 
+std::shared_ptr<MetalGPUTriangleStructure>
+MetalGPUTriangleStructure::findShape(const Key& key)
+{
+    std::lock_guard<std::mutex> lock(sStructureMutex);
+    std::shared_ptr<MetalGPUTriangleStructure> found;
+    for (const auto& entry : sStructures) {
+        if (entry.first[0] != key[0] || entry.first[1] != key[1] || entry.first[3] != key[3]) continue;
+        const auto structure = entry.second.lock();
+        if (structure && (!found || !structure->mPoints.empty())) found = structure;
+    }
+    return found;
+}
+
+std::vector<float3>
+MetalGPUTriangleStructure::samplePoints(const float3* vertices, size_t count)
+{
+    std::vector<float3> points;
+    const size_t step = std::max<size_t>(1, count / 256);
+    for (size_t i = 0; i < count; i += step) points.push_back(vertices[i]);
+    return points;
+}
+
+bool
+MetalGPUTriangleStructure::canMoveTo(const std::vector<float3>& points) const
+{
+    if (mPoints.size() < 2 || points.size() != mPoints.size()) return false;
+    for (size_t i = 1; i < points.size(); ++i) {
+        const float3 was = mPoints[i] - mPoints[0], is = points[i] - points[0], change = is - was;
+        if (!(dot(change, change) <= .0025f * dot(was, was) + 1e-12f)) return false;
+    }
+    return true;
+}
+
 void
 MetalGPUTriangleStructure::add(const Key& key, const std::shared_ptr<MetalGPUTriangleStructure>& structure)
 {

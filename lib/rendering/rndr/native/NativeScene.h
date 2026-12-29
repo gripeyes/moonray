@@ -44,6 +44,10 @@ struct NativeMeshInput
     const int* mAssignments = nullptr;
     const unsigned* mIndices = nullptr;
     const float* mVertices = nullptr;       // 4 floats each
+    // From the last bake, when nothing about the mesh has changed
+    const native::Corner* mOldCorners = nullptr;
+    const float* mOldAttributes = nullptr;
+    uint32_t mOldStride = 0;
 };
 
 class NativeScene

@@ -36,6 +36,9 @@ class VolumeAssignmentTable;
 
 namespace rt {
 
+/// Changes each time the primitive is tessellated. 0 when that is not known.
+uint64_t getTessellationSerial(const geom::internal::Primitive* primitive);
+
 enum class ChangeFlag;
 
 typedef tbb::concurrent_unordered_map<geom::internal::Primitive *, std::atomic<unsigned int>> PrimitiveReferenceCountMap;

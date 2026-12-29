@@ -1,6 +1,8 @@
 // Copyright 2023-2024 DreamWorks Animation LLC and Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+#include <mutex>
+#include <unordered_map>
 #include <scene_rdl2/render/util/GetEnv.h>
 #include <moonray/rendering/geom/prim/NamedPrimitive.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
@@ -48,6 +50,28 @@
 
 namespace moonray {
 namespace rt {
+
+namespace {
+std::mutex sSerialMutex;
+std::unordered_map<const geom::internal::Primitive*, uint64_t> sSerials;
+
+void
+noteTessellated(const geom::internal::Primitive* primitive)
+{
+    static uint64_t last = 0;
+    std::lock_guard<std::mutex> lock(sSerialMutex);
+    if (sSerials.size() > 100000) sSerials.clear();     // most of them are long gone
+    sSerials[primitive] = ++last;
+}
+} // anonymous namespace
+
+uint64_t
+getTessellationSerial(const geom::internal::Primitive* primitive)
+{
+    std::lock_guard<std::mutex> lock(sSerialMutex);
+    const auto it = sSerials.find(primitive);
+    return it == sSerials.end() ? 0 : it->second;
+}
 
 using namespace scene_rdl2::math;
 using namespace scene_rdl2::util;
@@ -975,6 +999,7 @@ GeometryManager::bakeGeometry(scene_rdl2::rdl2::Layer* layer,
                                                                 mVolumeAssignmentTable.get());
 
                 geom::internal::TessellationStats tessStats;
+                noteTessellated(prim);
                 prim->tessellate(params, tessStats);
 
                 // Bake the density map of a volume shader bound to this primitive. This is more
@@ -1497,6 +1522,7 @@ GeometryManager::tessellate(scene_rdl2::rdl2::Layer* layer,
                                                                     fastGeomUpdate,
                                                                     /* isBaking = */ false,
                                                                     mVolumeAssignmentTable.get());
+                noteTessellated(prim);
                 prim->tessellate(tessParams, tessStats);
 
                 // Bake the density map of a volume shader bound to this primitive. This is more
