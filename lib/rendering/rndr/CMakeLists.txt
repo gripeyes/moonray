@@ -68,6 +68,8 @@ if (MOONRAY_USE_METAL)
     )
     target_compile_definitions(${component} PRIVATE MOONRAY_USE_METAL=1)
     target_link_libraries(${component} PUBLIC Metal::Metal)
+    target_link_libraries(${component} PRIVATE ${PROJECT_NAME}::common_noise)
+    target_include_directories(${component} PRIVATE "${PROJECT_BINARY_DIR}/lib/common/noise")
 endif()
 
 set(MOONRAY_EXEC_MODE_DEFAULT "AUTO" CACHE STRING "MoonRay's default execution mode")

@@ -206,14 +206,20 @@ bool
 NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerator, bool interactive)
 {
     // Scenes do not pay for what their materials and lights do not use
-    mWanted = mScene.features();
-    const bool same = mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
+    // A different intersection signature can never reuse the previous
+    // pipeline, even when its material specialization is a superset.
+    constexpr uint32_t moving = 3u << 30;
+    const uint32_t signature = accelerator.nativeMotion() << 30;
+    static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
+    const uint32_t full = native::FEATURE_ALL | signature;
+    mWanted = mScene.features() | signature | (mScene.mFrame.analytic ? native::FEATURE_ANALYTIC : 0);
+    const bool same = (mFeatures & moving) == signature && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
     if (same) takeMade();
     if (same && mFeatures == mWanted) return true;
     if (same && (mFeatures & mWanted) == mWanted && mMaking && mMaking->features == mWanted) return true;
 
     std::string error;
-    const auto maker = accelerator.getNativePipelineMaker("nativeStep", &error);
+    const auto maker = accelerator.getNativePipelineMaker(steps[accelerator.nativeMotion()], &error);
     if (!maker) return fail(error);
     const auto use = [&](uint32_t features, bool onlySaved) {
         id<MTLComputePipelineState> step = nil;
@@ -247,14 +253,14 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     }
 
     if (use(mWanted, true)) return true;
-    if ((same && (mFeatures & mWanted) == mWanted) || use(native::FEATURE_ALL, true)) {
+    if ((same && (mFeatures & mWanted) == mWanted) || use(full, true)) {
         make(mWanted, maker);
         return true;
     }
     Logger::info("Native Metal: making the GPU programs. This takes a while the first time in a new version.");
     if (!use(mWanted, false)) return fail(error);
     // The next edit may use more
-    if (interactive && mWanted != native::FEATURE_ALL) make(native::FEATURE_ALL, maker);
+    if (interactive && mWanted != full) make(full, maker);
     return true;
 }
 
@@ -597,8 +603,9 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
         input.mAssignments = mesh.assignments;
         input.mIndices = mesh.indices;
         input.mVertices = mesh.vertices;
+        input.mKeyStride = mesh.data->mMeshVertexKeyStride;
         const auto* user = static_cast<const geom::internal::BVHUserData*>(input.mUserData);
-        const uint64_t serial = user && mesh.structure ? rt::getTessellationSerial(user->mPrimitive) : 0;
+        const uint64_t serial = user && mesh.structure && !input.mKeyStride ? rt::getTessellationSerial(user->mPrimitive) : 0;
         if (serial) {
             const size_t assignments = std::hash<std::string_view>()(
                 { reinterpret_cast<const char*>(mesh.assignments), mesh.triangles * sizeof(int) });
@@ -622,7 +629,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     for (uint32_t i = 0; i < instances.size(); ++i) {
         auto& instance = instances[i];
         accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, mScene.mAttributeKeys,
-                                    mScene.mAttributes, instance.firstOverride);
+                                    mScene.mAttributes, instance.firstOverride, instance.motion, instance.keyCount);
         if (mScene.mAttributes.size() >= ~0u) return stop("too many instance attributes");
     }
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
@@ -699,8 +706,12 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("reading the scene");
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
-        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys);
+        bool analytic = false;
+        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
+            m.mScene.mFrame.maxPresence != 0, m.mScene.mFrame.motionOutput, analytic);
+        m.mScene.mFrame.analytic = analytic;
         if (!obstacle.empty()) return m.stop(obstacle);
+        m.mScene.mFrame.geometryMotion = accelerator.nativeMotion();
         if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;
         step("programs");
         if (!m.loadTextures(cancelled)) return false;

@@ -49,9 +49,9 @@ Perlin::Perlin(const int seed,
 void
 Perlin::buildPerlinTables(const int tableSize, const bool fourD)
 {
-    mGradientsX.reserve(tableSize);
-    mGradientsY.reserve(tableSize);
-    mGradientsZ.reserve(tableSize);
+    mGradientsX.resize(tableSize);
+    mGradientsY.resize(tableSize);
+    mGradientsZ.resize(tableSize);
 
     if (!fourD) {
         for (int i = 0; i < tableSize; ++i) {
@@ -67,7 +67,7 @@ Perlin::buildPerlinTables(const int tableSize, const bool fourD)
             mGradientsZ[i] = v.z;
         }
     } else {
-        mGradientsW.reserve(tableSize);
+        mGradientsW.resize(tableSize);
         for (int i = 0; i < tableSize; ++i) {
             Vec4f v;
             do {

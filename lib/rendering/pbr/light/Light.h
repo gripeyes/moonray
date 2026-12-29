@@ -60,6 +60,7 @@ public:
 
     // Called during render prep, never while a worker is reading the CDF.
     void updateIes(bool invalidate);
+    const float* getIesData() const { return mIesData; }
 
     /// HUD validation and type casting
     static uint32_t hudValidation(bool verbose) {

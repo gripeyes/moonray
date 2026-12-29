@@ -35,7 +35,10 @@ enum MapFlags
     MAP_END        = 1 << 1,
     MAP_AVERAGE    = 1 << 2,
     MAP_UNIT_CLAMP = 1 << 3,
-    MAP_MIX_CLAMP  = 1 << 4
+    MAP_MIX_CLAMP  = 1 << 4,
+    MAP_NOISE_RGB  = 1 << 5,
+    MAP_NOISE_INVERT = 1 << 6,
+    MAP_NOISE_SMOOTH = 1 << 7
 };
 
 enum MapOperation : uint
@@ -45,8 +48,47 @@ enum MapOperation : uint
     MAP_CONTRAST, MAP_HUE, MAP_TMI,
     MAP_ADD, MAP_SUBTRACT, MAP_MULTIPLY, MAP_DIVIDE, MAP_POWER,
     MAP_OP_DIVIDE, MAP_OP_POWER, MAP_MINIMUM, MAP_MAXIMUM,
-    MAP_ABS, MAP_FLOOR, MAP_CEIL, MAP_MODULO, MAP_FRACTION
+    MAP_ABS, MAP_FLOOR, MAP_CEIL, MAP_MODULO, MAP_FRACTION,
+    MAP_CROSS, MAP_DOT, MAP_NORMALIZE, MAP_OVERLAY, MAP_SCREEN,
+    MAP_OP_MODULO, MAP_LENGTH, MAP_SINE, MAP_COSINE, MAP_ROUND,
+    MAP_ACOS, MAP_LT, MAP_LE, MAP_GT, MAP_GE,
+    MAP_EQ, MAP_NE, MAP_AND, MAP_OR, MAP_NOT,
+    MAP_XOR, MAP_SHL, MAP_SHR, MAP_BIT_AND, MAP_BIT_OR,
+    MAP_VECTOR_EQ, MAP_VECTOR_NE,
+    MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE
 };
+
+// RampMap types and interpolation modes follow RampControl.isph.
+enum MapRampType
+{
+    RAMP_V, RAMP_U, RAMP_DIAGONAL, RAMP_RADIAL, RAMP_CIRCULAR, RAMP_BOX, RAMP_U_TIMES_V,
+    RAMP_FOUR_CORNER, RAMP_INPUT
+};
+enum MapRampInterpolation
+{
+    RAMP_STEP, RAMP_LINEAR, RAMP_EXPONENTIAL_UP, RAMP_EXPONENTIAL_DOWN, RAMP_SMOOTH,
+    RAMP_CATMULL_ROM, RAMP_MONOTONE_CUBIC
+};
+enum MapRampSpace { RAMP_RENDER = 0, RAMP_TEXTURE = 6, RAMP_EXPLICIT = 7 };
+enum MapRampParameter
+{
+    RAMP_REPEAT_X, RAMP_REPEAT_Y, RAMP_WAVE_X, RAMP_WAVE_Y, RAMP_CLAMP, RAMP_FIRST_POINT
+};
+enum MapRampPoint
+{
+    RAMP_POSITION, RAMP_RED, RAMP_GREEN, RAMP_BLUE, RAMP_INTERPOLATION,
+    RAMP_SLOPE_RED, RAMP_SLOPE_GREEN, RAMP_SLOPE_BLUE, RAMP_POINT_SIZE
+};
+
+// NoiseMap_v2 coordinates and parameters in Frame::curves.
+enum MapNoiseSpace { NOISE_RENDER = 0, NOISE_TEXTURE = 6, NOISE_INPUT = 7 };
+enum MapNoiseParameter
+{
+    NOISE_BASIS_X = 0, NOISE_BASIS_Y = 3, NOISE_BASIS_Z = 6, NOISE_TRANSLATE = 9,
+    NOISE_FREQUENCY = 12, NOISE_LEVEL, NOISE_PERSISTENCE, NOISE_LACUNARITY,
+    NOISE_DISTORTION, NOISE_BIAS, NOISE_GAIN, NOISE_FIRST_TABLE
+};
+enum { kNoiseTableSize = 2048, kNoiseEntry = 4, kNoiseMaxLevels = 32 };
 
 // Operands refer to preceding instructions in the same postorder program.
 struct MapInstruction
@@ -60,6 +102,7 @@ struct MapInstruction
     int colorB;
     uint flags;
     MapOperation operation;
+    int lowerInput, upperInput; // optional bound blend thresholds
 };
 
 // What the materials of a scene use. The GPU program leaves the rest out.
@@ -76,7 +119,17 @@ enum Features
     FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
     FEATURE_MAP_PROGRAMS    = 1 << 9,   // procedural maps on material slots
     FEATURE_MATERIAL_AOV    = 1 << 10,
-    FEATURE_ALL             = (1 << 11) - 1
+    FEATURE_LEGACY_LAYERS   = 1 << 11,
+    FEATURE_SPATIAL_GRAPH   = 1 << 12,
+    FEATURE_LOBE_LIGHT_SETS  = 1 << 13,
+    FEATURE_MAP_NOISE       = 1 << 14,
+    FEATURE_MATERIAL_SIDES  = 1 << 15,
+    FEATURE_MAP_RAMP        = 1 << 16,
+    FEATURE_COAT_RETURNS    = 1 << 17,
+    FEATURE_FLAKES          = 1 << 18,
+    FEATURE_PIGMENT         = 1 << 19,
+    FEATURE_ANALYTIC        = 1 << 20,
+    FEATURE_ALL             = (1 << 21) - 1
 };
 
 enum MaterialFlags
@@ -103,7 +156,17 @@ enum MaterialFlags
     MATERIAL_OPACITY        = 1 << 20,  // transmission holds its opposite
     MATERIAL_POROUS         = 1 << 21,  // with MATERIAL_EON, whose layering it shares
     MATERIAL_DIRECTIONAL_NORMAL = 1 << 22,
-    MATERIAL_WALK_INTERIOR = 1 << 23
+    MATERIAL_WALK_INTERIOR = 1 << 23,
+    MATERIAL_WALK_SPATIAL = 1 << 24,
+    MATERIAL_DWA_EMISSION = 1 << 25,
+    MATERIAL_COAT_DARKEN = 1 << 26,
+    MATERIAL_COAT_ROUGHEN = 1 << 27,
+    MATERIAL_COAT_RETURNS = 1 << 28,
+    MATERIAL_PIGMENT = 1 << 29
+};
+
+enum {
+    kSidedUniformFlags = MATERIAL_THIN | MATERIAL_BECKMANN | MATERIAL_BECKMANN_COAT | MATERIAL_BENDING_COAT
 };
 
 enum {
@@ -135,6 +198,8 @@ struct Material
     Slot fuzz;
     Slot fuzzColor;
     Slot fuzzRoughness;
+    Slot fuzzDensity, fuzzThreadAngle;
+    uint fuzzStructure;
     Slot transmission;
     Slot transmissionColor;
     Slot transmissionRoughness;
@@ -167,6 +232,8 @@ struct Material
     Slot filmThickness;         // in nanometres
     float tangentX, tangentY;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
+    uint diffuseLightSet, specularLightSet; // one plus the membership mask offset in Frame::lightLists
+    int frontMaterial, backMaterial;       // one-based indices for two-sided selection, zero for a leaf
 };
 
 // The physical layers of a material, outside to inside
@@ -181,8 +248,10 @@ struct PhysicalLayers
         int particles;          // 0 grains, 1 flakes, 2 threads
         int pad0, pad1, pad2;
     } layer[kPhysicalLayers];
-    int metal;                  // the base is metal, else pigment
-    int pad0, pad1, pad2;
+    uint accurate;             // request the layer walk when the base and optical depth permit
+    uint mayUseFlux;           // scene specialization must retain the column solver
+    uint complexBase;
+    uint pad2;
 };
 
 // Where the energy tables start in Frame::tables
@@ -202,6 +271,7 @@ enum TableOffsets
 
 struct Texture
 {
+    NativeVec3 saturation, contrast;
     NativeVec3 gain;
     float rotationSin;
     NativeVec3 offset;
@@ -225,6 +295,9 @@ enum TextureFlags
     TEXTURE_ALPHA_ONLY  = 1 << 2,
     TEXTURE_ONE_CHANNEL = 1 << 3,   // of the number in bits 8 and 9
     TEXTURE_DECODED     = 1 << 4,   // a normal map whose gain and offset make vectors
+    TEXTURE_ORIENT_NORMAL = 1 << 5, // ImageNormalMap with turned or mirrored bumps
+    TEXTURE_SATURATION = 1 << 6,
+    TEXTURE_CONTRAST = 1 << 7,
     TEXTURE_CHANNEL_SHIFT = 8
 };
 
@@ -260,6 +333,7 @@ struct Light
     int image;                  // tile table index of the emission image
     int distribution;           // first entry in the distribution table
     int imageWidth, imageHeight;
+    uint ies;                   // 1 + LM-63 table offset, or zero
     uint falloff;               // curve of a spot light, as in FalloffCurve
     float focalDistance, focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;
@@ -321,7 +395,7 @@ struct Mesh
     uint firstCorner;
     uint firstAttribute;
     uint attributeStride;       // floats per corner, 0 when the mesh has one value
-    uint flags;
+    uint cornerStride;          // second normal and UV key for deforming meshes, otherwise zero
 };
 
 // Which material and lights a layer assignment uses
@@ -337,13 +411,14 @@ struct InstanceTransform
 {
     float rows[12];             // 3 rows of 4, instance to parent
     float shadowEpsilon;        // negative when no override is present
+    uint motion, keyCount;      // row keys in frame.attributes, zero count for static instances
     uint firstOverride;         // one-based offset into frame.attributes, zero if absent
 };
 
 enum LayerSource
 {
     LAYER_BEAUTY, LAYER_ALPHA, LAYER_POSITION, LAYER_WORLD_POSITION,
-    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
+    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_DPDS, LAYER_DPDT, LAYER_MOTION, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
     LAYER_ZERO,
     LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
 };
@@ -386,6 +461,11 @@ struct Frame
     NativeVec3 viewX;     float farPlane;
     NativeVec3 viewY;     uint cameraFlags;
     NativeVec3 viewZ;     uint maxPresence;     // cutouts in a row, 0 when nothing is cut out
+    NativeVec3 cameraRotation; float cameraCos;
+    NativeVec3 cameraShift; float shutterBias;
+    NativeVec3 inverseShift; float shutterDuration;
+    float projection[12]; // screen x, y and homogeneous denominator
+    uint motionOutput, geometryMotion, analytic;
     float cameraToWorld[12];    // render to world, 3 rows of 4
 
     uint width, height;         // of the rendered region
@@ -430,7 +510,7 @@ struct Frame
     NATIVE_PTR(Layer) layers;
     NATIVE_PTR(float) tables;   // of TableOffsets
     NATIVE_PTR(LightFilter) filters;
-    NATIVE_PTR(float) curves;   // of light filters and metals
+    NATIVE_PTR(float) curves;   // light filter, film, transform and noise data
     NATIVE_PTR(PhysicalLayers) physicalLayers;
 };
 
@@ -442,6 +522,9 @@ struct Wave
     uint sample;
     uint split;
 };
+
+// Same inherited-set limit as the CPU's Rdl2LightSetList.
+enum { kParentLightSets = 8 };
 
 struct Path
 {
@@ -457,8 +540,11 @@ struct Path
     uint sample;                                // sequence number
     uint shadowReceiver;
     float tMin;
+    float time;
     NativeVec3 lightPathScale;  // share of the throughput that is of the lobes in lightPath
     uint lightPath;             // state
+    uint lobeLightSet;          // the previous lobe, tested in addition to the inherited sets
+    uint parentLightSets[kParentLightSets];
 };
 
 enum PathFlags
@@ -484,6 +570,7 @@ struct Walk
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
     float shadowEpsilon;
+    float entryS, entryT, entryWidthS, entryWidthT;
     NativeVec3 interiorColor;
     NativeVec3 fiber;
     float density;

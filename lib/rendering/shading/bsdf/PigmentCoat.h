@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#ifdef __METAL_VERSION__
+#define PIGMENT_REF thread
+#else
+#define PIGMENT_REF
+#endif
+
 #ifdef ISPC
 #define COAT_MATH(f) f
 #define COAT_CONST static const uniform float
 #define COAT_INDEX uniform int
+#elif defined(__METAL_VERSION__)
+namespace moonray {
+namespace shading {
+#define COAT_MATH(f) metal::f
+#define COAT_CONST const float
+#define COAT_INDEX int
 #else
 #include <cmath>
 namespace moonray {
@@ -90,8 +102,8 @@ pigmentBand(float n, float b, float color, float thickness)
 }
 
 static inline float
-pigmentResponse(const PigmentBand &band, float b, float coverage,
-                const CoatRay &outRay, const CoatRay &inRay, bool integrated)
+pigmentResponse(PIGMENT_REF const PigmentBand &band, float b, float coverage,
+                PIGMENT_REF const CoatRay &outRay, PIGMENT_REF const CoatRay &inRay, bool integrated)
 {
     const float ti = integrated ? band.escape :
         inRay.transmission * coatBeer(band.depth, inRay.cosine);
@@ -106,3 +118,4 @@ pigmentResponse(const PigmentBand &band, float b, float coverage,
 #undef COAT_MATH
 #undef COAT_CONST
 #undef COAT_INDEX
+#undef PIGMENT_REF

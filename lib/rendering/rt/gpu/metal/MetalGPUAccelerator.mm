@@ -594,6 +594,9 @@ MetalGPUBVHBuilder::createPoints(const geom::internal::Points& geomPoints)
     mParentGroup->mCustomPrimitives.push_back(gpuPoints);
 
     gpuPoints->mVisibility = resolveVisibilityMask(geomPoints);
+    gpuPoints->mExplicitFrame = geomPoints.hasAttribute(shading::StandardAttributes::sExplicitShading) ||
+                                geomPoints.hasAttribute(shading::StandardAttributes::sSt) ||
+                                geomPoints.hasAttribute(shading::StandardAttributes::sUv);
     gpuPoints->mGeomID = geomPoints.mEmbreeGeomID;
     gpuPoints->mUserData = reinterpret_cast<intptr_t>(geomPoints.mEmbreeUserData);
     gpuPoints->mVolume = geomPoints.hasVolumeAssignment(mLayer);
@@ -1625,7 +1628,8 @@ static const auto& nativeInstanceKeys()
 
 void
 MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon,
-                    const std::vector<int>& keys, std::vector<float>& values, uint32_t& first) const
+                    const std::vector<int>& keys, std::vector<float>& values, uint32_t& first,
+                    uint32_t& motion, uint32_t& keyCount) const
 {
     const MetalGPUInstance* instance = record < mInstanceByUserID.size() ? mInstanceByUserID[record] : nullptr;
     const auto* attrs = instance ? instance->mInstance->getAttributes() : nullptr;
@@ -1655,12 +1659,25 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 };
                 using namespace scene_rdl2::rdl2;
                 switch (key.getType()) {
+                case TYPE_INT: append(float(attrs->getAttribute(shading::TypedAttributeKey<int>(key)))); break;
                 case TYPE_FLOAT: append(attrs->getAttribute(shading::TypedAttributeKey<float>(key))); break;
                 case TYPE_VEC2F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec2f>(key))); break;
                 case TYPE_VEC3F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec3f>(key))); break;
                 case TYPE_RGB: append(attrs->getAttribute(shading::TypedAttributeKey<Rgb>(key))); break;
                 default: break;
                 }
+            }
+        }
+    }
+    // Use the very same motion keys and time intervals as the Metal IAS.
+    motion = keyCount = 0;
+    if (instance && instance->mHasMotionBlur) {
+        motion = uint32_t(values.size());
+        keyCount = MetalGPUInstance::sNumMotionKeys;
+        for (uint32_t i = 0; i < keyCount; ++i) {
+            const auto& key = instance->mXforms[i];
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 4; ++c) values.push_back(key.m[r][c]);
             }
         }
     }
@@ -1681,15 +1698,15 @@ MetalGPUAccelerator::waitUntilReady() const
 }
 
 std::string
-MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes) const
+MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes, bool presence,
+                                           bool motionOutput, bool& analytic) const
 {
     if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
-    if (mHasMotionBlur) return "motion blur";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
     for (int index : attributes) {
         const shading::AttributeKey key(index);
         using namespace scene_rdl2::rdl2;
-        if (key.getType() != TYPE_FLOAT && key.getType() != TYPE_VEC2F &&
+        if (key.getType() != TYPE_INT && key.getType() != TYPE_FLOAT && key.getType() != TYPE_VEC2F &&
             key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB) return "unsupported attribute type";
         if (std::none_of(accepted.begin(), accepted.end(), [index](const auto& k) { return k.getIndex() == index; }))
             accepted.push_back(key);
@@ -1697,7 +1714,16 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes) cons
     const auto check = [&](const MetalGPUPrimitiveGroup* group) -> std::string {
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
-            return custom->mVolume ? "volumes" : "points, spheres or boxes";
+            if (custom->mVolume) return "volumes";
+            if (!attributes.empty()) return "primitive attributes on analytic surfaces";
+            if (presence) return "presence shadows on analytic surfaces";
+            if (motionOutput && mHasMotionBlur) return "motion vectors on moving analytic surfaces";
+            if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
+                if (points->mExplicitFrame) return "authored point coordinates or shading frame";
+            } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
+                return "unsupported procedural primitive";
+            }
+            analytic = true;
         }
         if (group->mHasVdb) return "volumes";
         for (const auto* instance : group->mInstances) {
@@ -1721,9 +1747,11 @@ MetalGPUAccelerator::getNativeMeshes() const
     std::vector<NativeMesh> meshes;
     const HitGroupRecord* records = mHitGroupRecordBuf.cpu_ptr();
     const auto add = [&](const MetalGPUPrimitiveGroup* group) {
-        for (size_t i = 0; i < group->mTriMeshes.size(); ++i) {
+        // Preserve the record order used by MetalGPUPrimitiveGroup.
+        const size_t fixed = group->mTriMeshes.size();
+        for (size_t i = 0; i < fixed + group->mTriMeshesMB.size(); ++i) {
             const uint32_t record = group->mAccelStructBaseID + i;
-            const MetalGPUTriMesh& mesh = *group->mTriMeshes[i];
+            const MetalGPUTriMesh& mesh = *(i < fixed ? group->mTriMeshes[i] : group->mTriMeshesMB[i - fixed]);
             meshes.push_back({record, uint32_t(mesh.mIndices.count() / 3), &records[record].mData,
                               mesh.mAssignmentIds.cpu_ptr(), mesh.mIndices.cpu_ptr(),
                               reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr()), mesh.mStructure});

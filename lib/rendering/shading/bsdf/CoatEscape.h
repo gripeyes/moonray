@@ -9,6 +9,11 @@
 #ifdef ISPC
 #define ESCAPE_MATH(f) f
 static const uniform unsigned int32 sCoatEscape[] = {
+#elif defined(__METAL_VERSION__)
+namespace moonray {
+namespace shading {
+#define ESCAPE_MATH(f) metal::f
+constant uint sCoatEscape[] = {
 #else
 #include <algorithm>
 #include <cmath>

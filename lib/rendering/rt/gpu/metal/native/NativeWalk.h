@@ -62,6 +62,18 @@ inline Medium makeMedium(const device Frame& frame, const device Material& mater
     return m;
 }
 
+inline float3 walkAxis(const device Frame& frame, const device Tile* tiles,
+                       const device Material& material, const device Assignment& assignment,
+                       thread const GraphContext& ctx)
+{
+    const float3 axis = evaluate(frame, tiles, material.fiberDirection, ctx);
+    const device float* t = frame.curves + assignment.fiberTransform;
+    const float3 v = axis.x * float3(t[0], t[1], t[2]) + axis.y * float3(t[3], t[4], t[5])
+                   + axis.z * float3(t[6], t[7], t[8]);
+    const float len = length(v);
+    return isfinite(len) && len > 1e-12f ? v / len : float3(0.f, 1.f, 0.f);
+}
+
 inline Random walkRandom(const device Path& path, uint2 coordinates, const device Frame& frame, uint flight)
 {
     const uint depth = path.depths & 255u;
@@ -86,13 +98,14 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
     const bool interior = material.flags & MATERIAL_WALK_INTERIOR;
     const bool aligned = material.fiberRoughness > 0.f;
     shading::Microflake fibers;
-    if (interior) {
+    const bool spatial = kSpatialGraph && (material.flags & MATERIAL_WALK_SPATIAL);
+    if (aligned) medium.sigma *= material.fiberExtinction;
+    if (interior && !spatial) {
         // Extinction uses the entry colour. Only a real collision sees the
         // interior albedo. A null collision keeps its direction and weight.
         medium.albedo = makeMedium(frame, material, float3(walk.color) * float3(walk.interiorColor),
                                    float3(walk.distance)).albedo;
         if (aligned) {
-            medium.sigma *= material.fiberExtinction;
             shading::microflakeInit(fibers, true, walk.fiber.x, walk.fiber.y, walk.fiber.z,
                                     material.fiberRoughness, 0.f);
         }
@@ -158,10 +171,29 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
         if (!(pdf > 0.f)) return false;
         if (interior) {
             throughput *= density / pdf;
-            float local = walk.density;
+            GraphContext collision = {};
+            float local;
+            if (spatial) {
+                collision.position = position;
+                collision.st = float2(walk.entryS, walk.entryT);
+                collision.footprint = float2(walk.entryWidthS, walk.entryWidthT);
+                const float rho = average(evaluate(frame, tiles, material.walkDensity, collision));
+                local = isfinite(rho) ? saturate(rho) : 0.f;
+                if (aligned) {
+                    const float3 v = walkAxis(frame, tiles, material, frame.assignments[path.shadowReceiver], collision);
+                    shading::microflakeInit(fibers, true, v.x, v.y, v.z, material.fiberRoughness, 0.f);
+                }
+            } else {
+                local = walk.density;
+            }
             if (aligned) local *= shading::microflakeArea(fibers, direction.x, direction.y, direction.z);
             if (random.pair().x >= local) continue;
-            throughput *= medium.albedo;
+            if (spatial) {
+                const float3 tint = evaluate(frame, tiles, material.walkColor, collision);
+                throughput *= makeMedium(frame, material, float3(walk.color) * tint, float3(walk.distance)).albedo;
+            } else {
+                throughput *= medium.albedo;
+            }
             if (aligned) {
                 const float2 phase = random.pair();
                 float x, y, z;
