@@ -73,6 +73,7 @@ struct NativeRenderer::Impl
 {
     std::string mObstacle;
     bool mFailed = false;
+    std::string mSteps;                 // time of each preparation step
     double mPrepSeconds = 0;
 
     id<MTLDevice> mDevice = nil;                // the accelerator's
@@ -504,7 +505,7 @@ NativeRenderer::getSummary() const
                              &mImpl->mLayerValues, &mImpl->mDistributions }) bytes += [b->get() length];
     size_t images = 0;
     for (const auto& tile : mImpl->mTiles) images += tile.second.mTexture.get().allocatedSize;
-    return logging_util::buildString("prepared in ", int(mImpl->mPrepSeconds * 1000), " ms, ",
+    return logging_util::buildString("prepared in ", int(mImpl->mPrepSeconds * 1000), " ms", mImpl->mSteps, ", ",
                                          bytes >> 20, " MB for the scene and paths, ", images >> 20, " MB of images");
 }
 
@@ -515,6 +516,14 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
     m.mObstacle.clear();
     if (m.mFailed) return m.stop("an earlier GPU error");
     const double start = scene_rdl2::util::getSeconds();
+    double last = start;
+    m.mSteps.clear();
+    const auto step = [&](const char* name) {
+        const double now = scene_rdl2::util::getSeconds();
+        const int ms = int((now - last) * 1000);
+        if (ms) m.mSteps += logging_util::buildString(m.mSteps.empty() ? " (" : ", ", name, " ", ms);
+        last = now;
+    };
     @autoreleasepool {
         const rt::MetalGPUAccelerator& accelerator = *fs.mGPUAccel->metal();
         if (!m.mScene.update(fs)) {
@@ -522,12 +531,19 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             for (const auto& what : m.mScene.mObstacles) all += (all.empty() ? "" : ", ") + what;
             return m.stop(all);
         }
+        step("reading the scene");
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
+        step("ray structure");
         const std::string obstacle = accelerator.findNativeObstacle();
         if (!obstacle.empty()) return m.stop(obstacle);
         if (!m.preparePipelines(accelerator)) return false;
-        if (!m.loadTextures(cancelled) || !m.prepareGeometry(fs, accelerator, cancelled)) return false;
+        step("programs");
+        if (!m.loadTextures(cancelled)) return false;
+        step("images");
+        if (!m.prepareGeometry(fs, accelerator, cancelled)) return false;
+        step("meshes");
         m.loadLightImages();
+        step("light images");
 
         m.mTileTable = Buffer([m.mDevice newBufferWithLength:std::max<size_t>(m.mTileOrder.size(), 2) * 8
                                                      options:MTLResourceStorageModeShared]);
@@ -579,6 +595,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             if (!b->get()) return m.fail("not enough GPU memory");
         }
     }
+    step("buffers");
+    if (!m.mSteps.empty()) m.mSteps += ")";
     m.mPrepSeconds = scene_rdl2::util::getSeconds() - start;
     return true;
 }

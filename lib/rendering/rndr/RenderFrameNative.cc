@@ -21,13 +21,13 @@ namespace rndr {
 
 namespace {
 
-// How long the GPU may work before the picture is refreshed
 mcrt_common::ThreadLocalState*
 getPrimaryTLS()
 {
     return mcrt_common::getTLSList();
 }
 
+// How long the GPU may work before the picture is refreshed
 constexpr double sEarlyPassSeconds = .2, sLatePassSeconds = 1., sEarlyFrameSeconds = 3.;
 
 } // anonymous namespace
@@ -42,7 +42,7 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
     const auto cancelled = [primary] { return primary->isCanceled(); };
 
     // Every frame shows something, as in the other modes
-    primary->mCurrentPassIdx = 0;
+    primary->enableCancellation(fs.mRenderMode != RenderMode::BATCH);
     bool begun = false;
     try {
         begun = native.begin(fs, cancelled);
@@ -82,6 +82,36 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
         }
     }
 
+    const auto countProgress = [driver](size_t rendered) {
+        // The progress bar counts in passes of the tile queue
+        for (size_t pass = 0; pass < driver->mTileWorkQueue.getNumPasses() && rendered; ++pass) {
+            const size_t part = std::min(driver->mSamplesPerPass[pass] - driver->mPrimaryRaysSubmitted[pass], rendered);
+            driver->mPrimaryRaysSubmitted[pass] += part;
+            rendered -= part;
+        }
+    };
+
+    // A few pixels of each tile first, the display fills the gaps. Together
+    // these passes are the first sample of every pixel.
+    std::vector<std::vector<NativeRenderer::Pixel>> coarse;
+    if (fs.mRenderMode != RenderMode::BATCH) {
+        constexpr unsigned sEnds[] = {4, 16, 64};
+        unsigned begin = 0;
+        for (const unsigned end : sEnds) {
+            coarse.emplace_back();
+            for (size_t i = 0; i < tiles.size(); ++i) {
+                for (unsigned p = begin; p < end; ++p) {
+                    const unsigned place = Film::getPixelFillOrder(i, p);
+                    const unsigned x = (tiles[i].mMinX & ~7u) + (place & 7), y = (tiles[i].mMinY & ~7u) + (place >> 3);
+                    if (x >= tiles[i].mMinX && x < tiles[i].mMaxX && y >= tiles[i].mMinY && y < tiles[i].mMaxY) {
+                        coarse.back().push_back({x, y, 0});
+                    }
+                }
+            }
+            begin = end;
+        }
+    }
+
     double secondsPerSample = 0.;       // for one pixel
     const double start = scene_rdl2::util::getSeconds();
     unsigned done = 0;                  // samples of the pixels that are still active
@@ -97,7 +127,25 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
         samples = std::min(samples, (done < uniform ? uniform : most) - done);
 
         const double before = scene_rdl2::util::getSeconds();
-        if (!native.renderPass(fs, film, pixels, samples, cancelled)) {
+        const bool first = done == 0;
+        bool good = true;
+        if (first && !coarse.empty()) {
+            for (size_t i = 0; good && i < coarse.size(); ++i) {
+                if (coarse[i].empty()) continue;
+                good = native.renderPass(fs, film, coarse[i], 1, cancelled);
+                if (good && i + 1 < coarse.size()) {
+                    driver->setReadyForDisplay();
+                    if (driver->mStopAtFrameReadyForDisplay) return NativeResult::CANCELED;
+                    primary->mCurrentPassIdx = 1;       // can be cancelled from here on
+                }
+                if (good) countProgress(coarse[i].size());
+            }
+            std::vector<std::vector<NativeRenderer::Pixel>>().swap(coarse);
+        } else {
+            good = native.renderPass(fs, film, pixels, samples, cancelled);
+            if (good) countProgress(pixels.size() * samples);
+        }
+        if (!good) {
             if (native.hasFailed()) {
                 // The film holds only whole passes, but another renderer cannot continue them
                 Logger::error("Native Metal stopped, starting again with xpu: ", native.getObstacle());
@@ -108,16 +156,6 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
         }
         secondsPerSample = (scene_rdl2::util::getSeconds() - before) / (double(samples) * pixels.size());
 
-        // Tells the progress bar, which counts in passes of the tile queue
-        size_t rendered = pixels.size() * samples;
-        for (size_t pass = 0; pass < driver->mTileWorkQueue.getNumPasses() && rendered; ++pass) {
-            const size_t room = driver->mSamplesPerPass[pass] - driver->mPrimaryRaysSubmitted[pass];
-            const size_t part = std::min(room, rendered);
-            driver->mPrimaryRaysSubmitted[pass] += part;
-            rendered -= part;
-        }
-
-        const bool first = done == 0;
         done += samples;
         for (auto& pixel : pixels) {
             pixel.samples += samples;
