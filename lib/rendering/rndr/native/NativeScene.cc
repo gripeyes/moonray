@@ -1333,9 +1333,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 }
             }
         }
+        const bool brushed = showSpecular && (read.binding("anisotropy") ||
+                                              read.get<rdl2::Float>("anisotropy", 0.f) != 0.f);
         if (showSpecular) {
-            const rdl2::SceneObject* brushed = read.binding("anisotropy");
-            if (brushed || read.get<rdl2::Float>("anisotropy", 0.f) != 0.f) {
+            if (brushed) {
                 m.anisotropy = read.scalar("anisotropy", 0.f);
                 read.requireUnbound("shading_tangent");
                 const Vec2f way = read.get<rdl2::Vec2f>("shading_tangent", Vec2f(1.f, 0.f));
@@ -1344,7 +1345,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     m.tangentX = way.x / size;
                     m.tangentY = way.y / size;
                 }
-                if (!allMetal && showTransmission) refuse("brushed glass");
             }
             if (read.get<rdl2::Int>("specular_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN;
         }
@@ -1362,6 +1362,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 }
                 if (read.get<rdl2::Bool>("use_dispersion", false)) read.requireOff("dispersion_abbe_number", "dispersion");
                 read.requireOff("priority", "nested glass");
+                // The CPU anisotropic builder does not handle these two cases (MOONSHINE-1035).
+                if (brushed &&
+                    (read.get<rdl2::Bool>("thin_geometry", false) || std::abs(m.glassIor - 1.f) < sEpsilon)) {
+                    refuse("brushed glass with thin geometry or unit relative index");
+                }
                 if (coat) refuse("clearcoat on glass");
             }
             if (showDiffuse) {
