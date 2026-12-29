@@ -50,6 +50,14 @@ inline Medium makeMedium(const device Frame& frame, const device Material& mater
 {
     Medium m;
     const float g = walkAnisotropy(material);
+    if (kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK)) {
+        // VolumeSubsurface_init uses the original scene-space Burley fit.
+        const float3 a = max(color, .001f);
+        const float3 radius = max(.00003f, .3333f * millimeters);
+        m.albedo = 1.f - exp(((-3.25172f * a + 1.2166f) * a - 4.75914f) * a);
+        m.sigma = 1.f / (radius * (1.9f - a + 3.5f * (a - .8f) * (a - .8f)));
+        return m;
+    }
     const bool single = material.flags & MATERIAL_WALK_SINGLE_ALBEDO;
     const float3 a = saturate(color);
     m.albedo = a;
@@ -115,38 +123,79 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
     float3 position(path.origin), direction(path.direction), throughput(path.throughput);
     const bool entered = path.flags & PATH_WALK_ENTERED;
     int shell = int(walk.shell);
-    const uint end = min(kWalkFlights, max(2u * walk.count, kWalkFirstFlights));
-
+    const bool legacy = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK);
+    const uint limit = legacy ? 256u : kWalkFlights;
+    const uint end = min(limit, max(2u * walk.count, kWalkFirstFlights));
+    float3 zeroSigma = 0.f, v0 = 0.f, norm = 0.f;
+    bool biased = legacy && walk.importanceFlight;
+    if (legacy) {
+        const float3 a = max(float3(walk.color), .001f);
+        zeroSigma = -log(a - 1e-6f) / max(.00003f, .3333f * float3(walk.distance));
+        const float3 q = 1.f - medium.albedo;
+        v0 = 1.f / (sqrt(3.f * q) * (1.f - q * (.4f + q * (12.f/175.f + q * (.016f + q * (166.f/67375.f))))));
+        norm = 1.f / log((v0 + 1.f) / (v0 - 1.f));
+    }
     for (uint count = walk.count; count < end; ++count) {
         const float sum = throughput.x + throughput.y + throughput.z;
         if (!(sum > 0.f) || !isfinite(sum)) return false;
         const float3 share = throughput / sum;
         Random random = walkRandom(path, coordinates, frame, count);
-        const float2 u = random.pair();
-        const int channel = u.x < share.x ? 0 : u.x < share.x + share.y ? 1 : 2;
-        const float distance = -log(1.f - u.y) / medium.sigma[channel];
-
-        // The first surface of this material that ends the walk
+        const bool first = legacy && count == 0;
+        const float phaseWeight = legacy && count > 1 ? .1f : 1.f;
+        const float3 prime = legacy ? medium.sigma * (1.f - dot(direction, float3(walk.normal)) / v0) : medium.sigma;
         Hit hit;
         bool out = false;
-        float near = 0.f;
-        for (uint crossing = 0; crossing < 64; ++crossing) {
-            if (!findSurface(frame, tracer, records, kDiffuseRay, near, walk.footprint, 0.f,
-                             position, direction, distance, hit)) break;
-            near = hit.distance + walk.epsilon;
-            const int found = hit.assignment >= 0 ? frame.assignments[hit.assignment].material : -1;
-            if (found != int(walk.material)) continue;
-            if (overlaps) {
-                shell += hit.entering == entered ? 1 : -1;
-                if (shell > 0) continue;
+        int channel = 0;
+        float distance = 0.f;
+        // CPU renormalizes by the number of accepted first flights. For
+        // exchangeable trials, taking the first accepted one has that same
+        // conditional expectation, including zero when all attempts fail.
+        const uint trials = first && !(path.depths & 0x00ffff00u) ? frame.legacyTrials : 1u;
+        for (uint attempt = 0; attempt < trials; ++attempt) {
+            if (attempt) {
+                random = walkRandom(path, coordinates, frame, 8192u + attempt);
+                direction = -cosineAround(float3(walk.normal), random.pair());
+                shell = 1;
             }
-            out = true;
-            break;
+            const float2 u = random.pair();
+            channel = u.x < share.x ? 0 : u.x < share.x + share.y ? 1 : 2;
+            distance = -log(1.f - u.y) / (biased ? prime[channel] : medium.sigma[channel]);
+            float direct = 0.f;
+            if (first) {
+                const float2 z = random.pair();
+                const int c = z.x < share.x ? 0 : z.x < share.x + share.y ? 1 : 2;
+                direct = -log(1.f - z.y) / zeroSigma[c];
+            }
+            float near = 0.f;
+            out = false;
+            int atDistance = shell;
+            for (uint crossing = 0; crossing < 64; ++crossing) {
+                if (!findSurface(frame, tracer, records, kDiffuseRay, near, walk.footprint, 0.f,
+                                 position, direction, max(distance, direct), hit)) break;
+                near = hit.distance + walk.epsilon;
+                const int found = hit.assignment >= 0 ? frame.assignments[hit.assignment].material : -1;
+                if (found != int(walk.material)) continue;
+                if (overlaps) {
+                    shell += hit.entering == entered ? 1 : -1;
+                    if (hit.distance < distance) atDistance = shell;
+                    if (shell > 0) continue;
+                }
+                out = true;
+                break;
+            }
+            if (!out || !first || hit.distance < direct) {
+                if (!out) shell = atDistance;
+                break;
+            }
+            // The zero-scatter law owns direct transmission. A second exit
+            // before a real collision is excluded from the legacy average.
+            if (attempt + 1 == trials) return false;
         }
 
         if (out) {
-            const float3 left = exp(-medium.sigma * hit.distance);
-            const float chance = dot(share, left);
+            const float3 left = exp(-(first ? zeroSigma : medium.sigma) * hit.distance);
+            const float3 survival = phaseWeight == 1.f ? left : mix(exp(-prime * hit.distance), left, phaseWeight);
+            const float chance = dot(share, survival);
             if (!(chance > 0.f)) return false;
             throughput *= left / chance;
 
@@ -167,6 +216,30 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
 
         position += distance * direction;
         const float3 density = medium.sigma * exp(-medium.sigma * distance);
+        if (legacy) {
+            const float2 uDir = random.pair();
+            const bool backwards = random.pair().x < .9f;
+            biased = uDir.x >= phaseWeight;
+            float cosine;
+            if (biased) {
+                const float r = (uDir.x - phaseWeight) / (1.f - phaseWeight);
+                cosine = v0[channel] - (v0[channel] + 1.f) * exp(-r / norm[channel]);
+            } else {
+                cosine = 1.f - 2.f * uDir.x / phaseWeight;
+            }
+            cosine = clamp(cosine, -1.f, 1.f);
+            const float azimuth = 2.f * kPi * uDir.y;
+            const float sine = sqrt(max(0.f, 1.f - cosine * cosine));
+            direction = basisAround(float3(walk.normal)).toGlobal(float3(sine * cos(azimuth), sine * sin(azimuth), cosine));
+            if (!backwards && biased) direction = -direction;
+            if (!backwards && !biased) cosine = -cosine;
+            // Divide both the isotropic phase and joint proposal by 1/(4 pi).
+            const float3 tilted = prime * exp(-prime * distance) * 2.f * norm / (v0 - cosine);
+            const float pdf = dot(share, mix(tilted, density, phaseWeight));
+            if (!(pdf > 0.f)) return false;
+            throughput *= density * medium.albedo / pdf;
+            continue;
+        }
         const float pdf = dot(share, density);
         if (!(pdf > 0.f)) return false;
         if (interior) {
@@ -216,6 +289,7 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
         direction = normalize(basisAround(direction).toGlobal(float3(s * cos(phi), s * sin(phi), c)));
     }
 
+    if (legacy && end == limit) return false;
     if (end == kWalkFlights) {
         // What is still inside leaves where it came in
         path.origin = walk.start;
@@ -228,6 +302,7 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
     path.origin = position;
     path.direction = direction;
     path.throughput = throughput;
+    if (legacy) walk.importanceFlight = uint(biased);
     walk.count = end;
     walk.shell = uint(shell);
     return true;

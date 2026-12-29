@@ -625,8 +625,12 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float3 backward = camera && frame.cameraFlags ?
             cameraRender(frame, cameraRotate(frame, float3(0, 0, 1), path.time)) : float3(frame.viewZ);
         const float farthest = camera ? frame.farPlane / -dot(direction, backward) : kInfinity;
+        // PathIntegratorSubsurface preserves the parent origin for legacy
+        // indirect rays. BSDF-sampled lights still see the exit point.
+        const bool legacyBounce = kLegacyWalk && (path.flags & PATH_LEGACY_BOUNCE);
+        const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
         bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
-                                 origin, direction, farthest, hit);
+                                 indirectOrigin, direction, farthest, hit);
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
         for (uint i = 0; found && frame.maxPresence; ++i) {
@@ -639,12 +643,12 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float next = hit.distance * (1.f + 1e-5f) + 1e-6f;
             found = i < frame.maxPresence && next < farthest &&
                     findSurface(frame, tracer, records, mask, next, path.width, path.spread,
-                                origin, direction, farthest, hit);
+                                indirectOrigin, direction, farthest, hit);
         }
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
         // Lights on the way. MoonRay lets them overlap without hiding each other.
-        const float limit = found ? hit.distance : kInfinity;
+        const float limit = found && !legacyBounce ? hit.distance : kInfinity;
         const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
         const uint lightCount = camera ? frame.lightCount : from->lightCount;
         for (uint i = 0; i < lightCount; ++i) {
@@ -658,7 +662,11 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
             float weight = 1.f;
             if (!camera) {
-                if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) continue;
+                if (legacyBounce) {
+                    const float arrives = unshadowed(frame, tiles, records, tracer, origin, s, path.tMin,
+                                                     path.shadowReceiver, light);
+                    if (arrives < 1.f) s.radiance *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
+                } else if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) continue;
                 if (from->filtered) {
                     // The segment reaching the emitter was sampled at the previous vertex.
                     const uint diffuse = depths.y - uint(bool(path.flags & PATH_FROM_DIFFUSE));
@@ -730,7 +738,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     if (!surface.count && surface.scatter.pick <= 0.f) return false;
 
     Random random = {path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
-                     depths.x * 1024u + 8u};
+                     depths.x * 1024u + 8u + (exit ? 512u : 0u)};
     const float nearest = 1e-5f * max(path.distance + hit.distance, 1.f);
 
     const float shadowNear = max(nearest, hit.shadowEpsilon);
@@ -816,7 +824,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     if (surface.scatter.pick > 0.f && pick.x < surface.scatter.pick) {
         const device Material& material = frame.materials[assignment->material];
         const Medium medium = makeMedium(frame, material, surface.scatter.color, surface.scatter.distance);
-        const float epsilon = min(nearest, max(min(1e-3f, .0001f / maxOf(medium.sigma)), 1e-6f * maxOf(abs(hit.position))));
+        const float epsilon = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK) ? min(nearest, 1e-5f)
+            : min(nearest, max(min(1e-3f, .0001f / maxOf(medium.sigma)), 1e-6f * maxOf(abs(hit.position))));
         throughput *= surface.scatter.weight / (surface.scatter.pick * material.walkExitFlux);
         const float3 start = hit.position - epsilon * hit.ng;
         path.origin = start;
@@ -845,12 +854,13 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         walk->distance = surface.scatter.distance;
         walk->normal = hit.n;
         walk->material = assignment->material;
-        walk->start = start;
+        walk->start = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK) ? hit.position : start;
         walk->footprint = path.width;
         walk->epsilon = epsilon;
         walk->shadowEpsilon = hit.shadowEpsilon;
         walk->shell = 1;
         walk->count = 0;
+        if (kLegacyWalk) walk->importanceFlight = 0;
         return true;
     }
     if (!surface.count) return false;
@@ -932,6 +942,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.minRoughness = max(path.minRoughness, min(1.f, frame.roughnessClamp * lobe.roughness));
     path.shadowReceiver = hit.assignment;
     path.tMin = nearest;
+    if (kLegacyWalk && exit && (frame.materials[walk->material].flags & MATERIAL_LEGACY_WALK)) {
+        path.flags |= PATH_LEGACY_BOUNCE;
+    }
     return true;
 }
 

@@ -1393,8 +1393,15 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 const bool scatters = input ? read.binding("walk_distance_mm") || !black("walk_distance_mm")
                                             : !zero("scattering_radius") && !black("scattering_color");
                 if (scatters && !walk) refuse("subsurface scattering by diffusion instead of random walk");
-                // Its color depends on the number tables of the CPU
-                if (scatters && walk && !input) refuse("the legacy random walk (use Walk Input: artist distance)");
+                if (scatters && walk && !input) {
+                    if (mFrame.legacyTrials > 64) refuse("more than 64 primary legacy walk samples");
+                    m.flags |= native::MATERIAL_WALK | native::MATERIAL_LEGACY_WALK;
+                    // Legacy radius is a scalar times RGB in scene units. The
+                    // density slot is otherwise unused on this material path.
+                    m.scatterDistance = read.color("scattering_color", sWhite);
+                    m.walkDensity = read.scalar("scattering_radius", 0.f);
+                    m.walkExitIor = 1.f;
+                }
                 if (scatters && input) {
                     m.flags |= native::MATERIAL_WALK;
                     if (input == 2) m.flags |= native::MATERIAL_WALK_SINGLE_ALBEDO;
@@ -1447,6 +1454,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
                         if (position && surfaceState) refuse("walk position mixed with surface-frame attributes");
                         if (position) m.flags |= native::MATERIAL_WALK_SPATIAL;
                     }
+                }
+                if (scatters && walk) {
                     if (read.get<rdl2::Bool>("resolve_self_intersections", true)) {
                         m.flags |= native::MATERIAL_WALK_OVERLAPS;
                     }
@@ -2056,6 +2065,8 @@ NativeScene::update(const FrameState& fs)
     mFrame.maxDiffuse = clamp(vars.get(rdl2::SceneVariables::sMaxDiffuseDepth), 0, 250);
     mFrame.maxGlossy = clamp(vars.get(rdl2::SceneVariables::sMaxGlossyDepth), 0, 250);
     mFrame.maxMirror = clamp(vars.get(rdl2::SceneVariables::sMaxMirrorDepth), 0, 250);
+    const int root = clamp(vars.get(rdl2::SceneVariables::sBssrdfSamplesSqrt), 0, 9);
+    mFrame.legacyTrials = std::max(2, root * root);
     mFrame.maxSubsurface = clamp(vars.get(rdl2::SceneVariables::sMaxSubsurfacePerPath), 0, 250);
     if (!vars.get(rdl2::SceneVariables::sEnableSSS)) mFrame.maxSubsurface = 0;
     mFrame.roughnessClamp = vars.get(rdl2::SceneVariables::sRoughnessClampingFactor);
@@ -2180,6 +2191,7 @@ NativeScene::features() const
         if (m.flags & native::MATERIAL_FACETS) features |= native::FEATURE_FACETS;
         if (m.flags & native::MATERIAL_PIGMENT) features |= native::FEATURE_PIGMENT;
         if (m.flags & native::MATERIAL_WALK_SPATIAL) features |= native::FEATURE_SPATIAL_GRAPH;
+        if (m.flags & native::MATERIAL_LEGACY_WALK) features |= native::FEATURE_LEGACY_WALK;
         if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
         if (used(m.translucency)) features |= native::FEATURE_TRANSLUCENCY;
         if (used(m.anisotropy) || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0 ||

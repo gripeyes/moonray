@@ -130,7 +130,8 @@ enum Features
     FEATURE_PIGMENT         = 1 << 19,
     FEATURE_ANALYTIC        = 1 << 20,
     FEATURE_FACETS          = 1 << 21,
-    FEATURE_ALL             = (1 << 22) - 1
+    FEATURE_LEGACY_WALK     = 1 << 22,
+    FEATURE_ALL             = (1 << 23) - 1
 };
 
 enum MaterialFlags
@@ -148,6 +149,7 @@ enum MaterialFlags
     MATERIAL_OWN_GLASS_ROUGHNESS = 1 << 10,
     MATERIAL_COLOR_TRANSLUCENT = 1 << 11,   // translucency dims diffuse per channel
     MATERIAL_WALK           = 1 << 12,  // random walk below the surface
+    MATERIAL_LEGACY_WALK    = 1 << 13,
     MATERIAL_WALK_SINGLE_ALBEDO = 1 << 14,
     MATERIAL_WALK_OVERLAPS  = 1 << 15,  // counts the surfaces it is inside of
     MATERIAL_WALK_NORMAL_MAP = 1 << 16,
@@ -496,6 +498,7 @@ struct Frame
     uint cryptomatteOffset;
     uint lightPathStart;        // state of camera rays, 0 without expressions
     uint hitGroupCount;
+    uint legacyTrials;          // CPU primary BSSRDF sample count
     uint maxSubsurface;         // walks in one path
     uint lightPathTable;        // place in lightLists
     uint lightPathRow;
@@ -562,6 +565,7 @@ enum PathFlags
     PATH_TRANSMITTED    = 1 << 5,
     PATH_WALKING        = 1 << 6,   // below the surface
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
+    PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
@@ -572,6 +576,7 @@ struct Walk
     NativeVec3 color;      float footprint;
     NativeVec3 distance;   uint shell;          // surfaces around the point
     NativeVec3 normal;     uint material;
+    uint importanceFlight;      // legacy Dwivedi proposal across dispatches
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
     float shadowEpsilon;
