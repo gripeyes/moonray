@@ -14,6 +14,12 @@
 
 #include <scene_rdl2/render/util/Arena.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
 namespace moonray {
 namespace geom {
 namespace internal {
@@ -209,6 +215,78 @@ struct FaceVaryingSeams
 };
 
 
+// Maps edge keys to values without an allocation per edge. Dense meshes have millions of
+// edges, for which the nodes of std::unordered_map cost most of the time.
+// Keys are not negative. There is no removal.
+template <typename T>
+class EdgeMap
+{
+public:
+    // Makes room for this many edges. More are possible.
+    void reserve(size_t count)
+    {
+        size_t capacity = 16;
+        while (capacity < 2 * count) capacity *= 2;
+        if (capacity > mKeys.size()) rehash(capacity);
+    }
+
+    const T* find(int64_t key) const
+    {
+        if (mKeys.empty()) return nullptr;
+        const size_t slot = findSlot(key);
+        return mKeys[slot] == key ? &mValues[slot] : nullptr;
+    }
+
+    // Returns the value of the edge and if it is new. An existing value is not changed.
+    std::pair<T*, bool> insert(int64_t key, const T& value)
+    {
+        MNRY_ASSERT(key >= 0);
+        if (2 * (mSize + 1) > mKeys.size()) rehash(std::max<size_t>(16, 2 * mKeys.size()));
+        const size_t slot = findSlot(key);
+        if (mKeys[slot] == key) return {&mValues[slot], false};
+        mKeys[slot] = key;
+        mValues[slot] = value;
+        ++mSize;
+        return {&mValues[slot], true};
+    }
+
+private:
+    static constexpr int64_t sEmpty = -1;
+
+    size_t findSlot(int64_t key) const
+    {
+        const size_t mask = mKeys.size() - 1;
+        // Neighbouring faces have similar keys. Take the well mixed high bits.
+        size_t slot = (static_cast<uint64_t>(key) * 0x9e3779b97f4a7c15ull) >> mShift;
+        while (mKeys[slot] != key && mKeys[slot] != sEmpty) slot = (slot + 1) & mask;
+        return slot;
+    }
+
+    void rehash(size_t capacity)
+    {
+        std::vector<int64_t> keys(capacity, sEmpty);
+        std::vector<T> values(capacity);
+        keys.swap(mKeys);
+        values.swap(mValues);
+        mShift = 64;
+        while (capacity > 1) {
+            capacity /= 2;
+            --mShift;
+        }
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (keys[i] == sEmpty) continue;
+            const size_t slot = findSlot(keys[i]);
+            mKeys[slot] = keys[i];
+            mValues[slot] = values[i];
+        }
+    }
+
+    std::vector<int64_t> mKeys;
+    std::vector<T> mValues;
+    size_t mSize = 0;
+    int mShift = 64;
+};
+
 // TopologyIdLookup provides edge id lookup for tessellation utilities usage
 // by analyzing the input control face topology
 class TopologyIdLookup
@@ -216,8 +294,8 @@ class TopologyIdLookup
 public:
     int getEdgeId(int v0, int v1) const
     {
-        const auto& result = mEdgeIds.find(getEdgeKey(v0, v1));
-        return result == mEdgeIds.end() ? -1 : result->second;
+        const int* const result = mEdgeIds.find(getEdgeKey(v0, v1));
+        return result ? *result : -1;
     }
 
     int getCoarseVertexCount() const
@@ -247,7 +325,7 @@ protected:
     }
 
 protected:
-    std::unordered_map<int64_t, int> mEdgeIds;
+    EdgeMap<int> mEdgeIds;
     int mCoarseVertexCount;
     int mCoarseEdgeCount;
 };

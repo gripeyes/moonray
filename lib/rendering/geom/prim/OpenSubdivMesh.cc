@@ -30,6 +30,7 @@
 
 #include <tbb/blocked_range.h>
 #include <tbb/parallel_for.h>
+#include <tbb/task_group.h>
 #include "tbb/concurrent_vector.h"
 
 #include <scene_rdl2/common/math/Vec2.h>
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
+#include <memory>
 #include <numeric>
 
 namespace moonray {
@@ -1547,6 +1549,31 @@ OpenSubdivMesh::generateControlMeshIndexBufferAndSurfaceSamples(const std::vecto
     }
 }
 
+// Same as PatchTable::ComputeLocalPointValues() but on all threads. Each point is its own
+// weighted sum, so the result does not depend on the number of threads.
+template <typename T>
+void
+computeLocalPoints(const OpenSubdiv::Far::StencilTableReal<float>* stencils,
+                   const T* src,
+                   T* dst)
+{
+    if (!stencils) {
+        return;
+    }
+    const int count = stencils->GetNumStencils();
+    if (count == 0) {
+        return;
+    }
+    // Without offsets a table can only be read from its start
+    if (stencils->GetOffsets().size() < static_cast<size_t>(count)) {
+        stencils->UpdateValues(src, dst);
+        return;
+    }
+    tbb::parallel_for(tbb::blocked_range<int>(0, count, 1024), [&](const tbb::blocked_range<int>& r) {
+        stencils->UpdateValues(src, dst, r.begin(), r.end());
+    });
+}
+
 void
 generatePatchCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
                  const OpenSubdiv::Far::PatchTable* patchTable,
@@ -1584,8 +1611,8 @@ generatePatchCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
     }
 
     // evaluate local points from interpolated patchCvs
-    patchTable->ComputeLocalPointValues(&patchCvs[0],
-                                        &patchCvs[nRefinerVertices]);
+    computeLocalPoints(patchTable->GetLocalPointStencilTable<float>(),
+                       &patchCvs[0], &patchCvs[nRefinerVertices]);
 
     // allocate and initialize textureCvs if we have texture st provided
     if (textureRate == RATE_FACE_VARYING) {
@@ -1604,9 +1631,8 @@ generatePatchCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
                                                                              sTextureStFVarChannel);
             src = dst;
         }
-        patchTable->ComputeLocalPointValuesFaceVarying(&textureCvs[0],
-                                                       &textureCvs[nFVarRefinerVertices],
-                                                       sTextureStFVarChannel);
+        computeLocalPoints(patchTable->GetLocalPointFaceVaryingStencilTable<float>(sTextureStFVarChannel),
+                           &textureCvs[0], &textureCvs[nFVarRefinerVertices]);
 
         // see comment in variable initialized location for detail explanation
         // why we need to do this OpenSubdiv-3.1 workaround.
@@ -1629,8 +1655,8 @@ generatePatchCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
                                                                   src, dst);
             src = dst;
         }
-        patchTable->ComputeLocalPointValues(&textureCvs[0],
-                                            &textureCvs[nRefinerVertices]);
+        computeLocalPoints(patchTable->GetLocalPointStencilTable<float>(),
+                           &textureCvs[0], &textureCvs[nRefinerVertices]);
     }
 }
 
@@ -1681,8 +1707,8 @@ generatePrimVarCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
         }
 
         // evaluate local points from interpolated patchCvs
-        patchTable->ComputeLocalPointValuesVarying(&varyingPrimVarCvs[0],
-                                                   &varyingPrimVarCvs[nRefinerVertices]);
+        computeLocalPoints(patchTable->GetLocalPointVaryingStencilTable<float>(),
+                           &varyingPrimVarCvs[0], &varyingPrimVarCvs[nRefinerVertices]);
     }
 
     if (primitiveAttributes->hasVertexAttributes()) {
@@ -1714,8 +1740,8 @@ generatePrimVarCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
         }
 
         // evaluate local points from interpolated patchCvs
-        patchTable->ComputeLocalPointValues(&vertexPrimVarCvs[0],
-                                            &vertexPrimVarCvs[nRefinerVertices]);
+        computeLocalPoints(patchTable->GetLocalPointStencilTable<float>(),
+                           &vertexPrimVarCvs[0], &vertexPrimVarCvs[nRefinerVertices]);
     }
 
     for (auto& key: faceVaryingAttributes.getAllKeys()) {
@@ -1740,9 +1766,8 @@ generatePrimVarCvs(const OpenSubdiv::Far::TopologyRefiner* refiner,
             src = dst;
         }
 
-        patchTable->ComputeLocalPointValuesFaceVarying(&primVarCVs[0],
-                                                       &primVarCVs[nFVarRefinerVertices],
-                                                       channel);
+        computeLocalPoints(patchTable->GetLocalPointFaceVaryingStencilTable<float>(channel),
+                           &primVarCVs[0], &primVarCVs[nFVarRefinerVertices]);
 
         // see comment in variable initialized location for detail explanation
         // why we need to do this OpenSubdiv-3.1 workaround.
@@ -2229,6 +2254,14 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
                                mControlMeshData->mTextureVertices.size() :
                                mControlMeshData->mVertices.size();
 
+    // OpenSubdiv analyzes the control mesh on its own. It is not parallel inside and takes as
+    // long as our analysis, so both run side by side here and below.
+    std::unique_ptr<OpenSubdiv::Far::TopologyRefiner> refiner;
+    tbb::task_group refinerTask;
+    refinerTask.run([&] {
+        refiner.reset(createTopologyRefiner(*mControlMeshData, *mFaceVaryingAttributes));
+    });
+
     SubdTopologyIdLookup topologyIdLookup(coarseVertexCount,
                                           mControlMeshData->mFaceVertexCount,
                                           mControlMeshData->mIndices,
@@ -2249,6 +2282,84 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
                                                         topologyIdLookup,
                                                         tessellationFactors,
                                                         noTessellation);
+
+    refinerTask.wait();
+
+    bool hasFaceVaryingAttributes = mControlMeshData->mTextureRate == RATE_FACE_VARYING ||
+                                    mFaceVaryingAttributes->getAllKeys().size() > 0;
+
+    // Unfortunate work around for OpenSubdiv-3.1...
+    // There are two problems/bugs with the way a PatchTable is constructed
+    // for Uniform refinement right now and we have to work around both (but
+    // note that Uniform refinement can be avoided completely using 3.4).
+    // 1) The first is related to this filed issue:
+    // https://github.com/PixarAnimationStudios/OpenSubdiv/issues/737
+    // about the expectations of what levels you have in your primvar buffers.
+    // For historical reasons, for Uniform patches it is expected that vertex
+    // for the cage and the last level are present.  But for face-varying data,
+    // for some reason only the last level is expected --
+    // not values for the cage.  For our case refining to level 1,
+    // that means levels 0 and 1 are expected in the position buffers,
+    // but only level 1 for the face-varying buffers.
+    // 2) The second problem is unique to 3.1 when the face-varying patch
+    // could differ from the vertex patch. There is a little information
+    // about the patch (e.g. its depth) that needs to be stored for each patch,
+    // and in 3.1 that needed to be made separate for the patches for
+    // face-varying channels. It turns out this data is not
+    // initialized correctly -- it should be assigned the same as
+    // the vertex patch, but that was forgotten so it is default-initialized
+    // on construction.
+    // This leads to EvaluateBasisFaceVarying() not working properly since
+    // (among other things) the depth of the patch is not stored correctly.
+    // The mapping of a (u,v) coordinate of the base face to that of a sub face
+    // is incorrect, so the weights we get back are all wrong.
+    // All we need to do here is to call EvaluateBasis() explicitly instead of
+    // EvaluateBasisFaceVarying() for face varying attributes and textureSt.
+    //
+    // So now what do we do to work around them...
+    // 1) We initialize the face-varying buffers to NOT include the cage points.
+    // We need to know the number of FVarValues in the cage (level 0), i.e.:
+    // int fvarPatchPointOffset =
+    //     refiner.GetLevel(0).GetNumFVarValues(fvarChannel);
+    // 2) When the scheme is bilinear and RefineUniform,
+    // We call EvaluateBasis()instead of EvaluateBasisFaceVarying()
+    // for face varying primitive attributes and textureSt
+    bool requireUniformFix = false;
+    bool hasCreaseOrCorner = this->hasSubdCreases() || this->hasSubdCorners();
+    std::unique_ptr<const OpenSubdiv::Far::PatchTable> patchTable;
+    refinerTask.run([&] {
+        if (mControlMeshData->mScheme != SubdivisionMesh::Scheme::CATMULL_CLARK) {
+            refiner->RefineUniform(OpenSubdiv::Far::TopologyRefiner::UniformOptions(1));
+            requireUniformFix = true;
+        } else {
+            // determine a suitably accurate depth for feature adaptive refinement
+            // based on tessellation factors.  when creasing is present, use a deeper
+            // level to capture crease accuracy but keep the "secondary level" low to
+            // avoid over-representing irregular features beyond tessellation accuracy
+            const int maxCreaseDepth = 6;
+
+            int tessDepth = scene_rdl2::math::clamp(scene_rdl2::math::log2i(tessellatedVertexLookup.getMaxEdgeResolution()) + 1, 1, 10);
+            int creaseDepth = hasCreaseOrCorner ? maxCreaseDepth : tessDepth;
+            int maxDepth = std::max(tessDepth, creaseDepth);
+            int minDepth = std::min(tessDepth, creaseDepth);
+
+            OpenSubdiv::Far::TopologyRefiner::AdaptiveOptions options(maxDepth);
+            options.secondaryLevel = minDepth;
+            options.useInfSharpPatch = hasCreaseOrCorner;
+            options.considerFVarChannels = hasFaceVaryingAttributes;
+
+            // adaptively refine the topology with an isolation level
+            refiner->RefineAdaptive(options);
+        }
+
+        // generate PatchTable that we will use to evaluate the surface limit
+        OpenSubdiv::Far::PatchTableFactory::Options patchOptions;
+        patchOptions.SetEndCapType(OpenSubdiv::Far::PatchTableFactory::Options::ENDCAP_GREGORY_BASIS);
+        patchOptions.generateFVarTables = hasFaceVaryingAttributes;
+        patchOptions.generateFVarLegacyLinearPatches = false;
+        patchOptions.useInfSharpPatch = hasCreaseOrCorner;
+        patchTable.reset(OpenSubdiv::Far::PatchTableFactory::Create(*refiner, patchOptions));
+    });
 
     // generate the tessellated index buffer and
     // sample points for limit surface evaluation
@@ -2305,83 +2416,7 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
 
     stats.mMemoryUsed += limitSurfaceSamples.size() * sizeof(LimitSurfaceSample);
 
-    // generate a TopologyRefiner
-    OpenSubdiv::Far::TopologyRefiner* refiner = createTopologyRefiner(*mControlMeshData,
-                                                                      *mFaceVaryingAttributes);
-
-    bool hasFaceVaryingAttributes = mControlMeshData->mTextureRate == RATE_FACE_VARYING ||
-                                    mFaceVaryingAttributes->getAllKeys().size() > 0;
-
-    // Unfortunate work around for OpenSubdiv-3.1...
-    // There are two problems/bugs with the way a PatchTable is constructed
-    // for Uniform refinement right now and we have to work around both (but
-    // note that Uniform refinement can be avoided completely using 3.4).
-    // 1) The first is related to this filed issue:
-    // https://github.com/PixarAnimationStudios/OpenSubdiv/issues/737
-    // about the expectations of what levels you have in your primvar buffers.
-    // For historical reasons, for Uniform patches it is expected that vertex
-    // for the cage and the last level are present.  But for face-varying data,
-    // for some reason only the last level is expected --
-    // not values for the cage.  For our case refining to level 1,
-    // that means levels 0 and 1 are expected in the position buffers,
-    // but only level 1 for the face-varying buffers.
-    // 2) The second problem is unique to 3.1 when the face-varying patch
-    // could differ from the vertex patch. There is a little information
-    // about the patch (e.g. its depth) that needs to be stored for each patch,
-    // and in 3.1 that needed to be made separate for the patches for
-    // face-varying channels. It turns out this data is not
-    // initialized correctly -- it should be assigned the same as
-    // the vertex patch, but that was forgotten so it is default-initialized
-    // on construction.
-    // This leads to EvaluateBasisFaceVarying() not working properly since
-    // (among other things) the depth of the patch is not stored correctly.
-    // The mapping of a (u,v) coordinate of the base face to that of a sub face
-    // is incorrect, so the weights we get back are all wrong.
-    // All we need to do here is to call EvaluateBasis() explicitly instead of
-    // EvaluateBasisFaceVarying() for face varying attributes and textureSt.
-    //
-    // So now what do we do to work around them...
-    // 1) We initialize the face-varying buffers to NOT include the cage points.
-    // We need to know the number of FVarValues in the cage (level 0), i.e.:
-    // int fvarPatchPointOffset =
-    //     refiner.GetLevel(0).GetNumFVarValues(fvarChannel);
-    // 2) When the scheme is bilinear and RefineUniform,
-    // We call EvaluateBasis()instead of EvaluateBasisFaceVarying()
-    // for face varying primitive attributes and textureSt
-    bool requireUniformFix = false;
-    bool hasCreaseOrCorner = this->hasSubdCreases() || this->hasSubdCorners();
-    if (mControlMeshData->mScheme != SubdivisionMesh::Scheme::CATMULL_CLARK) {
-        refiner->RefineUniform(OpenSubdiv::Far::TopologyRefiner::UniformOptions(1));
-        requireUniformFix = true;
-    } else {
-        // determine a suitably accurate depth for feature adaptive refinement
-        // based on tessellation factors.  when creasing is present, use a deeper
-        // level to capture crease accuracy but keep the "secondary level" low to
-        // avoid over-representing irregular features beyond tessellation accuracy
-        const int maxCreaseDepth = 6;
-
-        int tessDepth = scene_rdl2::math::clamp(scene_rdl2::math::log2i(tessellatedVertexLookup.getMaxEdgeResolution()) + 1, 1, 10);
-        int creaseDepth = hasCreaseOrCorner ? maxCreaseDepth : tessDepth;
-        int maxDepth = std::max(tessDepth, creaseDepth);
-        int minDepth = std::min(tessDepth, creaseDepth);
-
-        OpenSubdiv::Far::TopologyRefiner::AdaptiveOptions options(maxDepth);
-        options.secondaryLevel = minDepth;
-        options.useInfSharpPatch = hasCreaseOrCorner;
-        options.considerFVarChannels = hasFaceVaryingAttributes;
-
-        // adaptively refine the topology with an isolation level
-        refiner->RefineAdaptive(options);
-    }
-
-    // generate PatchTable that we will use to evaluate the surface limit
-    OpenSubdiv::Far::PatchTableFactory::Options patchOptions;
-    patchOptions.SetEndCapType(OpenSubdiv::Far::PatchTableFactory::Options::ENDCAP_GREGORY_BASIS);
-    patchOptions.generateFVarTables = hasFaceVaryingAttributes;
-    patchOptions.generateFVarLegacyLinearPatches = false;
-    patchOptions.useInfSharpPatch = hasCreaseOrCorner;
-    const OpenSubdiv::Far::PatchTable* patchTable = OpenSubdiv::Far::PatchTableFactory::Create(*refiner,
-                                                                                               patchOptions);
+    refinerTask.wait();
 
     std::vector<DisplacementFootprint> displacementFootprints;
     {
@@ -2393,8 +2428,8 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
 
         // generate patch cvs for sample point limit surface evaluation
         std::vector<PatchCV> patchCvs;
-        generatePatchCvs(refiner,
-                         patchTable,
+        generatePatchCvs(refiner.get(),
+                         patchTable.get(),
                          mControlMeshData->mVertices,
                          mControlMeshData->mTextureVertices,
                          textureRate,
@@ -2406,7 +2441,7 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
         stats.mMemoryUsed += textureCvs.size() * sizeof(TextureCV);
         stats.mMemoryUsed += patchCvs.size() * sizeof(PatchCV);
 
-        evalLimitSurface(patchTable,
+        evalLimitSurface(patchTable.get(),
                          limitSurfaceSamples,
                          patchCvs,
                          textureCvs,
@@ -2441,8 +2476,8 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
         std::vector<float> vertexData;
         std::unordered_map<int, std::vector<PrimVarCV>> faceVaryingPrimVarCvs;
 
-        generatePrimVarCvs(refiner,
-                           patchTable,
+        generatePrimVarCvs(refiner.get(),
+                           patchTable.get(),
                            primitiveAttributes,
                            *mFaceVaryingAttributes,
                            controlVertexCount,
@@ -2462,7 +2497,7 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
             stats.mMemoryUsed += v.second.size() * sizeof(PrimVarCV);
         }
 
-        evalLimitAttributes(patchTable,
+        evalLimitAttributes(patchTable.get(),
                             limitSurfaceSamples,
                             varyingPrimVarCvs,
                             vertexPrimVarCvs,
@@ -2497,9 +2532,6 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
     if (!tessellationParams.mFastGeomUpdate && !tessellationParams.mIsBaking) {
         mControlMeshData.reset();
     }
-
-    delete refiner;
-    delete patchTable;
 
     mIsMeshFinalized = true;
 }
