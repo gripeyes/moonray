@@ -66,7 +66,10 @@ struct PathVisualizerManager;
 /// This must be called at program startup before we create any RenderContexts.
 /// It creates a single global render driver which is shared between all future
 /// render contexts. Internally this also sets up all or our TLS objects.
-void initGlobalDriver(const RenderOptions &initOptions);
+/// hostOwnsTbb is for renderers that live inside another application. The number of TBB
+/// threads is then left alone, because the limit would apply to the whole process. The
+/// caller limits scene preparation itself, for example with a task arena.
+void initGlobalDriver(const RenderOptions &initOptions, bool hostOwnsTbb = false);
 
 /// This call is optional. If not called, the render driver will be destroyed
 /// via global destructor of an internal smart pointer. It can be useful to call

@@ -176,7 +176,7 @@ getPixelFilter(scene_rdl2::rdl2::PixelFilterType type, float width)
 
 //////// Init and Cleanup ///////
 void
-initGlobalDriver(const RenderOptions &initOptions)
+initGlobalDriver(const RenderOptions &initOptions, bool hostOwnsTbb)
 {
     // Setup ProcKeeper
     ProcKeeper::init();
@@ -203,7 +203,7 @@ initGlobalDriver(const RenderOptions &initOptions)
     initOptions.setupTLSInitParams(&initParams, realtimeRender);
 
     // Call internal driver init
-    initRenderDriver(initParams);
+    initRenderDriver(initParams, hostOwnsTbb);
 
     // Setup ImageWriteDriver for checkpoint file write
     ImageWriteDriver::init();
@@ -533,6 +533,8 @@ RenderContext::~RenderContext()
     if (mRendering) {
         stopFrame();
     }
+    // The queues of the shared driver can point to the GPU accelerator of this context.
+    mDriver->freeXPUQueues();
     // There is an issue NOVAVP-12 where we get render artifacts
     // Whenever we try to reset the scene. Adding this call here
     // Fixes it. For some reason it looks like a problem in oiio

@@ -448,11 +448,11 @@ public:
     Parser& getParser() { return mParser; }
 
 private:
-    friend void initRenderDriver(const mcrt_common::TLSInitParams &initParams);
+    friend void initRenderDriver(const mcrt_common::TLSInitParams &initParams, bool hostOwnsTbb);
 
     using UIntTable = std::vector<unsigned>;
 
-    explicit RenderDriver(const mcrt_common::TLSInitParams &initParams);
+    RenderDriver(const mcrt_common::TLSInitParams &initParams, bool hostOwnsTbb);
 
     void setProcCpuAffinity(mcrt_common::TLSInitParams& tlsInitParams);
 
@@ -1019,7 +1019,7 @@ RenderDriver::crawlAllTiledPixels(F pixelFunc) const
 /// This must be called at program startup before we create any RenderContexts.
 /// It creates a single global render driver which is shared between all future
 /// render contexts. Internally this also sets up all or our TLS objects.
-void initRenderDriver(const mcrt_common::TLSInitParams &initParams);
+void initRenderDriver(const mcrt_common::TLSInitParams &initParams, bool hostOwnsTbb = false);
 
 /// This call is optional. If not called, the render driver will be destroyed
 /// via global destructor of an internal smart pointer. It can be useful to call
