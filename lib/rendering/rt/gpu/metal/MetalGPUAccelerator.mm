@@ -1581,7 +1581,8 @@ MetalGPUAccelerator::createNativePipeline(const char* kernel, bool layered, id<M
     if (!functions) return false;
     MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
     [constants setConstantValue:&layered type:MTLDataTypeBool atIndex:0];
-    const bool made = createMetalRaygenKernel(mContext, mModule, functions, kernel, pipeline, errorMsg, constants);
+    const bool made = createMetalRaygenKernel(mContext, mModule, functions, kernel, pipeline, errorMsg, constants,
+                                              layered ? "native-layers" : "native");
     [constants release];
     return made && createIntersectionFunctionTables(functions, *pipeline, table, errorMsg);
 }

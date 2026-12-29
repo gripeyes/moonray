@@ -74,6 +74,7 @@ public:
     std::vector<native::PhysicalLayers> mPhysicalLayers;
     std::vector<native::Layer> mLayers;
     std::vector<int> mAttributeKeys;        // what bake() stores for the layers
+    std::vector<float> mAttributeMissing;   // where a mesh has none of it
 
     std::vector<native::Mesh> mMeshes;
     std::vector<native::Corner> mCorners;

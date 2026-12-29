@@ -3,6 +3,8 @@
 
 #include "MetalGPUUtils.h"
 
+#include <scene_rdl2/render/logging/logging.h>
+
 #include "MetalGPUBuffer.h"
 #include "MetalGPUPrimitive.h"
 
@@ -105,6 +107,65 @@ createMetalLibrary(id<MTLDevice> device,
     return true;
 }
 
+namespace {
+
+NSURL*
+savedPrograms(const char* name)
+{
+    NSURL* caches = [[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory
+                                                           inDomains:NSUserDomainMask].firstObject;
+    return [[caches URLByAppendingPathComponent:@"MoonRay" isDirectory:YES]
+        URLByAppendingPathComponent:[@(name) stringByAppendingString:@".metalarchive"]];
+}
+
+id<MTLComputePipelineState>
+loadPrograms(id<MTLDevice> device, MTLComputePipelineDescriptor* pipeline, NSURL* url)
+{
+    if (![url checkResourceIsReachableAndReturnError:nil]) return nil;
+    MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    desc.url = url;
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:nil];
+    [desc release];
+    if (!archive) return nil;
+    pipeline.binaryArchives = @[archive];
+    id<MTLComputePipelineState> state =
+        [device newComputePipelineStateWithDescriptor:pipeline
+                                              options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                           reflection:nullptr
+                                                error:nil];
+    pipeline.binaryArchives = nil;
+    [archive release];
+    return state;
+}
+
+// Without a place to save them they are only made again next time
+void
+savePrograms(id<MTLDevice> device, MTLComputePipelineDescriptor* pipeline, NSURL* url)
+{
+    MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:nil];
+    [desc release];
+    if (!archive) return;
+    NSFileManager* files = [NSFileManager defaultManager];
+    [files createDirectoryAtURL:url.URLByDeletingLastPathComponent
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    // Other processes may read or write it at the same time
+    NSURL* fresh = [url URLByAppendingPathExtension:[NSUUID UUID].UUIDString];
+    NSError* error = nil;
+    if ([archive addComputePipelineFunctionsWithDescriptor:pipeline error:&error] &&
+        [archive serializeToURL:fresh error:&error]) {
+        if (rename(fresh.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
+            [files removeItemAtURL:fresh error:nil];
+        }
+    }
+    if (error) {
+        scene_rdl2::logging::Logger::info("GPU programs were not saved: ", [[error localizedDescription] UTF8String]);
+    }
+    [archive release];
+}
+
+} // anonymous namespace
+
 bool
 createMetalRaygenKernel(id<MTLDevice> device,
                         id<MTLLibrary> library,
@@ -112,7 +173,8 @@ createMetalRaygenKernel(id<MTLDevice> device,
                         const char* functionName,
                         id<MTLComputePipelineState>* pso,
                         std::string* errorMsg,
-                        MTLFunctionConstantValues* constants)
+                        MTLFunctionConstantValues* constants,
+                        const char* savedAs)
 {
     NSString *entryPointName = [@(functionName) copy];
 
@@ -143,6 +205,18 @@ createMetalRaygenKernel(id<MTLDevice> device,
     computePipelineStateDescriptor.threadGroupSizeIsMultipleOfThreadExecutionWidth = true;
     computePipelineStateDescriptor.computeFunction = function;
 
+    // Large programs take the driver many seconds. Every process of this user shares
+    // the finished ones. Metal ignores those of other versions.
+    NSURL* saved = savedAs ? savedPrograms(savedAs) : nil;
+    if (saved) {
+        *pso = loadPrograms(device, computePipelineStateDescriptor, saved);
+        if (*pso != nil) {
+            [function release];
+            [computePipelineStateDescriptor release];
+            return true;
+        }
+    }
+
     *pso = [device newComputePipelineStateWithDescriptor:computePipelineStateDescriptor
                                                  options:pipelineOptions
                                               reflection:nullptr
@@ -152,6 +226,8 @@ createMetalRaygenKernel(id<MTLDevice> device,
             (error ? [[error localizedDescription] UTF8String] : "unknown");
     }
     
+    if (*pso != nil && saved) savePrograms(device, computePipelineStateDescriptor, saved);
+
     [function release];
     [computePipelineStateDescriptor release];
     computePipelineStateDescriptor = nil;

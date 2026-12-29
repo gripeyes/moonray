@@ -851,6 +851,7 @@ NativeScene::addLayers(const FrameState& fs)
             attributeFloats += layer.channels;
             if (layer.channels > 3) refuse("a render output with more than three channels");
             mAttributeKeys.push_back(aovToGeomIndex(entry.id()));
+            mAttributeMissing.push_back(layer.fallback);
         } else if (type == AOV_TYPE_STATE_VAR) {
             switch (entry.id()) {
             case AOV_SCHEMA_ID_STATE_P: layer.source = native::LAYER_POSITION; break;
@@ -896,6 +897,7 @@ NativeScene::addLayers(const FrameState& fs)
             mFrame.cryptomatteOffset = mFrame.layerFloats;
             mFrame.layerFloats += 2 * native::kCryptomatteIds;
             mAttributeKeys.push_back(shading::TypedAttributeKey<float>(names.front()).getIndex());
+            mAttributeMissing.push_back(pos_inf);
         }
     }
     if (fs.mRequiresHeatMap) refuse("the heat map");
@@ -1030,26 +1032,26 @@ packNormal(Vec3f n)
 
 /// The value of an attribute at a point, or infinity as the render outputs have it
 void
-readAttribute(int index, const shading::Intersection& isect, float* out)
+readAttribute(int index, float missing, const shading::Intersection& isect, float* out)
 {
     const shading::AttributeKey key(index);
     const bool given = isect.isProvided(key);
     switch (key.getType()) {
     case rdl2::TYPE_FLOAT:
-        out[0] = given ? isect.getAttribute(shading::TypedAttributeKey<float>(key)) : pos_inf;
+        out[0] = given ? isect.getAttribute(shading::TypedAttributeKey<float>(key)) : missing;
         break;
     case rdl2::TYPE_VEC2F: {
-        const Vec2f v = given ? isect.getAttribute(shading::TypedAttributeKey<Vec2f>(key)) : Vec2f(pos_inf);
+        const Vec2f v = given ? isect.getAttribute(shading::TypedAttributeKey<Vec2f>(key)) : Vec2f(missing);
         out[0] = v.x; out[1] = v.y;
         break;
     }
     case rdl2::TYPE_VEC3F: {
-        const Vec3f v = given ? isect.getAttribute(shading::TypedAttributeKey<Vec3f>(key)) : Vec3f(pos_inf);
+        const Vec3f v = given ? isect.getAttribute(shading::TypedAttributeKey<Vec3f>(key)) : Vec3f(missing);
         out[0] = v.x; out[1] = v.y; out[2] = v.z;
         break;
     }
     default: {
-        const Color v = given ? isect.getAttribute(shading::TypedAttributeKey<rdl2::Rgb>(key)) : Color(pos_inf);
+        const Color v = given ? isect.getAttribute(shading::TypedAttributeKey<rdl2::Rgb>(key)) : Color(missing);
         out[0] = v.r; out[1] = v.g; out[2] = v.b;
     }
     }
@@ -1149,7 +1151,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                 if (meshes[i].mAssignments[t] < 0) continue;
                 visit(states[0], meshes[i], t, 0, [&](const shading::Intersection& isect, const Vec3f&) {
                     for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
-                        readAttribute(mAttributeKeys[k], isect, &firstValues[i * floats + offsets[k]]);
+                        readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &firstValues[i * floats + offsets[k]]);
                     }
                 });
                 break;
@@ -1171,7 +1173,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                     *out = {packNormal(n), isect.getSt().x, isect.getSt().y};
                     if (!floats || varies[r.mesh].load(std::memory_order_relaxed)) return;
                     for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
-                        readAttribute(mAttributeKeys[k], isect, &values[offsets[k]]);
+                        readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &values[offsets[k]]);
                     }
                     if (memcmp(values.data(), &firstValues[r.mesh * floats], floats * sizeof(float))) {
                         varies[r.mesh].store(true, std::memory_order_relaxed);
@@ -1208,7 +1210,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                 if (mesh.mAssignments[t] < 0) continue;
                 visit(tls, mesh, t, c, [&](const shading::Intersection& isect, const Vec3f&) {
                     for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
-                        readAttribute(mAttributeKeys[k], isect, out + offsets[k]);
+                        readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, out + offsets[k]);
                     }
                 });
             }

@@ -88,6 +88,7 @@ struct NativeRenderer::Impl
     bool mLayered = false;                  // mStep knows physical layers
     uint64_t mGeneration = 0;
     std::vector<int> mBakedAttributes;
+    std::vector<float> mBakedMissing;
 
     NativeScene mScene;
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
@@ -161,6 +162,7 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     if (!simple(@"nativeClear", mClear) || !simple(@"nativeBegin", mBegin) || !simple(@"nativePrepare", mPrepare)) {
         return fail("the GPU programs are missing");
     }
+    Logger::info("Native Metal: loading the GPU programs. A new version takes a while the first time.");
     id<MTLComputePipelineState> step = nil;
     id<MTLIntersectionFunctionTable> table = nil;
     std::string error;
@@ -450,7 +452,8 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
                                       const std::function<bool()>& cancelled)
 {
     // Moving things and materials leaves the meshes alone
-    if (mGeneration && mGeneration == accelerator.getGeneration() && mBakedAttributes == mScene.mAttributeKeys) {
+    if (mGeneration && mGeneration == accelerator.getGeneration() && mBakedAttributes == mScene.mAttributeKeys &&
+        mBakedMissing == mScene.mAttributeMissing) {
         return true;
     }
     mGeneration = 0;
@@ -480,6 +483,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     std::vector<native::Corner>().swap(mScene.mCorners);
     std::vector<float>().swap(mScene.mAttributes);
     mBakedAttributes = mScene.mAttributeKeys;
+    mBakedMissing = mScene.mAttributeMissing;
     mGeneration = accelerator.getGeneration();
     return true;
 }
