@@ -23,6 +23,7 @@ constant uint kFeatures [[function_constant(0)]];
 constant bool kSpatialGraph = kFeatures & FEATURE_SPATIAL_GRAPH;
 constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
+constant bool kIridescence = kFeatures & FEATURE_IRIDESCENCE;
 constant bool kMapRamp = kFeatures & FEATURE_MAP_RAMP;
 
 // ---- images
@@ -681,6 +682,7 @@ enum LobeKind : uint
 
 enum LobeFlags : uint
 {
+    LOBE_IRIDESCENT = 1 << 5,
     LOBE_BECKMANN   = 1 << 0,
     LOBE_COUPLED    = 1 << 1,           // shares its energy with a glass lobe
     LOBE_COATED     = 1 << 2,
@@ -753,8 +755,55 @@ struct Scatter
 };
 
 
+// DWA artistic iridescence modulates reflection without changing the proposal.
+struct Iridescence
+{
+    float3 primary, secondary;
+    float amount, thickness, exponent, normal, grazing;
+    uint flip, count, offset, hsv;
+};
+
+inline float irisHue(float3 c)
+{
+    const float top = maxOf(c), chroma = top + maxOf(-c);
+    if (chroma < 1e-6f) return 0.f;
+    const float h = top == c.r ? (c.g - c.b) / chroma :
+                    top == c.g ? 2.f + (c.b - c.r) / chroma : 4.f + (c.r - c.g) / chroma;
+    return fract(h / 6.f);
+}
+
+inline float3 hueSpectrum(float h)
+{
+    return saturate(abs(fract(h + float3(0.f, 2.f/3.f, 1.f/3.f)) * 6.f - 3.f) - 1.f);
+}
+
+inline float3 irisTint(const device Frame& frame, thread const Iridescence& iris, float c)
+{
+    const float t = fract(pow(abs(1.f - c), iris.exponent) * iris.thickness);
+    float3 color;
+    if (iris.count) {
+        const device float* points = frame.curves + iris.offset;
+        color = iris.count == 1 ? rampColor(points) : evaluateRampSpan(points, iris.count, t);
+        if (iris.hsv) color = color.z * mix(float3(1.f), hueSpectrum(color.x), color.y);
+    } else {
+        float a = irisHue(iris.primary), b = irisHue(iris.secondary);
+        if (all(abs(iris.primary - iris.secondary) < 1e-6f)) {
+            color = iris.flip ? iris.primary : hueSpectrum(a + t);
+        } else {
+            if (b < a && !iris.flip) b += 1.f;
+            else if (a < b && iris.flip) a += 1.f;
+            const float back = 1.f / (abs(b - a) / .166667f + 1.f);
+            const float span = 1.f - back;
+            color = t < span ? hueSpectrum(mix(a, b, t / span)) :
+                    mix(hueSpectrum(b), hueSpectrum(a), (t - span) / back);
+        }
+    }
+    return mix(float3(1.f), color, iris.amount * saturate(mix(iris.grazing, iris.normal, c)));
+}
+
 struct Surface
 {
+    Iridescence iris;
     float3 position, ng, n, wo;
     float3 coatN, fuzzN;    // may have maps of their own
     float3 tangent;         // of s, not normalized
@@ -1083,6 +1132,10 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
             f += a * a * ((1.f - missing) * eo * ei * ci * kInvPi / missing) / (1.f - a * missing);
             pdf = mix(pdf, ci * ei * kInvPi / missing, w);
         }
+    }
+    if (kIridescence && (lobe.flags & LOBE_IRIDESCENT)) {
+        const float cosine = lobe.roughness < kLightEpsilon ? co : .5f * (cmi + dot(m, wo));
+        f *= irisTint(frame, surface.iris, cosine);
     }
     return f * (lobe.under * fix);
 }
@@ -1693,6 +1746,23 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #define VALUE(name) evaluate(frame, tiles, material.name, ctx)
 #define AMOUNT(name) saturate(average(VALUE(name)))
 
+    if (kIridescence && material.iridescenceTarget) {
+        thread Iridescence& iris = surface.iris;
+        iris.amount = AMOUNT(iridescence);
+        iris.thickness = max(0.f, average(VALUE(irisThickness)));
+        iris.exponent = max(0.f, average(VALUE(irisExponent)));
+        iris.normal = AMOUNT(irisNormal);
+        iris.grazing = AMOUNT(irisGrazing);
+        iris.count = material.irisCount;
+        iris.offset = material.irisRamp;
+        iris.hsv = material.irisHSV;
+        iris.flip = material.hueFlip;
+        if (!iris.count) {
+            iris.primary = saturate(VALUE(irisPrimary));
+            iris.secondary = saturate(VALUE(irisSecondary));
+        }
+    }
+
     // What the physical layers leave open
     const float3 layerTransmission = kLayered && material.layers >= 0 && entering && !diffuseOnly
         ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness) : float3(1.f);
@@ -1876,12 +1946,14 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             }
             coated = LOBE_COATED;
         }
+        if (kIridescence && material.iridescenceTarget == 2) lobe.flags |= LOBE_IRIDESCENT;
         addSpecular(surface, frame, lobe, coatRoughness, coat, minRoughness);
         lobe.normal = mirror;
         lobe.film = nullptr;
     }
 
     lobe.flags = coated | (flags & MATERIAL_BECKMANN ? LOBE_BECKMANN : 0);
+    if (kIridescence && material.iridescenceTarget == 1) lobe.flags |= LOBE_IRIDESCENT;
     const float anisotropy = clamp(average(VALUE(anisotropy)), -1.f, 1.f);
     if (kBrushed && anisotropy != 0.f) {
         const float3 side = surface.tangent - dot(surface.tangent, surface.n) * surface.n;
