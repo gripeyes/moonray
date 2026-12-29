@@ -65,6 +65,20 @@ inline float2 sampleImage(const device float* table, uint width, uint height, fl
                   (row + saturate((u.y - table[row]) / max(rows, 1e-20f))) / height);
 }
 
+inline float2 aperturePoint(const device Frame& frame, float2 u)
+{
+    if (frame.apertureWidth) {
+        float pdf;
+        return 2.f * sampleImage(frame.curves + frame.apertureOffset, frame.apertureWidth,
+                                  frame.apertureHeight, u, pdf) - 1.f;
+    }
+    if (!frame.apertureSides) return toDisk(u);
+    const float pos = u.x * frame.apertureSides;
+    const uint i = min(uint(pos), frame.apertureSides - 1), j = (i + 1) % frame.apertureSides;
+    const device float* p = frame.curves + frame.apertureOffset;
+    return sqrt(u.y) * mix(float2(p[2*i], p[2*i+1]), float2(p[2*j], p[2*j+1]), pos - i);
+}
+
 inline float imageDensity(const device float* table, uint width, uint height, float2 st)
 {
     const uint row = min(uint(st.y * height), height - 1), column = min(uint(st.x * width), width - 1);

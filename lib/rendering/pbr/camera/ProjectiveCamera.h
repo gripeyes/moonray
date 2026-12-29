@@ -27,6 +27,11 @@ class ProjectiveCamera : public Camera
 public:
     float getDofFocusDistance() const { return mDofFocusDistance; }
     float getDofLensRadius() const { return mDofLensRadius; }
+    const LensDistribution& getLensDistribution() const { return mLensDistribution; }
+    void createPinholeRay(mcrt_common::RayDifferential* ray, float x, float y, float time) const
+    {
+        createSimpleRay(ray, scene_rdl2::math::Vec3f(x, y, -1.f), time);
+    }
 
     explicit ProjectiveCamera(const scene_rdl2::rdl2::Camera* rdlCamera);
 

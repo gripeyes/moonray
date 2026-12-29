@@ -120,6 +120,7 @@ class ShapedPixelFilter final : public PixelFilter
 {
 public:
     using Shape = double (*)(double);
+    const auto& cumulativeWeights() const { return mCdf; }
 
     ShapedPixelFilter(float footprint, Shape shape) :
         PixelFilter(footprint)

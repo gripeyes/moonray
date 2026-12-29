@@ -853,6 +853,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     [encoder setBuffer:m.mPaths offset:0 atIndex:3];
                     [encoder setBuffer:m.mLive[0] offset:0 atIndex:4];
                     [encoder setBuffer:m.mCounts offset:0 atIndex:5];
+                    [encoder useResource:m.mCurves usage:MTLResourceUsageRead];
                     compute(encoder, m.mBegin, count);
 
                     // One surface at a time. The last one only looks for lights.

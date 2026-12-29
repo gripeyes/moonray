@@ -506,7 +506,9 @@ struct Frame
     uint frameNumber;
     uint samplesPerPixel;
 
-    uint filterType;            // 0 box, 1 cubic, 2 quadratic
+    uint filterType;            // 0 box, 1 cubic, 2 quadratic, 3 tabulated
+    uint filterCdf, filterBins;
+    uint apertureOffset, apertureSides, apertureWidth, apertureHeight;
     float filterWidth;
 
     uint maxDepth, maxDiffuse, maxGlossy, maxMirror;

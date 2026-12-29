@@ -1091,7 +1091,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     Random random = {sample, mixBits(pixel.x + mixBits(pixel.y + mixBits(frame.frameNumber))), 0};
     const float2 raster = float2(pixel) + filterOffset(frame, random.pair());
 
-    const float2 lens = frame.lensRadius > 0.f ? toDisk(random.pair()) * frame.lensRadius : float2(0.f);
+    const float2 lens = frame.lensRadius > 0.f ? aperturePoint(frame, random.pair()) * frame.lensRadius : float2(0.f);
     device Path& path = paths[index];
     path = {};
     if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion || frame.animatedProjection) {

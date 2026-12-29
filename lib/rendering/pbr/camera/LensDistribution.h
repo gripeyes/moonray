@@ -19,6 +19,9 @@ public:
     void update();
 
     float sampleLens(float &u, float &v) const;
+    const ImageDistribution* image() const { return mBokeh && !mBokehImage.empty() ? mBokehImageDist.get() : nullptr; }
+    int polygonSize() const { return mBokeh && mBokehImage.empty() && mBokehSides >= 3 && mBokehVertices ? mBokehSides : 0; }
+    const scene_rdl2::math::Vec2f* vertices() const { return mBokehVertices.get(); }
 protected:
 
     const scene_rdl2::rdl2::Camera* mCamera;

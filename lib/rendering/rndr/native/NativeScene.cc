@@ -2335,7 +2335,7 @@ NativeScene::addCamera(const FrameState& fs)
     Vec3f eye;
     const auto through = [&](float px, float py, float time) {
         mcrt_common::RayDifferential ray;
-        camera.createRay(&ray, px, py, time, .5f, .5f, false);
+        perspective.createPinholeRay(&ray, px, py, time);
         // Put both projection endpoints in the open frame. Keep the
         // rigid camera motion separate from raster interpolation.
         if (mFrame.orthographic) return ray.getOrigin() - axis(3);
@@ -2345,7 +2345,44 @@ NativeScene::addCamera(const FrameState& fs)
         return d / -dot(d, backward);
     };
     if (camera.getIsDofEnabled()) {
-        read.requireOff("bokeh", "a shaped lens");
+        // Reuse the CPU lens vertices or the level-zero nearest-filter image
+        // density. ProjectiveCamera uses sampleLens for position only.
+        const auto& lens = perspective.getLensDistribution();
+        mFrame.apertureOffset = mCurves.size();
+        if (const auto* image = lens.image()) {
+            const int w = image->getWidth(), h = image->getHeight();
+            if (w <= 0 || h <= 0 || uint64_t(w) * h > 16777216) {
+                refuse("invalid aperture image or more than 16M texels");
+                return;
+            }
+            mFrame.apertureWidth = w;
+            mFrame.apertureHeight = h;
+            mCurves.resize(mCurves.size() + h + 1 + size_t(h) * (w + 1));
+            float* rows = mCurves.data() + mFrame.apertureOffset;
+            double total = 0.;
+            for (int y = 0; y < h; ++y) {
+                float* line = rows + h + 1 + size_t(y) * (w + 1);
+                double sum = 0.;
+                for (int x = 0; x < w; ++x) {
+                    sum += image->pdf((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
+                    line[x + 1] = float(sum);
+                }
+                if (sum > 0.) for (int x = 1; x <= w; ++x) line[x] /= float(sum);
+                total += sum;
+                rows[y + 1] = float(total);
+            }
+            if (!(total > 0.) || !std::isfinite(total)) {
+                refuse("invalid aperture density");
+                return;
+            }
+            for (int y = 1; y <= h; ++y) rows[y] /= float(total);
+        } else if (lens.polygonSize()) {
+            mFrame.apertureSides = lens.polygonSize();
+            for (int i = 0; i < lens.polygonSize(); ++i) {
+                const auto& v = lens.vertices()[i];
+                mCurves.insert(mCurves.end(), {v.x, v.y});
+            }
+        }
         mFrame.lensRadius = perspective.getDofLensRadius();
         mFrame.focusDistance = perspective.getDofFocusDistance();
     }
@@ -2410,7 +2447,13 @@ NativeScene::addCamera(const FrameState& fs)
     if (dynamic_cast<const pbr::BoxPixelFilter*>(fs.mPixelFilter)) mFrame.filterType = 0;
     else if (dynamic_cast<const pbr::CubicBSplinePixelFilter*>(fs.mPixelFilter)) mFrame.filterType = 1;
     else if (dynamic_cast<const pbr::QuadraticBSplinePixelFilter*>(fs.mPixelFilter)) mFrame.filterType = 2;
-    else refuse("a sharp pixel filter");
+    else if (const auto* filter = dynamic_cast<const pbr::ShapedPixelFilter*>(fs.mPixelFilter)) {
+        const auto& cdf = filter->cumulativeWeights();
+        mFrame.filterType = 3;
+        mFrame.filterCdf = mCurves.size();
+        mFrame.filterBins = cdf.size() - 1;
+        mCurves.insert(mCurves.end(), cdf.begin(), cdf.end());
+    } else refuse("an unknown pixel filter");
     mFrame.filterWidth = fs.mPixelFilter->getDesiredFootprint();
 }
 
