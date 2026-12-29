@@ -484,8 +484,22 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         const bool mirror = !structured(lobe) && lobe.roughness < kLightEpsilon;
         if (!(layer.attribute & (lobe.diffuse() ? 4u : mirror ? 16u : 8u))) continue;
         ++count;
-        if (layer.source == LAYER_DIFFUSE_COLOR) {
-            value += lobe.color;
+        if (layer.source == LAYER_LOBE_NORMAL) {
+            value += lobe.normal;
+            continue;
+        }
+        if (layer.source == LAYER_LOBE_ROUGHNESS) {
+            const bool anisotropic = !lobe.transmits() && (lobe.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL));
+            value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
+            continue;
+        }
+        if (layer.source == LAYER_LOBE_COLOR) {
+            // BsdfLobe::getProperty uses scale and normal-incidence Fresnel.
+            // Lambert and velvet instead expose their intrinsic color.
+            if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN) value += lobe.color;
+            else if (structured(lobe)) value += lobe.weight;
+            else value += lobe.weight * (lobe.transmits() ? glassFresnelTransmission(lobe, 1.f)
+                                                          : lobeFresnel(lobe, 1.f));
             continue;
         }
         bool trapped = false;
@@ -500,7 +514,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
         if (pdf > 0.f && all(isfinite(f / pdf))) value += f / pdf;
     }
-    return layer.source == LAYER_ALBEDO && count ? value / float(count) : value;
+    return layer.source != LAYER_LOBE_COLOR && count ? value / float(count) : value;
 }
 
 inline float3 cameraLocal(const device Frame& frame, float3 v)
@@ -562,7 +576,9 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
                         screenPoint(frame, hit.position - dp, time - .01f)) / (.02f * frame.shutterDuration), 0.f);
             break;
         }
-        case LAYER_DIFFUSE_COLOR:
+        case LAYER_LOBE_COLOR:
+        case LAYER_LOBE_NORMAL:
+        case LAYER_LOBE_ROUGHNESS:
         case LAYER_ALBEDO:
             if (kMaterialAovs) v = materialOutput(frame, surface, layer, sample, seed);
             break;
