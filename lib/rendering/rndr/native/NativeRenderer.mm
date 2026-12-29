@@ -602,7 +602,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     }
     std::vector<native::InstanceTransform> instances(accelerator.getRecordCount());
     for (uint32_t i = 0; i < instances.size(); ++i) {
-        accelerator.getInstanceRows(i, instances[i].rows);
+        accelerator.getInstanceRows(i, instances[i].rows, instances[i].shadowEpsilon);
     }
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
         !upload(mAttributes, mScene.mAttributes) || !upload(mInstances, instances)) return false;

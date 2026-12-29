@@ -32,6 +32,12 @@ public:
 
     finline bool isSupported(AttributeKey key) const;
 
+    // Constant attributes are packed without padding in the constructor.
+    bool containsOnly(AttributeKey key) const
+    {
+        return isSupported(key) && mConstants.size() == key.getSize();
+    }
+
     size_t getMemory() const {
         return sizeof(InstanceAttributes) +
             scene_rdl2::util::getVectorElementsMemory(mKeyOffset) +

@@ -277,6 +277,7 @@ struct Assignment
 struct InstanceTransform
 {
     float rows[12];             // 3 rows of 4, instance to parent
+    float shadowEpsilon;        // negative when no override is present
 };
 
 enum LayerSource
@@ -420,6 +421,7 @@ struct Walk
     NativeVec3 normal;     uint material;
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
+    float shadowEpsilon;
     uint pad0, pad1, pad2;
 };
 

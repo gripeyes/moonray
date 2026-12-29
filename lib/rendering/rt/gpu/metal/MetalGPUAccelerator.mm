@@ -18,6 +18,7 @@
 #include <moonray/rendering/geom/prim/CubicSpline.h>
 #include <moonray/rendering/geom/prim/Curves.h>
 #include <moonray/rendering/geom/prim/Instance.h>
+#include <moonray/rendering/shading/InstanceAttributes.h>
 #include <moonray/rendering/geom/prim/Mesh.h>
 #include <moonray/rendering/geom/prim/OpenSubdivMesh.h>
 #include <moonray/rendering/geom/prim/Points.h>
@@ -1610,9 +1611,12 @@ MetalGPUAccelerator::bindNative(id<MTLComputeCommandEncoder> encoder, id<MTLInte
 }
 
 void
-MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows) const
+MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon) const
 {
     const MetalGPUInstance* instance = record < mInstanceByUserID.size() ? mInstanceByUserID[record] : nullptr;
+    const auto* attrs = instance ? instance->mInstance->getAttributes() : nullptr;
+    const auto key = shading::StandardAttributes::sShadowRayEpsilon;
+    shadowEpsilon = attrs && attrs->isSupported(key) ? std::max(0.f, attrs->getAttribute(key)) : -1.f;
     const MetalGPUXform xform = instance ? instance->mXforms[0] : MetalGPUXform::identityXform();
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) rows[4 * r + c] = xform.m[r][c];
@@ -1641,7 +1645,10 @@ MetalGPUAccelerator::findNativeObstacle() const
         }
         if (group->mHasVdb) return "volumes";
         for (const auto* instance : group->mInstances) {
-            if (instance->mInstance->getAttributes()) return "instances with their own values";
+            const auto* attrs = instance->mInstance->getAttributes();
+            if (attrs && !attrs->containsOnly(shading::StandardAttributes::sShadowRayEpsilon)) {
+                return "unsupported instance attributes";
+            }
         }
         return {};
     };
