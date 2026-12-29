@@ -798,12 +798,8 @@ inline float addPhysicalLayers(thread Surface& surface, const device Frame& fram
     const device PhysicalLayers& set = frame.physicalLayers[material.layers];
 #define AMOUNT(slot) average(evaluate(frame, tiles, slot, st, footprint))
     thread float* table = surface.layers;
-    const float3 mirror = adaptNormal(surface.n, surface.ng, surface.wo);
     const Basis basis = basisAround(surface.n);
-    const float3 n = basis.toLocal(mirror), dp = basis.toLocal(surface.tangent);
-
-    float3 along = dp - dot(dp, n) * n;
-    along = dot(along, along) > 1e-12f ? normalize(along) : basisAround(n).x;
+    const float3 dp = basis.toLocal(surface.tangent);
     int count = 0;
     float gaps = 1.f;
     for (int i = 0; i < kPhysicalLayers; ++i) {
@@ -815,6 +811,17 @@ inline float addPhysicalLayers(thread Surface& surface, const device Frame& fram
         const float3 scatter = max(evaluate(frame, tiles, layer.scattering, st, footprint), 0.f);
         // The first layer may be nothing but air
         if (!count && givenIor <= 1.f && (thickness <= 0.f || (all(passes >= 1.f) && all(scatter <= 0.f)))) continue;
+        // LayerExit adapts the chosen shading-space normal once, before
+        // LayerFlux projects the surface tangent onto each interface.
+        const float3 raw = evaluate(frame, tiles, layer.normal, st, footprint);
+        const float squared = dot(raw, raw);
+        const float3 ns = squared > 1e-12f && squared < 1e12f && dot(raw, surface.n) > 0.f
+                        ? normalize(raw) : surface.n;
+        const float3 mirror = adaptNormal(ns, surface.ng, surface.wo);
+        const float3 localNormal = basis.toLocal(mirror);
+        const float3 n = localNormal.z > 0.f ? normalize(localNormal) : float3(0.f, 0.f, 1.f);
+        float3 along = dp - dot(dp, n) * n;
+        along = dot(along, along) > 1e-12f ? normalize(along) : basisAround(n).x;
         const float ior = clamp(givenIor, 1.f, 3.f);
         const float roughness = clamp(AMOUNT(layer.roughness), 0.f, 1.f);
         const float anisotropy = clamp(AMOUNT(layer.anisotropy), -.99f, .99f);

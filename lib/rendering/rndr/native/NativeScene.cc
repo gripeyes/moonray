@@ -386,9 +386,11 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
         layer.scattering = read.color(name("scattering").c_str(), sBlack);
         layer.particles = read.get<rdl2::Int>(name("particles").c_str(), 0);
         layer.particleRoughness = read.scalar(name("particle_roughness").c_str(), .5f);
-        read.requireUnbound(name("normal").c_str());
+        // evalVec3f replaces the value on binding, unlike a colour slot.
+        const auto* normalMap = read.binding(name("normal").c_str());
         const Vec3f normal = read.get<rdl2::Vec3f>(name("normal").c_str(), Vec3f(0.f));
-        if (dot(normal, normal) > 1e-12f) refuse("a constant normal of a physical layer");
+        layer.normal = normalMap ? mapSlot(normalMap, sWhite)
+                                 : native::Slot{{normal.x, normal.y, normal.z}, -1};
         const auto& s = layer.scattering.value;
         const float most = max(s.x, max(s.y, s.z));
         if (most > 0.f && (layer.scattering.texture != -1 || layer.thickness.texture != -1 ||

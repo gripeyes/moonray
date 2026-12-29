@@ -144,7 +144,7 @@ struct PhysicalLayers
 {
     struct
     {
-        Slot mask, ior, roughness, anisotropy;
+        Slot mask, ior, roughness, anisotropy, normal;
         Slot thickness, absorption, phase, scattering, particleRoughness;
         int particles;          // 0 grains, 1 flakes, 2 threads
         int pad0, pad1, pad2;
