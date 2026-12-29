@@ -71,6 +71,7 @@ public:
     std::vector<uint32_t> mLightLists;
     std::vector<native::LightFilter> mFilters;
     std::vector<float> mCurves;             // of light filters and metals
+    std::vector<native::PhysicalLayers> mPhysicalLayers;
     std::vector<native::Layer> mLayers;
     std::vector<int> mAttributeKeys;        // what bake() stores for the layers
 
@@ -81,6 +82,7 @@ public:
 private:
     int addMetal(const scene_rdl2::rdl2::Material* material);
     int addMaterial(const scene_rdl2::rdl2::Material* material);
+    int addPhysicalLayers(const scene_rdl2::rdl2::Material* material, const native::Material& base);
     int addTexture(const scene_rdl2::rdl2::SceneObject* map, bool normal);
     int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);
     void addLights(const FrameState& fs);

@@ -22,15 +22,22 @@
 // the surface. Interface 0 lies above layer 0. Lengths are in millimetres.
 
 #ifndef LT_NO_ENERGY
-#include <moonray/rendering/shading/bsdf/LayeredEnergy.h>
+#include "LayeredEnergy.h"
 #endif
-#include <moonray/rendering/shading/bsdf/Microflake.h>
+#include "Microflake.h"
 
-#include <algorithm>
-#include <cmath>
-
+#ifdef __METAL_VERSION__
+#define LT_REF thread
 namespace moonray {
 namespace shading {
+namespace std = metal;
+#else
+#define LT_REF
+#include <algorithm>
+#include <cmath>
+namespace moonray {
+namespace shading {
+#endif
 
 typedef unsigned int LtUint;
 
@@ -68,23 +75,23 @@ struct LtStack
 
 inline LtVec ltVec(float x, float y, float z) { LtVec v; v.x = x; v.y = y; v.z = z; return v; }
 inline LtColor ltColor(float r, float g, float b) { LtColor c; c.r = r; c.g = g; c.b = b; return c; }
-inline LtColor ltMul(const LtColor& a, const LtColor& b) { return ltColor(a.r*b.r, a.g*b.g, a.b*b.b); }
-inline LtColor ltScale(const LtColor& a, float s) { return ltColor(a.r*s, a.g*s, a.b*s); }
-inline float ltDot(const LtVec& a, const LtVec& b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
-inline LtVec ltNeg(const LtVec& a) { return ltVec(-a.x, -a.y, -a.z); }
+inline LtColor ltMul(LT_REF const LtColor& a, LT_REF const LtColor& b) { return ltColor(a.r*b.r, a.g*b.g, a.b*b.b); }
+inline LtColor ltScale(LT_REF const LtColor& a, float s) { return ltColor(a.r*s, a.g*s, a.b*s); }
+inline float ltDot(LT_REF const LtVec& a, LT_REF const LtVec& b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+inline LtVec ltNeg(LT_REF const LtVec& a) { return ltVec(-a.x, -a.y, -a.z); }
 
-inline LtVec ltUnit(const LtVec& a)
+inline LtVec ltUnit(LT_REF const LtVec& a)
 {
     const float s = 1.f / std::sqrt(std::max(ltDot(a, a), 1.e-20f));
     return ltVec(a.x*s, a.y*s, a.z*s);
 }
 
-inline LtVec ltLocal(const LtInterface& f, const LtVec& v)
+inline LtVec ltLocal(LT_REF const LtInterface& f, LT_REF const LtVec& v)
 {
     return ltVec(ltDot(f.x, v), ltDot(f.y, v), ltDot(f.z, v));
 }
 
-inline LtVec ltWorld(const LtInterface& f, const LtVec& v)
+inline LtVec ltWorld(LT_REF const LtInterface& f, LT_REF const LtVec& v)
 {
     return ltVec(f.x.x*v.x + f.y.x*v.y + f.z.x*v.z,
                  f.x.y*v.x + f.y.y*v.y + f.z.y*v.z,
@@ -102,14 +109,14 @@ inline LtUint ltHash(LtUint a, LtUint b)
 }
 
 // PCG, in [0, 1)
-inline float ltRandom(LtUint& s)
+inline float ltRandom(LT_REF LtUint& s)
 {
     s = s * 747796405u + 2891336453u;
     const LtUint w = ((s >> ((s >> 28) + 4u)) ^ s) * 277803737u;
     return (float)(((w >> 22) ^ w) >> 8) * 5.9604645e-8f;
 }
 
-inline float ltFresnel(float c, float ratio, float& t)
+inline float ltFresnel(float c, float ratio, LT_REF float& t)
 {
     const float k = 1.f - ratio*ratio*(1.f - c*c);
     if (k <= 0.f) {
@@ -133,16 +140,16 @@ inline float ltConductor(float c, float eta, float k)
     return 0.5f * rs * (1.f + (q - w) / (q + w));
 }
 
-inline bool ltSmooth(const LtInterface& f) { return f.ax <= 0.f; }
+inline bool ltSmooth(LT_REF const LtInterface& f) { return f.ax <= 0.f; }
 
-inline float ltSmith(const LtInterface& f, const LtVec& v)
+inline float ltSmith(LT_REF const LtInterface& f, LT_REF const LtVec& v)
 {
     const float x = v.x*f.ax, y = v.y*f.ay, z2 = v.z*v.z;
     return 2.f / (1.f + std::sqrt(1.f + (x*x + y*y)/(z2 + 1.e-20f)));
 }
 
 // GGX density of the facets that are visible from v, with c = dot(v, m)
-inline float ltFacets(const LtInterface& f, const LtVec& v, const LtVec& m, float c)
+inline float ltFacets(LT_REF const LtInterface& f, LT_REF const LtVec& v, LT_REF const LtVec& m, float c)
 {
     const float x = m.x/f.ax, y = m.y/f.ay;
     const float t = x*x + y*y + m.z*m.z;
@@ -151,7 +158,7 @@ inline float ltFacets(const LtInterface& f, const LtVec& v, const LtVec& m, floa
 }
 
 // Visible facets by a spherical cap, Dupuy and Benyoub 2023, on the side of v
-inline LtVec ltFacet(const LtInterface& f, const LtVec& v, float r1, float r2)
+inline LtVec ltFacet(LT_REF const LtInterface& f, LT_REF const LtVec& v, float r1, float r2)
 {
     const LtVec s = ltUnit(ltVec(v.x*f.ax, v.y*f.ay, std::abs(v.z)));
     const float phi = 2.f*LT_PI*r1, z = (1.f - r2)*(1.f + s.z) - s.z;
@@ -163,7 +170,7 @@ inline LtVec ltFacet(const LtInterface& f, const LtVec& v, float r1, float r2)
 // Light that a rough interface scatters more than once leaves in the same
 // directions here instead of being lost, so white layers stay white. Always
 // uses the direction toward the eye, v, like the walk.
-inline float ltGain(const LtInterface& f, const LtVec& v, float ratio)
+inline float ltGain(LT_REF const LtInterface& f, LT_REF const LtVec& v, float ratio)
 {
 #ifdef LT_NO_ENERGY
     return 1.f;
@@ -198,7 +205,7 @@ struct LtBounce
 // v and o are local. The weight counts energy, without the change of radiance
 // between media. 'through' forces a crossing and keeps its Fresnel weight.
 inline LtBounce
-ltBounce(const LtInterface& f, const LtVec& v, float ratio, bool through, float r0, float r1, float r2)
+ltBounce(LT_REF const LtInterface& f, LT_REF const LtVec& v, float ratio, bool through, float r0, float r1, float r2)
 {
     LtBounce b;
     b.o = ltVec(0.f, 0.f, 1.f);
@@ -235,7 +242,7 @@ ltBounce(const LtInterface& f, const LtVec& v, float ratio, bool through, float 
 
 // Both directions on the side of v. Value without cosine, and the density of ltBounce.
 inline float
-ltReflect(const LtInterface& f, const LtVec& v, const LtVec& o, float ratio, float& pdf)
+ltReflect(LT_REF const LtInterface& f, LT_REF const LtVec& v, LT_REF const LtVec& o, float ratio, LT_REF float& pdf)
 {
     pdf = 0.f;
     if (v.z*o.z <= 0.f || ltSmooth(f)) return 0.f;
@@ -251,7 +258,7 @@ ltReflect(const LtInterface& f, const LtVec& v, const LtVec& o, float ratio, flo
 // Light comes from v and leaves along o on the other side. Energy per solid angle
 // without the cosine of o. The density belongs to a forced crossing.
 inline float
-ltTransmit(const LtInterface& f, const LtVec& v, const LtVec& o, float ratio, float& pdf)
+ltTransmit(LT_REF const LtInterface& f, LT_REF const LtVec& v, LT_REF const LtVec& o, float ratio, LT_REF float& pdf)
 {
     pdf = 0.f;
     if (v.z*o.z >= 0.f || ltSmooth(f)) return 0.f;
@@ -268,13 +275,13 @@ ltTransmit(const LtInterface& f, const LtVec& v, const LtVec& o, float ratio, fl
 }
 
 // Share of the light that particles remove per millimetre along d
-inline float ltArea(const LtLayer& l, const LtVec& d)
+inline float ltArea(LT_REF const LtLayer& l, LT_REF const LtVec& d)
 {
     return l.particles == 0 ? 1.f : microflakeArea(l.flake, d.x, d.y, d.z);
 }
 
 // d is the direction of travel, o the next one
-inline float ltPhase(const LtLayer& l, const LtVec& d, const LtVec& o)
+inline float ltPhase(LT_REF const LtLayer& l, LT_REF const LtVec& d, LT_REF const LtVec& o)
 {
     if (l.particles == 0) {
         const float q = std::max(1.f + l.g*l.g - 2.f*l.g*ltDot(d, o), 1.e-8f);
@@ -284,7 +291,7 @@ inline float ltPhase(const LtLayer& l, const LtVec& d, const LtVec& o)
     return 0.25f * microflakeNormals(l.flake, h.x, h.y, h.z) / microflakeArea(l.flake, d.x, d.y, d.z);
 }
 
-inline LtVec ltPhaseSample(const LtLayer& l, const LtVec& d, float u, float v)
+inline LtVec ltPhaseSample(LT_REF const LtLayer& l, LT_REF const LtVec& d, float u, float v)
 {
     LtVec o;
     if (l.particles != 0) {
@@ -307,7 +314,7 @@ inline LtVec ltPhaseSample(const LtLayer& l, const LtVec& d, float u, float v)
                         -p*sign*d.x - q*d.y + c*d.z));
 }
 
-inline LtColor ltDecay(const LtLayer& l, float area, float length)
+inline LtColor ltDecay(LT_REF const LtLayer& l, float area, float length)
 {
     return ltColor(std::exp(-(l.absorb.r + area*l.scatter.r)*length),
                    std::exp(-(l.absorb.g + area*l.scatter.g)*length),
@@ -315,7 +322,7 @@ inline LtColor ltDecay(const LtLayer& l, float area, float length)
 }
 
 // Chance that the walk crosses this length without an event, over the channels
-inline float ltSurvive(const LtLayer& l, float area, float length)
+inline float ltSurvive(LT_REF const LtLayer& l, float area, float length)
 {
     const float s = area*length;
     return (std::exp(-l.scatter.r*s) + std::exp(-l.scatter.g*s) + std::exp(-l.scatter.b*s)) * (1.f/3.f);
@@ -341,7 +348,7 @@ struct LtChain
 // One estimate of the reflection times the cosine of wi. White, lossless layers
 // return less than one only for light that rough interfaces send into each other.
 inline LtColor
-ltEval(const LtStack& s, const LtVec& wo, const LtVec& wi, LtUint& seed)
+ltEval(LT_REF const LtStack& s, LT_REF const LtVec& wo, LT_REF const LtVec& wi, LT_REF LtUint& seed)
 {
     LtColor sum = ltColor(0.f, 0.f, 0.f);
     if (wo.z <= 1.e-5f || wi.z <= 1.e-5f || s.count == 0) return sum;
@@ -406,7 +413,7 @@ ltEval(const LtStack& s, const LtVec& wo, const LtVec& wi, LtUint& seed)
             w = ltScale(w, 1.f/keep);
         }
 
-        const LtLayer& l = s.layers[i];
+        LT_REF const LtLayer& l = s.layers[i];
         const float scale = 1.f / (l.ior*l.ior);
         const float length = std::max(d.z < 0.f ? l.mm - depth : depth, 0.f) / std::abs(d.z);
         const float most = std::max(l.scatter.r, std::max(l.scatter.g, l.scatter.b));
@@ -513,7 +520,7 @@ ltEval(const LtStack& s, const LtVec& wo, const LtVec& wi, LtUint& seed)
         const float outer = j > 0 ? s.layers[j-1].ior : 1.f;
         const float inner = s.layers[j].ior;
         if (outer != inner) {
-            const LtInterface& f = s.layers[j].top;
+            LT_REF const LtInterface& f = s.layers[j].top;
             const LtVec v = ltLocal(f, ltNeg(d));
             w = ltScale(w, ltGain(f, v, down ? outer/inner : inner/outer));
             if (down && lit > i) {
@@ -543,7 +550,7 @@ ltEval(const LtStack& s, const LtVec& wo, const LtVec& wi, LtUint& seed)
                 if (value > 0.f) {
                     LtColor a = w;
                     if (j > 0) {
-                        const LtLayer& o = s.layers[j-1];
+                        LT_REF const LtLayer& o = s.layers[j-1];
                         a = ltMul(ltMul(a, chain.weight[j-1]), ltDecay(o, chain.area[j-1], o.mm / u.z));
                     }
                     const float k = value * ltBalance(last, density) * scale * std::abs(lu.z);
@@ -586,9 +593,18 @@ ltEval(const LtStack& s, const LtVec& wo, const LtVec& wi, LtUint& seed)
 #define LT_K 8
 #define LT_FLUX 11
 #define LT_BASE 16
-inline LtUint ltBits(float x) { union { float f; LtUint i; } u; u.f = x; return u.i; }
+inline LtUint ltBits(float x) 
+{
+#ifdef __METAL_VERSION__
+    return as_type<LtUint>(x);
+#else
+    union { float f; LtUint i; } u;
+    u.f = x;
+    return u.i;
+#endif
+}
 
-inline LtInterface ltFace(const float* p, int o)
+inline LtInterface ltFace(LT_REF const float* p, int o)
 {
     LtInterface f;
     f.z = ltVec(p[o], p[o+1], p[o+2]);
@@ -601,7 +617,7 @@ inline LtInterface ltFace(const float* p, int o)
 
 // Holes go through whole layers. Every estimate draws one of the columns that has
 // at least one layer. The returned share of the surface has such a column.
-inline float ltColumn(const float* p, LtUint& seed, LtStack& s)
+inline float ltColumn(LT_REF const float* p, LT_REF LtUint& seed, LT_REF LtStack& s)
 {
     const int count = (int)p[LT_COUNT];
     float bare = 1.f;
@@ -649,7 +665,7 @@ inline float ltColumn(const float* p, LtUint& seed, LtStack& s)
 
 // Width of a buried reflection seen from outside. Refraction widens it by the
 // index, and both crossings add their own blur.
-inline void ltGlossy(const float* p, int slot, int count, LtInterface& f)
+inline void ltGlossy(LT_REF const float* p, int slot, int count, LT_REF LtInterface& f)
 {
     f = ltFace(p, slot < count ? LT_HEADER + slot*LT_STRIDE : LT_BASE);
     const float ior = p[LT_HEADER + (slot - 1)*LT_STRIDE + 9];
@@ -666,7 +682,7 @@ inline void ltGlossy(const float* p, int slot, int count, LtInterface& f)
 }
 
 // Shares of a cosine lobe and of one glossy lobe for each buried reflector.
-inline void ltShares(const float* p, float shares[LT_LAYERS + 1])
+inline void ltShares(LT_REF const float* p, LT_REF float* shares)
 {
     const int count = (int)p[LT_COUNT];
     const bool metal = p[LT_METAL] > 0.f;
@@ -693,7 +709,7 @@ inline void ltShares(const float* p, float shares[LT_LAYERS + 1])
     for (int j = 0; j <= LT_LAYERS; ++j) shares[j] = shares[j] / total;
 }
 
-inline float ltGlossyPdf(const LtInterface& f, const LtVec& o, const LtVec& i)
+inline float ltGlossyPdf(LT_REF const LtInterface& f, LT_REF const LtVec& o, LT_REF const LtVec& i)
 {
     const LtVec v = ltLocal(f, o), l = ltLocal(f, i);
     if (v.z <= 0.f) return 0.f;
@@ -702,7 +718,7 @@ inline float ltGlossyPdf(const LtInterface& f, const LtVec& o, const LtVec& i)
     return h.z > 0.f && c > 1.e-6f ? ltFacets(f, v, h, c) / (4.f*c) : 0.f;
 }
 
-inline LtVec ltGlossySample(const LtInterface& f, const LtVec& o, float r1, float r2)
+inline LtVec ltGlossySample(LT_REF const LtInterface& f, LT_REF const LtVec& o, float r1, float r2)
 {
     const LtVec v = ltLocal(f, o);
     if (v.z <= 0.f) return ltVec(0.f, 0.f, -1.f);
@@ -714,13 +730,13 @@ inline LtVec ltGlossySample(const LtInterface& f, const LtVec& o, float r1, floa
 // A single walk can carry light far outside the average highlight. A wide lobe
 // keeps those directions from becoming bright specks.
 #define LT_WIDE 0.3f
-inline void ltWiden(LtInterface& f)
+inline void ltWiden(LT_REF LtInterface& f)
 {
     f.ax = std::min(2.f*f.ax + 0.25f, 1.f);
     f.ay = std::min(2.f*f.ay + 0.25f, 1.f);
 }
 
-inline float ltPdf(const float* p, const LtVec& wo, const LtVec& wi)
+inline float ltPdf(LT_REF const float* p, LT_REF const LtVec& wo, LT_REF const LtVec& wi)
 {
     if (wo.z <= 0.f || wi.z <= 0.f) return 0.f;
     float shares[LT_LAYERS + 1];
@@ -739,7 +755,7 @@ inline float ltPdf(const float* p, const LtVec& wo, const LtVec& wi)
     return pdf;
 }
 
-inline LtVec ltSample(const float* p, const LtVec& wo, float r1, float r2)
+inline LtVec ltSample(LT_REF const float* p, LT_REF const LtVec& wo, float r1, float r2)
 {
     float shares[LT_LAYERS + 1];
     ltShares(p, shares);
@@ -772,7 +788,7 @@ inline LtVec ltSample(const float* p, const LtVec& wo, float r1, float r2)
 
 // Reflection times cosine. The directions are the only random seed, so a render
 // repeats exactly and every camera sample gets an independent walk.
-inline LtColor ltReflection(const float* p, const LtVec& wo, const LtVec& wi)
+inline LtColor ltReflection(LT_REF const float* p, LT_REF const LtVec& wo, LT_REF const LtVec& wi)
 {
     LtUint seed = ltHash(ltHash(ltHash(ltBits(wo.x), ltBits(wo.y)), ltHash(ltBits(wo.z), ltBits(wi.x))),
                          ltHash(ltBits(wi.y), ltBits(wi.z)));

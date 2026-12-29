@@ -105,7 +105,7 @@ public:
     void getInstanceRows(uint32_t record, float* rows) const;
     id<MTLDevice> getDevice() const { return mContext; }
     id<MTLLibrary> getLibrary() const { return mModule; }
-    bool createNativePipeline(const char* kernel, id<MTLComputePipelineState>* pipeline,
+    bool createNativePipeline(const char* kernel, bool layered, id<MTLComputePipelineState>* pipeline,
                               id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) const;
     // Buffers 1 to 3 of the kernel
     void bindNative(id<MTLComputeCommandEncoder> encoder, id<MTLIntersectionFunctionTable> table) const;

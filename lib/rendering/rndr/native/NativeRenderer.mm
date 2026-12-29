@@ -85,12 +85,14 @@ struct NativeRenderer::Impl
     Held<id<MTLComputePipelineState>> mClear, mBegin, mPrepare, mStep;
     Held<id<MTLIntersectionFunctionTable>> mTable;
     const rt::MetalGPUAccelerator* mAccelerator = nullptr;
+    bool mLayered = false;                  // mStep knows physical layers
     uint64_t mGeneration = 0;
     std::vector<int> mBakedAttributes;
 
     NativeScene mScene;
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves;
+        mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
+        mPhysicalLayers;
     Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
@@ -135,7 +137,12 @@ struct NativeRenderer::Impl
 bool
 NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerator)
 {
-    if (mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator) return true;
+    // Scenes without physical layers do not pay for them
+    const bool layered = !mScene.mPhysicalLayers.empty();
+    if (mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator && mLayered == layered) {
+        return true;
+    }
+    mLayered = layered;
     mDevice = accelerator.getDevice();
     mAccelerator = &accelerator;
     mGeneration = 0;
@@ -157,7 +164,7 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     id<MTLComputePipelineState> step = nil;
     id<MTLIntersectionFunctionTable> table = nil;
     std::string error;
-    const bool made = accelerator.createNativePipeline("nativeStep", &step, &table, &error);
+    const bool made = accelerator.createNativePipeline("nativeStep", layered, &step, &table, &error);
     mStep = Held<id<MTLComputePipelineState>>(step);
     mTable = Held<id<MTLIntersectionFunctionTable>>(table);
     return made || fail(error);
@@ -485,7 +492,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
         mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves
+        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
     std::vector<id<MTLResource>> tiles;
@@ -566,7 +573,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         if (!m.upload(m.mAssignments, m.mScene.mAssignments) || !m.upload(m.mMaterials, m.mScene.mMaterials) ||
             !m.upload(m.mTextures, m.mScene.mTextures) || !m.upload(m.mLights, m.mScene.mLights) ||
             !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers) ||
-            !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves)) return false;
+            !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves) ||
+            !m.upload(m.mPhysicalLayers, m.mScene.mPhysicalLayers)) return false;
 
         native::Frame& frame = m.mScene.mFrame;
         frame.hitGroupCount = accelerator.getRecordCount();
@@ -584,6 +592,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.tables = [m.mTables.get() gpuAddress];
         frame.filters = [m.mFilters.get() gpuAddress];
         frame.curves = [m.mCurves.get() gpuAddress];
+        frame.physicalLayers = [m.mPhysicalLayers.get() gpuAddress];
         if (!m.upload(m.mFrame, std::vector<native::Frame>{frame})) return false;
 
         // Room for every pixel, and for as many paths as run at once

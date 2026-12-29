@@ -8,6 +8,7 @@
 
 #include "../../../../shading/bsdf/Eon.h"
 #include "../../../../shading/bsdf/GgxLayer.h"
+#include "../../../../shading/bsdf/LayeredTransport.h"
 #include "../../../../shading/bsdf/LtcSheen.h"
 #include "../../../../shading/bsdf/VmfDiffuse.h"
 
@@ -222,7 +223,8 @@ enum LobeKind : uint
 {
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
-    LOBE_LAMBERT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT
+    LOBE_LAMBERT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
+    LOBE_LAYERS                         // what comes out of the physical layers
 };
 
 enum LobeFlags : uint
@@ -289,6 +291,9 @@ struct Scatter
     float pick;
 };
 
+// Set when any material has physical layers
+constant bool kLayered [[function_constant(0)]];
+
 struct Surface
 {
     float3 position, ng, n, wo;
@@ -301,6 +306,7 @@ struct Surface
     Coat coat;
     Scatter scatter;
     Lobe lobes[kMaxLobes];
+    float layers[LT_FLOATS];    // see LayeredTransport.h, around the normal
 };
 
 // Points away from o. False when all light is reflected
@@ -422,6 +428,12 @@ inline float3 evalGlass(const device Frame& frame, thread const Lobe& lobe, floa
 }
 
 // Without what lies above, and with the cosine
+inline shading::LtVec layerLocal(Basis basis, float3 v)
+{
+    const float3 l = basis.toLocal(v);
+    return shading::ltVec(l.x, l.y, l.z);
+}
+
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wo, float3 wi, thread float& pdf)
 {
@@ -451,6 +463,13 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
     }
     const float fix = shadowTerminator(surface.shadowFix, surface.ng, n, wi);
 
+    if (kLayered && lobe.kind == LOBE_LAYERS) {
+        const Basis basis = basisAround(n);
+        const shading::LtVec o = layerLocal(basis, wo), i = layerLocal(basis, wi);
+        pdf = shading::ltPdf(surface.layers, o, i);
+        const shading::LtColor f = shading::ltReflection(surface.layers, o, i);
+        return float3(f.r, f.g, f.b) * fix;
+    }
     if (lobe.kind == LOBE_LAMBERT) {
         pdf = ci * kInvPi;
         // The way out of a random walk may have a Fresnel boundary
@@ -631,6 +650,11 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
                          thread bool& trapped, thread float3& f, thread float& pdf)
 {
     trapped = false;
+    if (kLayered && lobe.kind == LOBE_LAYERS) {
+        const Basis basis = basisAround(lobe.normal);
+        const shading::LtVec d = shading::ltSample(surface.layers, layerLocal(basis, surface.wo), u.x, u.y);
+        return normalize(basis.toGlobal(float3(d.x, d.y, d.z)));
+    }
     thread const Coat& coat = surface.coat;
     if (!(lobe.flags & LOBE_COATED) || coat.ratio == 1.f) return sampleBare(lobe, surface.wo, u);
     const float3 inside = sampleBare(lobe, coat.wo, u);
@@ -655,6 +679,7 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
     case LOBE_LAMBERT:
     case LOBE_EON:
     case LOBE_POROUS:
+    case LOBE_LAYERS:
     case LOBE_TRANSLUCENT: return lobe.color * lobe.weight * lobe.under;
     case LOBE_VELVET:
     case LOBE_SHEEN: return lobe.color * lobe.weight * (lobe.under * lobe.alpha);
@@ -704,6 +729,125 @@ inline void addSpecular(thread Surface& surface, const device Frame& frame, thre
     surface.lobes[surface.count++] = lobe;
 }
 
+inline void packInterface(thread float* p, float3 normal, float3 tangent, float2 width, bool buried)
+{
+    // A buried mirror gets a little blur, one walk cannot connect two mirrors
+    if (buried) width = max(width, .1f);
+    p[0] = normal.x, p[1] = normal.y, p[2] = normal.z;
+    p[3] = tangent.x, p[4] = tangent.y, p[5] = tangent.z;
+    width = min(width * width, 1.f);
+    p[6] = width.x, p[7] = width.y;
+}
+
+// Adds the visible interfaces and one lobe for all light from below them.
+// Returns the share of the surface that no layer covers. In step with
+// PhysicalLayers.h and LayerFlux.h of Dwa Base.
+inline float addPhysicalLayers(thread Surface& surface, const device Frame& frame, const device Tile* tiles,
+                               const device Material& material, float2 st, float2 footprint, float minRoughness)
+{
+    if (dot(surface.n, surface.wo) <= 0.f) return 1.f;
+    const device PhysicalLayers& set = frame.physicalLayers[material.layers];
+#define AMOUNT(slot) average(evaluate(frame, tiles, slot, st, footprint))
+    thread float* table = surface.layers;
+    const float3 mirror = adaptNormal(surface.n, surface.ng, surface.wo);
+    const Basis basis = basisAround(surface.n);
+    const float3 n = basis.toLocal(mirror), dp = basis.toLocal(surface.tangent);
+
+    float3 along = dp - dot(dp, n) * n;
+    along = dot(along, along) > 1e-12f ? normalize(along) : basisAround(n).x;
+    int count = 0;
+    float gaps = 1.f;
+    for (int i = 0; i < kPhysicalLayers; ++i) {
+        const device auto& layer = set.layer[i];
+        const float mask = saturate(AMOUNT(layer.mask));
+        if (mask <= 0.f) continue;
+        const float givenIor = AMOUNT(layer.ior), thickness = max(0.f, AMOUNT(layer.thickness));
+        const float3 passes = evaluate(frame, tiles, layer.absorption, st, footprint);
+        const float3 scatter = max(evaluate(frame, tiles, layer.scattering, st, footprint), 0.f);
+        // The first layer may be nothing but air
+        if (!count && givenIor <= 1.f && (thickness <= 0.f || (all(passes >= 1.f) && all(scatter <= 0.f)))) continue;
+        const float ior = clamp(givenIor, 1.f, 3.f);
+        const float roughness = clamp(AMOUNT(layer.roughness), 0.f, 1.f);
+        const float anisotropy = clamp(AMOUNT(layer.anisotropy), -.99f, .99f);
+        const float2 stretch = sqrt(float2(1.f + anisotropy, 1.f - anisotropy));
+
+        if (ior != 1.f && gaps > 0.f) {
+            Lobe lobe = {};
+            lobe.kind = LOBE_DIELECTRIC;
+            lobe.normal = mirror;
+            lobe.ratio = 1.f / ior;
+            lobe.weight = mask * gaps;
+            lobe.under = 1.f;
+            lobe.roughness = max(roughness, minRoughness);
+            lobe.alpha = max(.001f, lobe.roughness * lobe.roughness);
+            if (anisotropy != 0.f && lobe.roughness > 0.f) {
+                const float2 widths = max(min(roughness * stretch, 1.f), minRoughness);
+                lobe.flags = LOBE_BRUSHED | LOBE_BECKMANN;
+                lobe.tangent = basis.toGlobal(along);
+                lobe.roughness = .5f * (widths.x + widths.y);
+                lobe.alpha = max(.001f, widths.x * widths.x);
+                lobe.alphaV = max(.001f, widths.y * widths.y);
+            }
+            surface.lobes[surface.count++] = lobe;
+        }
+        gaps *= 1.f - mask;
+
+        thread float* p = table + LT_HEADER + count * LT_STRIDE;
+        packInterface(p, n, along, max(roughness, minRoughness) * stretch, count > 0);
+        p[8] = mask;
+        p[9] = ior;
+        p[10] = min(thickness, 1e6f);
+        const float3 axis = layer.particles == 2 ? along : n;
+        for (int c = 0; c < 3; ++c) {
+            p[11 + c] = passes[c] <= 0.f ? 1e30f : -log(min(1.f, passes[c]));
+            p[14 + c] = min(scatter[c], 1e6f);
+            p[19 + c] = axis[c];
+        }
+        p[17] = clamp(AMOUNT(layer.phase), -.95f, .95f);
+        p[18] = layer.particles;
+        p[22] = AMOUNT(layer.particleRoughness);
+        p[23] = 0.f;
+        ++count;
+    }
+    if (!count) return 1.f;
+
+    table[LT_COUNT] = count;
+    table[LT_METAL] = set.metal;
+    const float3 r = set.metal ? clamp(evaluate(frame, tiles, material.metallicColor, st, footprint), 0.f, .999f)
+                               : saturate(evaluate(frame, tiles, material.albedo, st, footprint));
+    float3 eta = 1.f, k = 0.f;
+    if (set.metal) {
+        const float3 edge = clamp(evaluate(frame, tiles, material.metallicEdgeColor, st, footprint), 0.f, .999f);
+        const float3 root = sqrt(r);
+        eta = edge * (1.f - r) / (1.f + r) + (1.f - edge) * (1.f + root) / (1.f - root);
+        k = sqrt(max(float3(0.f), r * (eta + 1.f) * (eta + 1.f) - (eta - 1.f) * (eta - 1.f)) / (1.f - r));
+    }
+    for (int c = 0; c < 3; ++c) {
+        table[LT_ALBEDO + c] = r[c];
+        table[LT_ETA + c] = eta[c];
+        table[LT_K + c] = k[c];
+    }
+    const float3 x = length_squared(dp.xy) > 1e-12f ? float3(normalize(dp.xy), 0.f) : float3(1.f, 0.f, 0.f);
+    const float3 way = material.tangentX * x + material.tangentY * float3(-x.y, x.x, 0.f);
+    const float base = max(saturate(AMOUNT(material.roughness)), minRoughness);
+    const float a = clamp(AMOUNT(material.anisotropy), -1.f, 1.f);
+    packInterface(table + LT_BASE, float3(0.f, 0.f, 1.f), way,
+                  base * float2(1.f - max(a, 0.f), 1.f - max(-a, 0.f)), true);
+#undef AMOUNT
+
+    if (surface.count < kMaxLobes) {
+        Lobe lobe = {};
+        lobe.kind = LOBE_LAYERS;
+        lobe.normal = surface.n;
+        lobe.color = max(r, .1f);       // only for its chance
+        lobe.weight = 1.f - gaps;
+        lobe.under = 1.f;
+        lobe.roughness = 1.f;
+        surface.lobes[surface.count++] = lobe;
+    }
+    return gaps;
+}
+
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
                          float2 st, float2 footprint, float3 smooth, bool entering, float minRoughness,
@@ -715,6 +859,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #define VALUE(name) evaluate(frame, tiles, material.name, st, footprint)
 #define AMOUNT(name) saturate(average(VALUE(name)))
 
+    // What the physical layers leave open
+    const float bare = kLayered && material.layers >= 0 && entering && !diffuseOnly
+        ? addPhysicalLayers(surface, frame, tiles, material, st, footprint, minRoughness) : 1.f;
     const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     float transmission = diffuseOnly ? 0.f : AMOUNT(transmission);
@@ -736,7 +883,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const bool eon = material.flags & MATERIAL_EON;
     const bool thin = material.flags & MATERIAL_THIN;
     const bool outside = entering || thin;
-    float above = 1.f;              // passes the fuzz
+    float above = bare;             // passes the fuzz
     float walkUnder = 1.f;          // the walk sees every layer with one normal
 
     const float fuzz = diffuseOnly || !entering ? 0.f : AMOUNT(fuzz);
@@ -936,6 +1083,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     for (uint i = 0; i < surface.count; ++i) {
         thread Lobe& l = surface.lobes[i];
         l.pick = 0.f;
+        if (l.under <= 0.f) continue;
         if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;
         float3 strength;
         if (l.flags & LOBE_COATED) {

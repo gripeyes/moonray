@@ -111,13 +111,15 @@ createMetalRaygenKernel(id<MTLDevice> device,
                         NSArray* linkedFunctions,
                         const char* functionName,
                         id<MTLComputePipelineState>* pso,
-                        std::string* errorMsg)
+                        std::string* errorMsg,
+                        MTLFunctionConstantValues* constants)
 {
     NSString *entryPointName = [@(functionName) copy];
 
     NSError *error = nil;
     MTLFunctionDescriptor *desc = [MTLFunctionDescriptor functionDescriptor];
     desc.name = entryPointName;
+    if (constants) desc.constantValues = constants;
     id<MTLFunction> function = [library newFunctionWithDescriptor:desc
                                                             error:&error];
 

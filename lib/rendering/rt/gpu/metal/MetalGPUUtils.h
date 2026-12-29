@@ -45,7 +45,8 @@ createMetalRaygenKernel(id<MTLDevice> context,
                         NSArray* linkedFunctions,
                         const char* functionName,
                         id<MTLComputePipelineState>* pso,
-                        std::string* errorMsg);
+                        std::string* errorMsg,
+                        MTLFunctionConstantValues* constants = nil);
 
 bool
 createIntersectionFunctionTables(NSArray* linkedFunctions,

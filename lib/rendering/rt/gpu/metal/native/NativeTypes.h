@@ -95,6 +95,23 @@ struct Material
     float normalFiltering;      // Toksvig, 0 is off
     int metalFilm;              // first entry in Frame::curves of measured or filmed metal, -1 is none
     float tangentX, tangentY;   // direction of the brushing
+    int layers;                 // place in Frame::physicalLayers, -1 is none
+};
+
+// The physical layers of a material, outside to inside
+enum { kPhysicalLayers = 3 };
+
+struct PhysicalLayers
+{
+    struct
+    {
+        Slot mask, ior, roughness, anisotropy;
+        Slot thickness, absorption, phase, scattering, particleRoughness;
+        int particles;          // 0 grains, 1 flakes, 2 threads
+        int pad0, pad1, pad2;
+    } layer[kPhysicalLayers];
+    int metal;                  // the base is metal, else pigment
+    int pad0, pad1, pad2;
 };
 
 // Where the energy tables start in Frame::tables
@@ -336,6 +353,7 @@ struct Frame
     NATIVE_PTR(float) tables;   // of TableOffsets
     NATIVE_PTR(LightFilter) filters;
     NATIVE_PTR(float) curves;   // of light filters and metals
+    NATIVE_PTR(PhysicalLayers) physicalLayers;
 };
 
 // What one dispatch renders

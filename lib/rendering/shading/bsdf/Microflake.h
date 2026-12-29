@@ -10,8 +10,17 @@
 
 #ifdef ISPC
 #define MICROFLAKE_UNIFORM uniform
+#define MICROFLAKE_REF
+#elif defined(__METAL_VERSION__)
+#define MICROFLAKE_UNIFORM
+#define MICROFLAKE_REF thread
+namespace moonray {
+namespace shading {
+using namespace metal;
 #else
 #define MICROFLAKE_UNIFORM
+#define MICROFLAKE_REF
+#define MICROFLAKE_STD
 #include <algorithm>
 #include <cmath>
 namespace moonray {
@@ -29,9 +38,9 @@ struct Microflake
 };
 
 static inline void
-microflakeInit(Microflake& m, bool threads, float ax, float ay, float az, float roughness, float density)
+microflakeInit(MICROFLAKE_REF Microflake& m, bool threads, float ax, float ay, float az, float roughness, float density)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::max;
     using std::min;
 #endif
@@ -48,9 +57,9 @@ microflakeInit(Microflake& m, bool threads, float ax, float ay, float az, float 
 
 // Projected area of the flakes seen from a direction, at most one.
 static inline float
-microflakeArea(const Microflake& m, float x, float y, float z)
+microflakeArea(MICROFLAKE_REF const Microflake& m, float x, float y, float z)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::max;
     using std::sqrt;
 #endif
@@ -59,7 +68,7 @@ microflakeArea(const Microflake& m, float x, float y, float z)
 }
 
 static inline float
-microflakeNormals(const Microflake& m, float x, float y, float z)
+microflakeNormals(MICROFLAKE_REF const Microflake& m, float x, float y, float z)
 {
     const float c = m.ax*x + m.ay*y + m.az*z;
     const float s = (1.f - m.q * c*c / (m.p + m.q)) / m.p;
@@ -70,7 +79,7 @@ microflakeNormals(const Microflake& m, float x, float y, float z)
 static inline float
 microflakeEscape(float a, float b, float density)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::exp;
 #endif
     const float s = (a + b) * density;
@@ -79,9 +88,9 @@ microflakeEscape(float a, float b, float density)
 
 // Reflection of white flakes without the incoming cosine. Both z are positive.
 static inline float
-microflakeEval(const Microflake& m, float ox, float oy, float oz, float ix, float iy, float iz, float& pdf)
+microflakeEval(MICROFLAKE_REF const Microflake& m, float ox, float oy, float oz, float ix, float iy, float iz, MICROFLAKE_REF float& pdf)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::max;
     using std::sqrt;
 #endif
@@ -95,10 +104,10 @@ microflakeEval(const Microflake& m, float ox, float oy, float oz, float ix, floa
 
 // Reflect about a visible flake. The result can point below the surface.
 static inline void
-microflakeSample(const Microflake& m, float ox, float oy, float oz, float u, float v,
-                 float& ix, float& iy, float& iz)
+microflakeSample(MICROFLAKE_REF const Microflake& m, float ox, float oy, float oz, float u, float v,
+                 MICROFLAKE_REF float& ix, MICROFLAKE_REF float& iy, MICROFLAKE_REF float& iz)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::cos;
     using std::max;
     using std::sin;
@@ -148,9 +157,9 @@ struct MicroflakeResponse
 };
 
 static inline MicroflakeResponse
-microflakeResponse(const Microflake& m, bool threads, float roughness, float ox, float oy, float oz)
+microflakeResponse(MICROFLAKE_REF const Microflake& m, bool threads, float roughness, float ox, float oy, float oz)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::exp;
     using std::max;
     using std::min;
@@ -176,19 +185,19 @@ microflakeResponse(const Microflake& m, bool threads, float roughness, float ox,
 
 // Diffuse part of the reflection for one color channel.
 static inline float
-microflakeMultiple(const MicroflakeResponse& r, float color)
+microflakeMultiple(MICROFLAKE_REF const MicroflakeResponse& r, float color)
 {
     return color * color * r.rest * r.up * (1.f - r.keep) / (1.f - color * r.keep);
 }
 
 static inline float
-microflakeReflectance(const MicroflakeResponse& r, float color)
+microflakeReflectance(MICROFLAKE_REF const MicroflakeResponse& r, float color)
 {
     return color * r.single + microflakeMultiple(r, color);
 }
 
 static inline float
-microflakeTransmittance(const MicroflakeResponse& r, float color)
+microflakeTransmittance(MICROFLAKE_REF const MicroflakeResponse& r, float color)
 {
     return r.straight + color * r.rest * (1.f - r.up) * (1.f - r.keep) / (1.f - color * r.keep);
 }
@@ -197,9 +206,9 @@ microflakeTransmittance(const MicroflakeResponse& r, float color)
 // crossing includes light bouncing between the layer and a bright surface. White
 // flakes only redistribute light, so they lose none.
 static inline float
-microflakeBelow(const MicroflakeResponse& view, const MicroflakeResponse& average, float color)
+microflakeBelow(MICROFLAKE_REF const MicroflakeResponse& view, MICROFLAKE_REF const MicroflakeResponse& average, float color)
 {
-#ifndef ISPC
+#ifdef MICROFLAKE_STD
     using std::max;
 #endif
     return microflakeTransmittance(view, color) * microflakeTransmittance(average, color) /
@@ -207,6 +216,8 @@ microflakeBelow(const MicroflakeResponse& view, const MicroflakeResponse& averag
 }
 
 #undef MICROFLAKE_UNIFORM
+#undef MICROFLAKE_REF
+#undef MICROFLAKE_STD
 
 #ifndef ISPC
 } // namespace shading

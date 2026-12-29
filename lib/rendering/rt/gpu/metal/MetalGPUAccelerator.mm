@@ -1574,12 +1574,16 @@ MetalGPUAccelerator::createPipeline(std::string* errorMsg)
 }
 
 bool
-MetalGPUAccelerator::createNativePipeline(const char* kernel, id<MTLComputePipelineState>* pipeline,
+MetalGPUAccelerator::createNativePipeline(const char* kernel, bool layered, id<MTLComputePipelineState>* pipeline,
                                           id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) const
 {
     NSArray* functions = linkedFunctions(errorMsg);
-    return functions && createMetalRaygenKernel(mContext, mModule, functions, kernel, pipeline, errorMsg) &&
-           createIntersectionFunctionTables(functions, *pipeline, table, errorMsg);
+    if (!functions) return false;
+    MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
+    [constants setConstantValue:&layered type:MTLDataTypeBool atIndex:0];
+    const bool made = createMetalRaygenKernel(mContext, mModule, functions, kernel, pipeline, errorMsg, constants);
+    [constants release];
+    return made && createIntersectionFunctionTables(functions, *pipeline, table, errorMsg);
 }
 
 void
