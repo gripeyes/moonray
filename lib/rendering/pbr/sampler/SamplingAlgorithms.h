@@ -143,6 +143,20 @@ finline void random1D(const SequenceID& seqid, uint32_t n, float* const out, uty
 #endif
 }
 
+namespace detail {
+// Shifts all samples by the same amount and wraps them into [0, 1). There are often only one
+// or two samples, so a call into ISPC would cost more than the work.
+finline void cranleyPattersonRotation(utype nsamples, float* data, uint32_t seed)
+{
+    // bitsToFloat() uses the high bits, but the shift comes from the low ones.
+    const float x = scene_rdl2::util::bitsToFloat(seed << 9u);
+    for (utype i = 0; i < nsamples; ++i) {
+        const float shifted = data[i] + x;
+        data[i] = shifted >= 1.0f ? shifted - 1.0f : shifted;
+    }
+}
+} // namespace detail
+
 #if defined(USE_PARTITIONED_1D)
 finline void partitioned1D(const SequenceID& seqid, uint32_t n, float* const out, utype nsamples)
 {
@@ -169,7 +183,7 @@ finline void partitioned1D(const SequenceID& seqid, uint32_t n, float* const out
             out[i] = k1DSampleTable[seqNum * kNumSamplesPerSequence + sampleNum];
         }
     }
-    ispc::PBR_cranleyPattersonRotation(nsamples, out, seqid.getHash(0x5b748587));
+    detail::cranleyPattersonRotation(nsamples, out, seqid.getHash(0x5b748587));
 }
 #endif
 
@@ -220,8 +234,8 @@ finline void partitioned2D(const SequenceID& seqid, uint32_t n, float* const out
             out[1][i] = s.v;
         }
     }
-    ispc::PBR_cranleyPattersonRotation(nsamples, out[0], seqid.getHash(0xd0944adb));
-    ispc::PBR_cranleyPattersonRotation(nsamples, out[1], seqid.getHash(0x0662aa53));
+    detail::cranleyPattersonRotation(nsamples, out[0], seqid.getHash(0xd0944adb));
+    detail::cranleyPattersonRotation(nsamples, out[1], seqid.getHash(0x0662aa53));
 }
 #endif
 
