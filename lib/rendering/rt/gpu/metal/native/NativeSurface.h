@@ -66,6 +66,96 @@ inline float3 sampleTexture(const device Frame& frame, const device Tile* tiles,
     return color;
 }
 
+// The scalar Moonshine shaders use scene_rdl2::math::sEpsilon.
+constant float kMapEpsilon = 1.1920928955078125e-7f;
+
+inline float3 mapHueShift(float3 rgb, float shift)
+{
+    if (abs(shift) <= kMapEpsilon) return rgb;
+    const float top = max(rgb.r, max(rgb.g, rgb.b));
+    const float chroma = top - min(rgb.r, min(rgb.g, rgb.b));
+    if (abs(top) <= kMapEpsilon || abs(chroma / top) <= kMapEpsilon) return float3(top);
+
+    float hue = 0.f;
+    if (chroma > kMapEpsilon) {
+        if (top == rgb.r) hue = (rgb.g - rgb.b) / chroma;
+        else if (top == rgb.g) hue = 2.f + (rgb.b - rgb.r) / chroma;
+        else hue = 4.f + (rgb.r - rgb.g) / chroma;
+    }
+    hue = fract(hue / 6.f + fmod(shift, 1.f));
+    const float3 rgbUnit = clamp(abs(fract(hue + float3(0.f, 2.f / 3.f, 1.f / 3.f)) * 6.f - 3.f) - 1.f,
+                                 0.f, 1.f);
+    return top - chroma + chroma * rgbUnit;
+}
+
+inline float3 mapContrast(float3 value, float3 contrast)
+{
+    const float3 c = clamp(contrast, -1.f, 1.f);
+    const float3 slope = 1.f / (1.f - select(max(c, 0.f), float3(.999f), c >= 1.f - kMapEpsilon));
+    const float3 positive = slope * (value - .5f) + .5f;
+    const float3 negative = (.5f - value) * -c + value;
+    return select(select(positive, negative, c < 0.f), value, abs(c) <= kMapEpsilon);
+}
+
+inline float3 mapPower(float3 value, float3 exponent)
+{
+    const float3 magnitude = pow(abs(value), exponent);
+    const bool3 negative = value < 0.f;
+    const bool3 odd = fmod(abs(exponent), 2.f) == 1.f;
+    const float3 result = select(magnitude, -magnitude, negative & odd);
+    const float nanValue = as_type<float>(0x7fc00000u);
+    return select(result, float3(nanValue), negative & (exponent != floor(exponent)));
+}
+
+inline float3 evaluateMapOperation(const device MapInstruction& op, thread const float3* results)
+{
+    const float3 a = results[op.colorA];
+    const float3 b = results[op.colorB];
+    switch (op.operation) {
+    case MAP_PASS: return a;
+    case MAP_PACK: return float3(a.x, b.x, results[op.amountInput].x);
+    case MAP_MIX: {
+        const float amount = op.amountInput >= 0 ? results[op.amountInput].x : op.amount;
+        if (abs(amount) <= kMapEpsilon) return a;
+        const float3 mixed = abs(amount - 1.f) <= kMapEpsilon ? b : (b - a) * amount + a;
+        return op.flags & MAP_MIX_CLAMP ? max(min(mixed, op.thresholdMax), op.thresholdMin) : mixed;
+    }
+    case MAP_MX_CLAMP: {
+        const float3 hi = results[op.amountInput];
+        return select(select(a, hi, a > hi), b, a < b);
+    }
+    case MAP_GAIN_OFFSET: return a * b + results[op.amountInput];
+    case MAP_SATURATION: {
+        const float luma = dot(a, float3(.212671f, .715160f, .072169f));
+        return (a - luma) * b + luma;
+    }
+    case MAP_GAMMA: return select(a, pow(max(a, 0.f), 1.f / max(b, kMapEpsilon)), a > 0.f);
+    case MAP_CONTRAST: return mapContrast(a, b);
+    case MAP_HUE: return mapHueShift(a, b.x);
+    case MAP_TMI: {
+        const float intensity = exp2(b.b);
+        const float red = (6.f * intensity + 2.f * b.g - 3.f * b.r) / 6.f;
+        const float green = (3.f * intensity - 2.f * b.g) / 3.f;
+        return a * float3(red, green, red + b.r);
+    }
+    case MAP_ADD: return a + b;
+    case MAP_SUBTRACT: return a - b;
+    case MAP_MULTIPLY: return a * b;
+    case MAP_DIVIDE: return a / b;
+    case MAP_POWER: return mapPower(a, b);
+    case MAP_OP_DIVIDE: return a / max(b, 1e-6f);
+    case MAP_OP_POWER: return pow(max(a, kMapEpsilon), b);
+    case MAP_MINIMUM: return min(a, b);
+    case MAP_MAXIMUM: return max(a, b);
+    case MAP_ABS: return abs(a);
+    case MAP_FLOOR: return floor(a);
+    case MAP_CEIL: return ceil(a);
+    case MAP_MODULO: return fmod(a, b);
+    case MAP_FRACTION: return fract(a);
+    default: return float3(0.f);
+    }
+}
+
 inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
                           int first, float2 st, float2 footprint)
 {
@@ -73,7 +163,7 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
     for (uint i = 0; i < kMapInstructions; ++i) {
         const device MapInstruction& op = frame.mapInstructions[first + i];
         float3 value(op.input.value);
-        if (op.flags & MAP_BLEND) {
+        if (op.operation == MAP_BLEND) {
             float amount = op.amount;
             if (op.amountInput >= 0) amount *= average(results[op.amountInput]);
             const float3 a = results[op.colorA];
@@ -88,9 +178,14 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
                 if (op.flags & MAP_CUBIC) t = t * t * (3.f - 2.f * t);
                 value *= a + (b - a) * t;
             }
+        } else if (op.operation != MAP_LEAF) {
+            float3 result = evaluateMapOperation(op, results);
+            if (op.flags & MAP_UNIT_CLAMP) result = clamp(result, 0.f, 1.f);
+            value *= result;
         } else if (op.input.texture >= 0) {
             value *= sampleTexture(frame, tiles, op.input.texture, st, footprint);
         }
+        if (op.flags & MAP_AVERAGE) value = float3(average(value));
         if (op.flags & MAP_END) return value;
         results[i] = value;
     }

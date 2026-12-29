@@ -31,9 +31,21 @@ enum { kMapInstructions = 16 };
 
 enum MapFlags
 {
-    MAP_BLEND = 1 << 0,
-    MAP_CUBIC = 1 << 1,
-    MAP_END   = 1 << 2
+    MAP_CUBIC      = 1 << 0,
+    MAP_END        = 1 << 1,
+    MAP_AVERAGE    = 1 << 2,
+    MAP_UNIT_CLAMP = 1 << 3,
+    MAP_MIX_CLAMP  = 1 << 4
+};
+
+enum MapOperation : uint
+{
+    MAP_LEAF, MAP_BLEND, MAP_PASS, MAP_PACK, MAP_MIX,
+    MAP_MX_CLAMP, MAP_GAIN_OFFSET, MAP_SATURATION, MAP_GAMMA,
+    MAP_CONTRAST, MAP_HUE, MAP_TMI,
+    MAP_ADD, MAP_SUBTRACT, MAP_MULTIPLY, MAP_DIVIDE, MAP_POWER,
+    MAP_OP_DIVIDE, MAP_OP_POWER, MAP_MINIMUM, MAP_MAXIMUM,
+    MAP_ABS, MAP_FLOOR, MAP_CEIL, MAP_MODULO, MAP_FRACTION
 };
 
 // Operands refer to preceding instructions in the same postorder program.
@@ -47,6 +59,7 @@ struct MapInstruction
     int colorA;
     int colorB;
     uint flags;
+    MapOperation operation;
 };
 
 // What the materials of a scene use. The GPU program leaves the rest out.

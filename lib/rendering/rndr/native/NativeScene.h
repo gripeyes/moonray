@@ -22,6 +22,8 @@ namespace moonray {
 namespace pbr { class Light; class ImageDistribution; }
 namespace rndr {
 
+class MaterialReader;
+
 /// An image file, or a <UDIM> set of them.
 struct NativeImage
 {
@@ -94,6 +96,11 @@ private:
     native::Slot mapSlot(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value);
     int addMapInstruction(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value,
                           unsigned depth, std::vector<native::MapInstruction>& program);
+    int appendMapInstruction(std::vector<native::MapInstruction>& program, native::MapInstruction op);
+    int addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
+                      std::vector<native::MapInstruction>& program);
+    int addColorCorrection(const MaterialReader& read, const std::string& type, const scene_rdl2::math::Color& value,
+                           unsigned depth, std::vector<native::MapInstruction>& program);
     int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);
     void addLights(const FrameState& fs);
     void addLight(const pbr::Light& light, const FrameState& fs);

@@ -31,7 +31,9 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <mutex>
+#include <utility>
 
 namespace moonray {
 namespace rndr {
@@ -63,6 +65,7 @@ public:
         mScene(scene), mObject(object), mClass(object->getSceneClass()) {}
 
     bool has(const char* name) const { return mClass.hasAttribute(name); }
+    bool isScalar(const char* name) const { return mClass.getAttribute(name)->getType() == rdl2::TYPE_FLOAT; }
 
     template <typename T>
     T get(const char* name, T missing) const
@@ -119,6 +122,42 @@ private:
     const rdl2::SceneClass& mClass;
 };
 
+namespace {
+
+bool isColorCorrection(const std::string& type)
+{
+    return type == "ColorCorrectMap" || type == "ColorCorrectGammaMap" ||
+           type == "ColorCorrectGainOffsetMap" || type == "ColorCorrectSaturationMap" ||
+           type == "ColorCorrectContrastMap" || type == "ColorCorrectHueShiftMap" ||
+           type == "ColorCorrectTMIMap" || type == "ClampMap";
+}
+
+native::MapOperation materialXOperation(const std::string& type)
+{
+    using namespace native;
+    if (type.compare(0, 3, "ND_") != 0) return MAP_LEAF;
+    const auto suffix = type.find('_', 3);
+    if (suffix == std::string::npos) return MAP_LEAF;
+    const auto variant = type.substr(suffix + 1);
+    if (variant != "color3" && variant != "color3FA" && variant != "float") return MAP_LEAF;
+    const auto name = type.substr(3, suffix - 3);
+    if (name == "add") return MAP_ADD;
+    if (name == "subtract" || name == "invert") return MAP_SUBTRACT;
+    if (name == "multiply") return MAP_MULTIPLY;
+    if (name == "divide") return MAP_DIVIDE;
+    if (name == "power") return MAP_POWER;
+    if (name == "min") return MAP_MINIMUM;
+    if (name == "max") return MAP_MAXIMUM;
+    if (name == "absval") return MAP_ABS;
+    if (name == "floor") return MAP_FLOOR;
+    if (name == "ceil") return MAP_CEIL;
+    if (name == "modulo") return MAP_MODULO;
+    if (name == "clamp") return MAP_MX_CLAMP;
+    return MAP_LEAF;
+}
+
+} // namespace
+
 native::Slot
 NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
 {
@@ -126,7 +165,8 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     MaterialReader read(*this, map);
     if (type == "ConstantScalarMap") return {toNative(value * read.get<rdl2::Float>("scalar_value", 1.f)), -1};
     if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
-    if (type != "BlendMap") return {toNative(value), addTexture(map, false)};
+    if (type != "BlendMap" && type != "OpMap" && !isColorCorrection(type) &&
+        materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
     const auto known = mMapPrograms.find(map);
     if (known != mMapPrograms.end()) return {toNative(value), known->second};
@@ -143,16 +183,41 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
 }
 
 int
+NativeScene::appendMapInstruction(std::vector<native::MapInstruction>& program, native::MapInstruction op)
+{
+    if (program.size() == native::kMapInstructions) {
+        refuse("a map graph exceeds native limits");
+        return -1;
+    }
+    const int index = program.size();
+    program.push_back(op);
+    return index;
+}
+
+int
+NativeScene::addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
+                          std::vector<native::MapInstruction>& program)
+{
+    if (!read.isScalar(name)) {
+        return addMapInstruction(read.binding(name), read.get<rdl2::Rgb>(name, sBlack), depth, program);
+    }
+    const float factor = read.get<rdl2::Float>(name, 0.f);
+    const auto* binding = isZero(factor) ? nullptr : read.binding(name);
+    const int index = addMapInstruction(binding, Color(factor), depth, program);
+    if (binding && index >= 0) program[index].flags |= native::MAP_AVERAGE;
+    return index;
+}
+
+int
 NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                                unsigned depth, std::vector<native::MapInstruction>& program)
 {
     // The depth limit also bounds cycles before any of their instructions are emitted.
     constexpr unsigned maxDepth = 8;
-    const auto tooLarge = [&] {
-        refuse("a blend map graph exceeds native limits");
+    if (depth == maxDepth || program.size() == native::kMapInstructions) {
+        refuse("a map graph exceeds native limits");
         return -1;
-    };
-    if (depth == maxDepth || program.size() == native::kMapInstructions) return tooLarge();
+    }
 
     native::MapInstruction op = {};
     op.input = {toNative(value), -1};
@@ -174,7 +239,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 refuse("invalid blend map settings");
                 return -1;
             }
-            op.flags = native::MAP_BLEND;
+            op.operation = native::MAP_BLEND;
             if (blendType == 1) op.flags |= native::MAP_CUBIC;
             op.amountInput = -1;
             if (const auto* amountMap = read.binding("blend_amount"); amountMap && !isZero(op.amount)) {
@@ -187,6 +252,72 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             op.colorB = addMapInstruction(read.binding("color_B"), read.get<rdl2::Rgb>("color_B", sWhite),
                                           depth + 1, program);
             if (op.colorB < 0) return -1;
+        } else if (isColorCorrection(type)) {
+            return addColorCorrection(MaterialReader(*this, map), type, value, depth + 1, program);
+        } else if (type == "OpMap") {
+            using namespace native;
+            MaterialReader read(*this, map);
+            // These are OpMap's published operation numbers.
+            constexpr MapOperation operations[] = {
+                MAP_ADD, MAP_SUBTRACT, MAP_MULTIPLY, MAP_OP_DIVIDE, MAP_MAXIMUM, MAP_MINIMUM,
+                MAP_OP_POWER, MAP_LEAF, MAP_LEAF, MAP_SUBTRACT, MAP_LEAF, MAP_PASS, MAP_PASS,
+                MAP_LEAF, MAP_LEAF, MAP_ABS, MAP_CEIL, MAP_FLOOR, MAP_MODULO, MAP_FRACTION
+            };
+            const int operation = read.get<rdl2::Int>("operation", 0);
+            if (operation < 0 || operation >= int(sizeof(operations) / sizeof(*operations)) ||
+                operations[operation] == MAP_LEAF) {
+                refuse("an unsupported OpMap operation");
+                return -1;
+            }
+            const auto operand = [&](const char* name, const char* factorName) {
+                const int color = addMapOperand(read, name, depth + 1, program);
+                if (color < 0) return -1;
+                if (!read.binding(factorName) && read.get<rdl2::Float>(factorName, 1.f) == 1.f) return color;
+                const int factor = addMapOperand(read, factorName, depth + 1, program);
+                if (factor < 0) return -1;
+                MapInstruction scale = {};
+                scale.input = {toNative(sWhite), -1};
+                scale.operation = MAP_MULTIPLY;
+                scale.colorA = color;
+                scale.colorB = factor;
+                return appendMapInstruction(program, scale);
+            };
+            op.operation = operations[operation];
+            if (operation != 12) op.colorA = operand("op1", "op1_factor");
+            else op.colorA = operand("op2", "op2_factor");
+            if (op.colorA < 0) return -1;
+            if (operation <= 6 || operation == 18) {
+                op.colorB = operand("op2", "op2_factor");
+                if (op.colorB < 0) return -1;
+            } else if (operation == 9) {
+                op.colorB = op.colorA;
+                op.colorA = addMapInstruction(nullptr, sWhite, depth + 1, program);
+                if (op.colorA < 0) return -1;
+            }
+            if (read.get<rdl2::Bool>("clamp", false)) op.flags |= MAP_UNIT_CLAMP;
+        } else if (const auto operation = materialXOperation(type); operation != native::MAP_LEAF) {
+            using namespace native;
+            MaterialReader read(*this, map);
+            const bool invert = type.compare(0, 10, "ND_invert_") == 0;
+            const bool unary = invert || operation == MAP_MX_CLAMP || operation == MAP_ABS ||
+                               operation == MAP_FLOOR || operation == MAP_CEIL;
+            op.colorA = addMapOperand(read, unary ? "in" : "in1", depth + 1, program);
+            if (op.colorA < 0) return -1;
+            if (read.get<rdl2::Bool>("disable", false) || std::getenv("DISABLE_MATERIALX_STUBS")) {
+                op.operation = MAP_PASS;
+            } else {
+                op.operation = operation;
+                if (invert || !unary || operation == MAP_MX_CLAMP) {
+                    op.colorB = addMapOperand(read, invert ? "amount" : unary ? "low" : "in2",
+                                              depth + 1, program);
+                    if (op.colorB < 0) return -1;
+                }
+                if (invert) std::swap(op.colorA, op.colorB);
+                if (operation == MAP_MX_CLAMP) {
+                    op.amountInput = addMapOperand(read, "high", depth + 1, program);
+                    if (op.amountInput < 0) return -1;
+                }
+            }
         } else if (type == "ConstantScalarMap" || type == "ConstantColorMap" ||
                    type == "ImageMap" || type == "UsdUVTexture") {
             op.input = mapSlot(map, value);
@@ -197,10 +328,104 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
         }
     }
 
-    if (program.size() == native::kMapInstructions) return tooLarge();
-    const int index = program.size();
-    program.push_back(op);
-    return index;
+    return appendMapInstruction(program, op);
+}
+
+int
+NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
+                                unsigned depth, std::vector<native::MapInstruction>& program)
+{
+    using namespace native;
+    const int input = addMapOperand(read, "input", depth, program);
+    if (input < 0) return -1;
+
+    MapInstruction finish = {};
+    finish.input = {toNative(value), -1};
+    finish.operation = MAP_PASS;
+    finish.colorA = input;
+    if (!read.get<rdl2::Bool>("on", true)) return appendMapInstruction(program, finish);
+
+    // ClampMap has no mix; ColorCorrectMap clamps after mixing, except at zero mix.
+    finish.amount = read.get<rdl2::Float>("mix", 1.f);
+    if (isZero(finish.amount)) return appendMapInstruction(program, finish);
+    const bool full = type == "ColorCorrectMap";
+    const auto selected = [&](const char* mapType, const char* enable) {
+        return type == mapType || (full && read.get<rdl2::Bool>(enable, true));
+    };
+    const auto constant = [&](int index, const Color& color) {
+        const auto& op = program[index];
+        const auto c = op.input.value;
+        return op.operation == MAP_LEAF && op.input.texture == -1 && op.flags == 0 &&
+               c.x == color.r && c.y == color.g && c.z == color.b;
+    };
+    const auto control = [&](const char* name, const char* perChannel) {
+        if (!perChannel || !read.get<rdl2::Bool>(perChannel, false)) {
+            return addMapOperand(read, name, depth, program);
+        }
+        const std::string r = std::string(name) + "_r";
+        const std::string g = std::string(name) + "_g";
+        const std::string b = std::string(name) + "_b";
+        if (!read.binding(r.c_str()) && !read.binding(g.c_str()) && !read.binding(b.c_str())) {
+            return addMapInstruction(nullptr, Color(read.get<rdl2::Float>(r.c_str(), 0.f),
+                                                     read.get<rdl2::Float>(g.c_str(), 0.f),
+                                                     read.get<rdl2::Float>(b.c_str(), 0.f)), depth, program);
+        }
+        MapInstruction pack = {};
+        pack.input = {toNative(sWhite), -1};
+        pack.operation = MAP_PACK;
+        pack.colorA = addMapOperand(read, r.c_str(), depth, program);
+        pack.colorB = addMapOperand(read, g.c_str(), depth, program);
+        pack.amountInput = addMapOperand(read, b.c_str(), depth, program);
+        if (pack.colorA < 0 || pack.colorB < 0 || pack.amountInput < 0) return -1;
+        return appendMapInstruction(program, pack);
+    };
+    int corrected = input;
+    const auto stage = [&](MapOperation operation, const char* name, const Color& neutral,
+                           const char* perChannel = nullptr, const char* second = nullptr) {
+        const size_t start = program.size();
+        MapInstruction step = {};
+        step.input = {toNative(sWhite), -1};
+        step.operation = operation;
+        step.colorA = corrected;
+        step.colorB = control(name, perChannel);
+        if (step.colorB < 0) return false;
+        if (second) {
+            step.amountInput = control(second, perChannel);
+            if (step.amountInput < 0) return false;
+        }
+        if (constant(step.colorB, neutral) && (!second || constant(step.amountInput, sBlack))) {
+            program.resize(start);
+            return true;
+        }
+        corrected = appendMapInstruction(program, step);
+        return corrected >= 0;
+    };
+
+    if (selected("ColorCorrectHueShiftMap", "hue_shift_enabled") &&
+        !stage(MAP_HUE, "hue_shift", sBlack)) return -1;
+    if (selected("ColorCorrectSaturationMap", "saturation_enabled") &&
+        !stage(MAP_SATURATION, "saturation", sWhite, "use_per_channel_saturation")) return -1;
+    if (selected("ColorCorrectContrastMap", "contrast_enabled") &&
+        !stage(MAP_CONTRAST, "contrast", sBlack, "use_per_channel_contrast")) return -1;
+    if (selected("ColorCorrectGammaMap", "gamma_enabled") &&
+        !stage(MAP_GAMMA, "gamma", sWhite, "use_per_channel_gamma")) return -1;
+    if (selected("ColorCorrectGainOffsetMap", "gain_offset_enabled") &&
+        !stage(MAP_GAIN_OFFSET, "gain", sWhite, "use_per_channel_gain_offset", "offset")) return -1;
+    if (selected("ColorCorrectTMIMap", "TMI_enabled") && !stage(MAP_TMI, "TMI", sBlack)) return -1;
+
+    finish.operation = MAP_MIX;
+    finish.colorB = corrected;
+    finish.amountInput = -1;
+    if (read.binding("mix")) {
+        finish.amountInput = addMapOperand(read, "mix", depth, program);
+        if (finish.amountInput < 0) return -1;
+    }
+    if (read.get<rdl2::Bool>("clamp", false)) {
+        finish.flags |= MAP_MIX_CLAMP;
+        finish.thresholdMin = read.get<rdl2::Float>("clamp_min", 0.f);
+        finish.thresholdMax = read.get<rdl2::Float>("clamp_max", 1.f);
+    }
+    return appendMapInstruction(program, finish);
 }
 
 int
