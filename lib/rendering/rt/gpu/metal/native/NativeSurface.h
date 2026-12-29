@@ -587,6 +587,8 @@ constant bool kSurfaceExtras = kFeatures & FEATURE_SURFACE_EXTRAS;
 constant bool kBrushed = kLayered || kSurfaceExtras;
 constant bool kLightExtras = kFeatures & FEATURE_LIGHT_EXTRAS;
 constant bool kLightPaths = kFeatures & FEATURE_LIGHT_PATHS;
+constant bool kLobeLightSets = kFeatures & FEATURE_LOBE_LIGHT_SETS;
+constant bool kMaterialSides = kFeatures & FEATURE_MATERIAL_SIDES;
 
 enum LobeKind : uint
 {
@@ -627,6 +629,7 @@ struct Lobe
     float alphaV;       // across the tangent. Until addSpecular() the anisotropy
     const device float* film;   // measured or filmed reflection, or null
     float filmBlend;           // interpolation to the next thickness slice
+    uint lightSet;
 
     bool diffuse() const thread { return kind >= LOBE_LAMBERT; }
     bool transmits() const thread
@@ -1603,6 +1606,14 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float total = surface.scatter.pick;
     for (uint i = 0; i < surface.count; ++i) {
         thread Lobe& l = surface.lobes[i];
+        if (kLobeLightSets) {
+            // Fuzz uses the diffuse set in DwaBase. A physical metal base
+            // retains its specular set even when it exits broadly.
+            const bool diffuse = l.kind == LOBE_LAYERS
+                ? surface.layers[LT_METAL] == 0.f
+                : l.diffuse() || l.kind == LOBE_VELVET || l.kind == LOBE_SHEEN;
+            l.lightSet = diffuse ? material.diffuseLightSet : material.specularLightSet;
+        }
         l.pick = 0.f;
         if (maxOf(l.under) <= 0.f) continue;
         if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;

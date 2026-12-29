@@ -225,6 +225,8 @@ struct Material
     Slot filmThickness;         // in nanometres
     float tangentX, tangentY;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
+    uint diffuseLightSet, specularLightSet; // one plus the membership mask offset in Frame::lightLists
+    int frontMaterial, backMaterial;       // one-based indices for two-sided selection, zero for a leaf
 };
 
 // The physical layers of a material, outside to inside
@@ -514,6 +516,9 @@ struct Wave
     uint split;
 };
 
+// Same inherited-set limit as the CPU's Rdl2LightSetList.
+enum { kParentLightSets = 8 };
+
 struct Path
 {
     NativeVec3 origin;     uint pixel;
@@ -531,6 +536,8 @@ struct Path
     float time;
     NativeVec3 lightPathScale;  // share of the throughput that is of the lobes in lightPath
     uint lightPath;             // state
+    uint lobeLightSet;          // the previous lobe, tested in addition to the inherited sets
+    uint parentLightSets[kParentLightSets];
 };
 
 enum PathFlags

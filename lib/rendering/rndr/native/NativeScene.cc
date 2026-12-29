@@ -1073,6 +1073,91 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     MaterialReader read(*this, object);
     const std::string& type = object->getSceneClass().getName();
+    if (type == "DwaSwitchMaterial" || type == "DwaTwoSidedMaterial") {
+        int& index = mMaterialIndices[object];
+        index = -1; // A selector reached again while resolving its inputs is invalid.
+        const auto addChild = [&](const char* name) {
+            const auto* child = read.get<rdl2::SceneObject*>(name, nullptr);
+            if (!child || !(child->getType() & rdl2::INTERFACE_DWABASELAYERABLE)) {
+                refuse(type + " requires a valid DWA child on " + name);
+                return -1;
+            }
+            const int childIndex = addMaterial(child->asA<rdl2::Material>());
+            if (childIndex < 0) {
+                refuse(type + " could not resolve " + name);
+                return -1;
+            }
+            const auto& m = mMaterials[childIndex];
+            if (m.backMaterial) {
+                refuse("nested two-sided DWA material selection");
+                return -1;
+            }
+            // These wrappers call generic DWA lobe creation and bypass the child's shade entry point.
+            if (m.layers >= 0 || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0) {
+                refuse(type + " with layered or filmed child shading");
+                return -1;
+            }
+            // Wrappers supply their own SSS trace set. Their ISPC presence resolver also
+            // converts the child's fractional presence to a boolean.
+            if (m.flags & (native::MATERIAL_WALK | native::MATERIAL_PRESENCE)) {
+                refuse(type + " with subsurface scattering or non-opaque presence");
+                return -1;
+            }
+            MaterialReader(*this, child).requireOff("prevent_light_culling", "a selector child preventing light culling");
+            return childIndex;
+        };
+        if (type == "DwaSwitchMaterial") {
+            const int choice = read.get<rdl2::Int>("choice", 0);
+            if (choice < 0 || choice >= 64) {
+                refuse("DwaSwitchMaterial choice outside 0 to 63");
+                return -1;
+            }
+            const std::string name = "material" + std::to_string(choice);
+            return index = addChild(name.c_str());
+        }
+
+        const int front = addChild("front_material");
+        const int back = addChild("back_material");
+        if (front < 0 || back < 0) return -1;
+        const auto& a = mMaterials[front];
+        const auto& b = mMaterials[back];
+        // Scalar DWA uses either child's caustic opt-in for both sides, while ISPC uses the chosen child's.
+        if ((a.flags ^ b.flags) & native::MATERIAL_NO_CAUSTICS) {
+            refuse("DwaTwoSidedMaterial with mixed caustic settings");
+            return -1;
+        }
+        const auto beckmann = [](const native::Material& m) {
+            return !isZero(m.specular.value.x) && (m.flags & native::MATERIAL_BECKMANN);
+        };
+        const bool frontBeckmann = beckmann(a);
+        const uint32_t differing = a.flags ^ b.flags;
+        native::Material sided = {};
+        sided.frontMaterial = front + 1;
+        sided.backMaterial = back + 1;
+        sided.flags = native::MATERIAL_THIN;
+        if (frontBeckmann != beckmann(b) ? read.get<rdl2::Int>("fallback_specular_model", 1) == 0 : frontBeckmann) {
+            sided.flags |= native::MATERIAL_BECKMANN;
+        }
+        if (differing & native::MATERIAL_BECKMANN_COAT
+                ? read.get<rdl2::Int>("fallback_outer_specular_model", 1) == 0
+                : a.flags & native::MATERIAL_BECKMANN_COAT) {
+            sided.flags |= native::MATERIAL_BECKMANN_COAT;
+        }
+        if (differing & native::MATERIAL_BENDING_COAT
+                ? read.get<rdl2::Bool>("fallback_clearcoat_use_bending", true)
+                : a.flags & native::MATERIAL_BENDING_COAT) {
+            sided.flags |= native::MATERIAL_BENDING_COAT;
+        }
+        index = mMaterials.size();
+        mMaterials.push_back(sided);
+        return index;
+    }
+
+    const bool dwaBase = type == "DwaBaseMaterial";
+    const bool dwaMetal = type == "DwaMetalMaterial";
+    const bool dwaEmissive = type == "DwaEmissiveMaterial";
+    const bool dwaSolidDielectric = type == "DwaSolidDielectricMaterial";
+    const bool dwaRefractive = type == "DwaRefractiveMaterial";
     native::Material m = {};
     const auto off = MaterialReader::constant(0.f), on = MaterialReader::constant(1.f);
     m.emission = m.coat = m.coatRoughness = m.secondarySpecular = m.secondaryRoughness = m.diffuseRoughness = off;
@@ -1127,25 +1212,33 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
-    } else if (type == "DwaBaseMaterial") {
-        const bool showSpecular = read.get<rdl2::Bool>("show_specular", true);
-        const bool showDiffuse = read.get<rdl2::Bool>("show_diffuse", true);
+    } else if (dwaBase || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
+        // The CPU DwaBase models supply unit conductor and transmission
+        // weights for DwaMetal and DwaRefractive, respectively.
+        const bool showSpecular = !dwaEmissive && read.get<rdl2::Bool>("show_specular", true);
+        const bool showDiffuse = (dwaBase || dwaSolidDielectric) && read.get<rdl2::Bool>("show_diffuse", true);
         const bool eon = read.get<rdl2::Bool>("use_eon", false);
         const bool porous = read.get<rdl2::Bool>("use_porous_diffuse", false);
-        const float metallic = read.get<rdl2::Float>("metallic", 0.f);
+        const float metallic = dwaMetal ? 1.f : read.get<rdl2::Float>("metallic", 0.f);
         const bool allMetal = metallic == 1.f && !read.binding("metallic");
+        const bool showTransmission = (dwaBase || dwaRefractive) &&
+            read.get<rdl2::Bool>("show_transmission", true) &&
+            (dwaRefractive || read.get<rdl2::Float>("transmission", 0.f) != 0.f);
         m.albedo = showDiffuse ? read.color("albedo", sWhite) : off;
         m.diffuseRoughness = read.scalar("diffuse_roughness", 0.f);
         m.specular = showSpecular ? read.scalar("specular", 1.f) : off;
         m.roughness = read.scalar("roughness", .5f);
         m.secondarySpecular = read.scalar("secondary_specular", 0.f);
         m.secondaryRoughness = read.scalar("secondary_roughness", .5f);
-        m.metallic = read.scalar("metallic", 0.f);
+        m.metallic = dwaMetal ? on : read.scalar("metallic", 0.f);
         m.metallicColor = read.color("metallic_color", sWhite);
         m.metallicEdgeColor = read.color("metallic_edge_color", sWhite);
         m.ior = m.glassIor = max(read.get<rdl2::Float>("refractive_index", 1.5f), sEpsilon);
         read.requireUnbound("refractive_index");
-        if (read.get<rdl2::Bool>("show_emission", false)) m.emission = read.color("emission", sWhite);
+        if (read.get<rdl2::Bool>("show_emission", dwaEmissive)) {
+            m.emission = read.color("emission", sWhite);
+            if (!dwaBase) m.flags |= native::MATERIAL_DWA_EMISSION;
+        }
 
         const auto black = [&](const char* name) { return isBlack(read.get<rdl2::Rgb>(name, sBlack)); };
         const auto zero = [&](const char* name) { return read.get<rdl2::Float>(name, 0.f) == 0.f; };
@@ -1181,8 +1274,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
         read.requireOff("show_glitter", "glitter");
         read.requireOff("polished_pigment", "polished pigment");
         read.requireOff("microfacet_normals", "microfacet normals");
-        read.requireOff("diffuse_lightset", "light sets on lobes");
-        read.requireOff("specular_lightset", "light sets on lobes");
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
         m.filmTarget = read.get<rdl2::Int>("film_target", 0);
         if (m.filmTarget < 0 || m.filmTarget > 2) {
@@ -1230,15 +1321,14 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     m.tangentX = way.x / size;
                     m.tangentY = way.y / size;
                 }
-                if (!allMetal && read.get<rdl2::Bool>("show_transmission", true) &&
-                    read.get<rdl2::Float>("transmission", 0.f) != 0.f) refuse("brushed glass");
+                if (!allMetal && showTransmission) refuse("brushed glass");
             }
-            read.requireOff("iridescence", "iridescence");
             if (read.get<rdl2::Int>("specular_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN;
         }
+        if (showSpecular || (!dwaBase && coat)) read.requireOff("iridescence", "iridescence");
         if (!allMetal) {
-            if (read.get<rdl2::Bool>("show_transmission", true) && !zero("transmission")) {
-                m.transmission = read.scalar("transmission", 0.f);
+            if (showTransmission) {
+                m.transmission = dwaRefractive ? on : read.scalar("transmission", 0.f);
                 m.transmissionColor = read.color("transmission_color", sWhite);
                 if (read.get<rdl2::Bool>("use_independent_transmission_refractive_index", false)) {
                     m.glassIor = max(read.get<rdl2::Float>("independent_transmission_refractive_index", 1.5f), sEpsilon);
@@ -1595,6 +1685,39 @@ NativeScene::addAssignments(const FrameState& fs)
             if (layer.lookupVolumeShader(id)) refuse("volumes");
         }
         mAssignments.push_back(assignment);
+    }
+
+    // Material light sets intersect the assignment's light list. Compile each set
+    // once using indices of the lights that made it into the native scene.
+    std::map<const rdl2::LightSet*, uint32_t> lightSets;
+    const auto lightSetOffset = [&](const MaterialReader& read, const char* attribute) -> uint32_t {
+        const auto* object = read.get<rdl2::SceneObject*>(attribute, nullptr);
+        if (!object) return 0;
+        const auto* set = object->asA<rdl2::LightSet>();
+        if (!set) {
+            refuse(std::string("an invalid ") + attribute);
+            return 0;
+        }
+        const auto entry = lightSets.emplace(set, mLightLists.size() + 1);
+        if (entry.second) {
+            const size_t first = mLightLists.size();
+            mLightLists.resize(first + (mLights.size() + 31) / 32);
+            for (const auto& light : mLightIndices) {
+                if (set->contains(light.first->getRdlLight())) {
+                    mLightLists[first + light.second / 32] |= 1u << (light.second % 32);
+                }
+            }
+        }
+        return entry.first->second;
+    };
+    for (const auto& entry : mMaterialIndices) {
+        if (entry.second < 0) continue;
+        const auto& type = entry.first->getSceneClass().getName();
+        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial") continue;
+        const MaterialReader read(*this, entry.first);
+        auto& material = mMaterials[entry.second];
+        material.diffuseLightSet = lightSetOffset(read, "diffuse_lightset");
+        material.specularLightSet = lightSetOffset(read, "specular_lightset");
     }
 }
 
@@ -1997,6 +2120,11 @@ NativeScene::features() const
             return op.operation == native::MAP_RAMP;
         })) features |= native::FEATURE_MAP_RAMP;
     for (const native::Material& m : mMaterials) {
+        if (m.backMaterial) {
+            features |= native::FEATURE_MATERIAL_SIDES;
+            continue;
+        }
+        if (m.diffuseLightSet || m.specularLightSet) features |= native::FEATURE_LOBE_LIGHT_SETS;
         if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;
         if (used(m.coat)) features |= native::FEATURE_COAT;
         if (used(m.fuzz)) features |= native::FEATURE_FUZZ;

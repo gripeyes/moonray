@@ -300,35 +300,53 @@ inline float3 shareOf(float3 part, float3 whole)
     return select(float3(0.f), part / whole, whole > 0.f);
 }
 
+// Light sampling and lobe sampling use the same component density for MIS.
+inline float3 evalLinkedSurface(const device Frame& frame, thread const Surface& surface,
+                               const device Light& light, uint index, float3 wi, float lightPdf,
+                               thread float3* parts)
+{
+    if (parts) {
+        for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) parts[i] = 0.f;
+    }
+    float3 f = 0.f;
+    const bool below = dot(wi, surface.ng) <= 0.f;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread const Lobe& lobe = surface.lobes[i];
+        const uint mask = lobe.diffuse() ? kDiffuseRay : lobe.roughness < kLightEpsilon ? kMirrorRay : kGlossyRay;
+        if (lobe.pick <= 0.f || lobe.transmits() != below || !(light.visibility & (mask << uint(below))) ||
+            !inLightSet(frame, lobe.lightSet, index)) continue;
+        float pdf;
+        const float3 value = evalLobe(frame, surface, lobe, wi, pdf) *
+            (lobe.diffuse() ? light.diffuseScale : light.specularScale) *
+            (light.flags & LIGHT_SAMPLED_ONLY ? 1.f : powerWeight(lightPdf, lobe.pick * pdf));
+        if (parts) parts[lobe.event()] += value;
+        f += value;
+    }
+    return f;
+}
+
 // Light of one light by way of a surface, which each kind of lobe takes a share of
 inline void addToLightPaths(const device Frame& frame, device float* values, const device Path& path,
                             thread const Surface& surface, bool exit, const device Light& light, uint index,
-                            float3 wi, float3 value)
+                            float3 wi, float3 value, float lightPdf, bool linked)
 {
     if (!kLightPaths || !path.lightPath) return;
     value *= float3(path.lightPathScale);
     if (exit) return addToLightPaths(frame, values, path.lightPath, index, value);
     float3 parts[LIGHT_PATH_STRAIGHT];
-    splitSurface(frame, surface, wi, light.diffuseScale, light.specularScale, light.visibility, parts);
-    float3 whole = 0.f;
-    for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) whole += parts[i];
+    float3 whole;
+    if (kLobeLightSets && linked) {
+        whole = evalLinkedSurface(frame, surface, light, index, wi, lightPdf, parts);
+    } else {
+        splitSurface(frame, surface, wi, light.diffuseScale, light.specularScale, light.visibility, parts);
+        whole = 0.f;
+        for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) whole += parts[i];
+    }
     for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) {
         if (maxOf(parts[i]) <= 0.f) continue;
         addToLightPaths(frame, values, nextLightPath(frame, path.lightPath, i), index,
                         value * shareOf(parts[i], whole));
     }
-}
-
-// Rows are stored innermost first. Resolve from the parent toward the
-// prototype, matching the CPU's child-to-parent assignment order.
-inline const device float* instanceValue(const device Frame& frame, thread const Hit& hit,
-                                        uint offset, uint channels)
-{
-    for (uint i = hit.overrideCount; i; --i) {
-        const device float* row = frame.attributes + hit.overrides[i - 1] + 2 * offset;
-        if (row[0] != 0.f) return row + channels;
-    }
-    return nullptr;
 }
 
 inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
@@ -525,7 +543,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         lobe.kind = LOBE_LAMBERT;
         lobe.normal = direction;
         lobe.color = lobe.weight = 1.f;
-        lobe.under = lobe.pick = lobe.roughness = 1.f;
+        lobe.under = 1.f;
+        lobe.pick = lobe.roughness = 1.f;
+        if (kLobeLightSets) lobe.lightSet = material.diffuseLightSet;
         if (material.walkExitIor > 1.f) {
             lobe.reflected = 1.f;
             lobe.reflectedRatio = 1.f / material.walkExitIor;
@@ -559,9 +579,12 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
         const uint lightCount = camera ? frame.lightCount : from->lightCount;
         for (uint i = 0; i < lightCount; ++i) {
-            const device Light& light = frame.lights[camera ? i : frame.lightLists[from->firstLight + i]];
+            const uint which = camera ? i : frame.lightLists[from->firstLight + i];
+            const device Light& light = frame.lights[which];
             if (camera ? !(light.flags & LIGHT_IN_CAMERA)
                        : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
+            if (kLobeLightSets && !camera && (!inLightSet(frame, path.lobeLightSet, which) ||
+                                             !inParentLightSets(frame, path, which))) continue;
             LightSample s = lightAlong(frame, tiles, light, origin, direction, limit, camera);
             if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
             float weight = 1.f;
@@ -578,15 +601,20 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float3 value = clampSample(frame, nonMirror, throughput * s.radiance * weight);
             radiance += value;
             if (kLightPaths && path.lightPath) {
-                addToLightPaths(frame, layers, path.lightPath, camera ? i : frame.lightLists[from->firstLight + i],
-                                value * float3(path.lightPathScale));
+                addToLightPaths(frame, layers, path.lightPath, which, value * float3(path.lightPathScale));
             }
         }
         path.radiance = radiance;
 
         if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
+        if (kLobeLightSets) inheritLobeLightSet(path);
 
-        const device Material& material = frame.materials[assignment->material];
+        const device Material& assigned = frame.materials[assignment->material];
+        const bool sided = kMaterialSides && assigned.backMaterial;
+        const device Material& material = sided
+            ? frame.materials[(hit.entering ? assigned.frontMaterial : assigned.backMaterial) - 1]
+            : assigned;
+        const uint flags = sided ? (material.flags & ~uint(kSidedUniformFlags)) | assigned.flags : material.flags;
         surface.position = hit.position;
         surface.ng = hit.ng;
         surface.wo = -direction;
@@ -606,7 +634,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
         buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
-                     onlyDiffuse, walks, material.flags);
+                     onlyDiffuse, walks, flags);
 
         if (camera) {
             path.flags |= PATH_ALPHA;
@@ -640,26 +668,36 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     float3 keptValue = 0.f;
     uint keptLight = 0;
     float total = 0.f, reservoir = camera ? 0.f : random.pair().x;
-    bool transmits = false, reflects = false;
+    bool transmits = false, reflects = false, linked = false;
     for (uint i = 0; i < surface.count; ++i) {
-        const bool through = surface.lobes[i].transmits();
-        transmits = transmits || (through && surface.lobes[i].kind != LOBE_CLEAR);
+        thread const Lobe& lobe = surface.lobes[i];
+        const bool through = lobe.transmits();
+        if (kLobeLightSets && lobe.pick > 0.f && lobe.lightSet) linked = true;
+        transmits = transmits || (through && lobe.kind != LOBE_CLEAR);
         reflects = reflects || !through;
     }
     for (uint k = 0; k < (surface.count ? lights * repeats : 0u); ++k) {
         const uint order = k / repeats;
         const uint which = frame.lightLists[assignment->firstLight + order];
+        if (kLobeLightSets && !inParentLightSets(frame, path, which)) continue;
         const device Light& light = frame.lights[which];
         LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         if (assignment->filtered) {
             s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order], hit.position, s);
         }
-        float pdf;
-        const float3 f = evalSurface(frame, surface, s.direction, light.diffuseScale, light.specularScale,
-                                     light.visibility, pdf);
-        float3 value = throughput * f * s.radiance *
-            ((light.flags & LIGHT_SAMPLED_ONLY ? 1.f : powerWeight(s.pdf * choice, pdf)) / (s.pdf * choice));
+        const float lightPdf = s.pdf * choice;
+        float3 value;
+        if (kLobeLightSets && linked) {
+            const float3 f = evalLinkedSurface(frame, surface, light, which, s.direction, lightPdf, nullptr);
+            value = throughput * f * s.radiance / lightPdf;
+        } else {
+            float pdf;
+            const float3 f = evalSurface(frame, surface, s.direction, light.diffuseScale, light.specularScale,
+                                         light.visibility, pdf);
+            value = throughput * f * s.radiance *
+                ((light.flags & LIGHT_SAMPLED_ONLY ? 1.f : powerWeight(lightPdf, pdf)) / lightPdf);
+        }
         if (maxOf(value) <= 0.f) continue;
         value = clampSample(frame, nonMirror, value);
         if (!camera) {
@@ -680,7 +718,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
         radiance += value;
-        addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value);
+        addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, lightPdf, linked);
     }
     if (total > 0.f) {
         const float keep = nonMirror && frame.rouletteThreshold > 0.f ? min(1.f, total / frame.rouletteThreshold) : 1.f;
@@ -690,7 +728,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, shadowNear, hit.assignment, light);
             if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
             radiance += value;
-            addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction, value);
+            addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction,
+                            value, kept.pdf * choice, linked);
         }
     }
     path.radiance = radiance;
@@ -756,7 +795,10 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
         pdf = 1e18f;
     } else {
-        if (trapped) pdf *= lobe.pick;
+        if (kLobeLightSets && linked) {
+            if (!trapped) f = evalLobe(frame, surface, lobe, next, pdf);
+            pdf *= lobe.pick;
+        } else if (trapped) pdf *= lobe.pick;
         else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
         if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
         throughput *= f / pdf;
@@ -765,7 +807,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         // The throughput is that of all lobes. The path stands for one kind of them, by chance.
         uint event = lobe.event();
         float3 parts[LIGHT_PATH_STRAIGHT];
-        if (lobe.kind != LOBE_CLEAR && !trapped &&
+        if (!linked && lobe.kind != LOBE_CLEAR && !trapped &&
             splitSurface(frame, surface, next, 1.f, 1.f, ~0u, parts)) {
             float weights[LIGHT_PATH_STRAIGHT], sum = 0.f;
             for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) sum += weights[i] = max(luma(parts[i]), 0.f);
@@ -801,7 +843,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.origin = hit.position;
     path.direction = next;
     path.throughput = throughput;
-    path.lastPdf = pdf;
+    path.lastPdf = linked && trapped ? 1e18f : pdf;
+    if (kLobeLightSets) path.lobeLightSet = lobe.lightSet;
     path.lightChoice = choice;
     path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
     path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |

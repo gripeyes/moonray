@@ -21,6 +21,31 @@ struct LightSample
 
 constant float kLightDistance = 1e20f;
 
+inline bool inLightSet(const device Frame& frame, uint set, uint light)
+{
+    return !set || (frame.lightLists[set - 1 + light / 32] & (1u << (light % 32)));
+}
+
+inline bool inParentLightSets(const device Frame& frame, const device Path& path, uint light)
+{
+    for (uint i = 0; i < kParentLightSets && path.parentLightSets[i]; ++i) {
+        if (!inLightSet(frame, path.parentLightSets[i], light)) return false;
+    }
+    return true;
+}
+
+inline void inheritLobeLightSet(device Path& path)
+{
+    if (!path.lobeLightSet) return;
+    for (uint i = 0; i < kParentLightSets; ++i) {
+        if (!path.parentLightSets[i]) {
+            path.parentLightSets[i] = path.lobeLightSet;
+            break;
+        }
+    }
+    path.lobeLightSet = 0;
+}
+
 // Images are looked up by a table of cumulative rows, then one per row
 inline float2 sampleImage(const device float* table, uint width, uint height, float2 u, thread float& density)
 {
