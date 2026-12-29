@@ -219,6 +219,17 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
     case MAP_SCREEN: return saturate(1.f - (1.f - a) * (1.f - b));
     case MAP_OP_MODULO: return fmod(a, max(b, 1e-5f));
     case MAP_LENGTH: return float3(length(a));
+    case MAP_MX_SIGN: return sign(a);
+    case MAP_MX_TAN: return tan(a);
+    case MAP_MX_ASIN: return asin(a);
+    case MAP_MX_ACOS: return acos(a);
+    case MAP_MX_SQRT: return sqrt(a);
+    case MAP_MX_LN: return log(a);
+    case MAP_MX_EXP: return exp(a);
+    case MAP_MX_ATAN2: return atan2(a, b);
+    case MAP_MX_SAFEPOWER: return select(pow(abs(a), b), -pow(abs(a), b), a < 0.f);
+    case MAP_MX_DISTANCE: return float3(distance(a, b));
+    case MAP_MX_REFLECT: return reflect(a, b);
     case MAP_SINE: return sin(a);
     case MAP_COSINE: return cos(a);
     case MAP_ROUND: return round(a);
@@ -460,6 +471,7 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
         } else if (op.input.texture >= 0) {
             value *= sampleTexture(frame, tiles, op.input.texture, ctx.st, ctx.footprint);
         }
+        if (op.flags & MAP_VECTOR2) value.z = 0.f;
         if (op.flags & MAP_AVERAGE) value = float3(average(value));
         if (op.flags & MAP_END) return value;
         results[op.flags >> kMapDestinationShift] = value;

@@ -73,6 +73,7 @@ public:
         mScene(scene), mObject(object), mClass(object->getSceneClass()) {}
 
     bool has(const char* name) const { return mClass.hasAttribute(name); }
+    auto attributeType(const char* name) const { return mClass.getAttribute(name)->getType(); }
     bool isScalar(const char* name) const { return mClass.getAttribute(name)->getType() == rdl2::TYPE_FLOAT; }
 
     template <typename T>
@@ -147,7 +148,8 @@ native::MapOperation materialXOperation(const std::string& type)
     const auto suffix = type.find('_', 3);
     if (suffix == std::string::npos) return MAP_LEAF;
     const auto variant = type.substr(suffix + 1);
-    if (variant != "color3" && variant != "color3FA" && variant != "float") return MAP_LEAF;
+    if (variant != "color3" && variant != "color3FA" && variant != "float" &&
+        variant != "vector2" && variant != "vector3" && variant != "vector2FA" && variant != "vector3FA") return MAP_LEAF;
     const auto name = type.substr(3, suffix - 3);
     if (name == "add") return MAP_ADD;
     if (name == "subtract" || name == "invert") return MAP_SUBTRACT;
@@ -161,6 +163,24 @@ native::MapOperation materialXOperation(const std::string& type)
     if (name == "ceil") return MAP_CEIL;
     if (name == "modulo") return MAP_MODULO;
     if (name == "clamp") return MAP_MX_CLAMP;
+    if (name == "sin") return MAP_SINE;
+    if (name == "cos") return MAP_COSINE;
+    if (name == "tan") return MAP_MX_TAN;
+    if (name == "asin") return MAP_MX_ASIN;
+    if (name == "acos") return MAP_MX_ACOS;
+    if (name == "atan2") return MAP_MX_ATAN2;
+    if (name == "sign") return MAP_MX_SIGN;
+    if (name == "round") return MAP_ROUND;
+    if (name == "sqrt") return MAP_MX_SQRT;
+    if (name == "ln") return MAP_MX_LN;
+    if (name == "exp") return MAP_MX_EXP;
+    if (name == "safepower") return MAP_MX_SAFEPOWER;
+    if (name == "normalize") return MAP_NORMALIZE;
+    if (name == "magnitude") return MAP_LENGTH;
+    if (name == "dotproduct") return MAP_DOT;
+    if (name == "crossproduct") return MAP_CROSS;
+    if (name == "distance") return MAP_MX_DISTANCE;
+    if (name == "reflect") return MAP_MX_REFLECT;
     return MAP_LEAF;
 }
 
@@ -321,6 +341,17 @@ int
 NativeScene::addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
                           std::vector<native::MapInstruction>& program)
 {
+    // EvalAttribute multiplies a Vec2 binding by the authored factor but a
+    // Vec3 binding replaces it. The unused blue component of Vec2 is zero.
+    if (read.attributeType(name) == rdl2::TYPE_VEC2F) {
+        const auto v = read.get<rdl2::Vec2f>(name, Vec2f(0.f));
+        return addMapInstruction(read.binding(name), Color(v.x, v.y, 0.f), depth, program);
+    }
+    if (read.attributeType(name) == rdl2::TYPE_VEC3F) {
+        const auto* binding = read.binding(name);
+        const auto v = read.get<rdl2::Vec3f>(name, Vec3f(0.f));
+        return addMapInstruction(binding, binding ? sWhite : Color(v.x, v.y, v.z), depth, program);
+    }
     if (!read.isScalar(name)) {
         return addMapInstruction(read.binding(name), read.get<rdl2::Rgb>(name, sBlack), depth, program);
     }
@@ -651,17 +682,33 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             using namespace native;
             MaterialReader read(*this, map);
             const bool invert = type.compare(0, 10, "ND_invert_") == 0;
-            const bool unary = invert || operation == MAP_MX_CLAMP || operation == MAP_ABS ||
-                               operation == MAP_FLOOR || operation == MAP_CEIL;
+            const bool unary = read.has("in");
+            const bool vector2 = type.find("_vector2") != std::string::npos;
+            if (vector2 && operation != MAP_DOT && operation != MAP_LENGTH && operation != MAP_MX_DISTANCE)
+                op.flags |= MAP_VECTOR2;
             op.colorA = addMapOperand(read, unary ? "in" : "in1", depth + 1, program);
             if (op.colorA < 0) return -1;
-            if (read.get<rdl2::Bool>("disable", false) || std::getenv("DISABLE_MATERIALX_STUBS")) {
+            op.colorB = op.colorA;
+            if (operation != MAP_MX_DISTANCE &&
+                (read.get<rdl2::Bool>("disable", false) || std::getenv("DISABLE_MATERIALX_STUBS"))) {
                 op.operation = MAP_PASS;
+                if (operation == MAP_DOT) op.input.value = toNative(sBlack);
             } else {
                 op.operation = operation;
                 if (invert || !unary || operation == MAP_MX_CLAMP) {
                     op.colorB = addMapOperand(read, invert ? "amount" : unary ? "low" : "in2",
                                               depth + 1, program);
+                    if (op.colorB < 0) return -1;
+                }
+                if (operation == MAP_MX_REFLECT) {
+                    const auto n = read.get<rdl2::Vec3f>("normal", Vec3f(0.f));
+                    if (!read.binding("normal") && n == Vec3f(0.f)) {
+                        MapInstruction state = {};
+                        state.operation = MAP_STATE;
+                        state.input = {toNative(sWhite), -1};
+                        state.amountInput = 3;
+                        op.colorB = appendMapInstruction(program, state);
+                    } else op.colorB = addMapOperand(read, "normal", depth + 1, program);
                     if (op.colorB < 0) return -1;
                 }
                 if (invert) std::swap(op.colorA, op.colorB);
