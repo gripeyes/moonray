@@ -945,6 +945,25 @@ NativeScene::addLayers(const FrameState& fs)
             case AOV_SCHEMA_ID_STATE_DEPTH: layer.source = native::LAYER_DEPTH; break;
             default: refuse("a render output of surface derivatives, motion or wires"); break;
             }
+        } else if (type == AOV_TYPE_MATERIAL_AOV) {
+            // Match the parsed schema ID, including the absence of an associated LPE.
+            const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
+            for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
+                const auto* ro = outputs.getRenderOutput(i);
+                if (ro->getResult() != rdl2::RenderOutput::RESULT_MATERIAL_AOV) continue;
+                if (ro->getMaterialAovSecondaryRays()) refuse("secondary material outputs");
+            }
+            bool matched = false;
+            for (const std::string prefix : {"RD.", "TD.", "D."}) {
+                const bool albedo = fs.mMaterialAovs->findEntry(prefix + "albedo", AOV_SCHEMA_ID_UNKNOWN) == entry.id();
+                if (!albedo && fs.mMaterialAovs->findEntry(prefix + "color", AOV_SCHEMA_ID_UNKNOWN) != entry.id()) continue;
+                layer.source = albedo ? native::LAYER_ALBEDO : native::LAYER_DIFFUSE_COLOR;
+                layer.attribute = prefix[0] == 'R' ? 1u : prefix[0] == 'T' ? 2u : 3u;
+                matched = true;
+                break;
+            }
+            if (!matched || layer.channels != 3 || layer.filter != native::FILTER_SUM)
+                refuse("unsupported material output expression or filter");
         } else if (type == AOV_TYPE_LIGHT_AOV) {
             layer.source = native::LAYER_LIGHT_PATH;
             layer.attribute = expressions.size();
@@ -954,7 +973,7 @@ NativeScene::addLayers(const FrameState& fs)
             }
             if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unoccluded light path outputs");
         } else {
-            refuse(type == AOV_TYPE_MATERIAL_AOV ? "material render outputs" : "visibility render outputs");
+            refuse("visibility render outputs");
         }
         mLayers.push_back(layer);
     }
@@ -1159,6 +1178,10 @@ NativeScene::features() const
         return slot.texture != -1 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
     };
     uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
+    for (const auto& layer : mLayers) {
+        if (layer.source == native::LAYER_ALBEDO || layer.source == native::LAYER_DIFFUSE_COLOR)
+            features |= native::FEATURE_MATERIAL_AOV;
+    }
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
     for (const native::Material& m : mMaterials) {
         if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;

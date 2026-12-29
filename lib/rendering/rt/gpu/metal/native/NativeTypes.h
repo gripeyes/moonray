@@ -62,7 +62,8 @@ enum Features
     FEATURE_LIGHT_EXTRAS    = 1 << 7,   // filters, shaping, spread, spots and cylinders
     FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
     FEATURE_MAP_PROGRAMS    = 1 << 9,   // procedural maps on material slots
-    FEATURE_ALL             = (1 << 10) - 1
+    FEATURE_MATERIAL_AOV    = 1 << 10,
+    FEATURE_ALL             = (1 << 11) - 1
 };
 
 enum MaterialFlags
@@ -309,7 +310,7 @@ struct InstanceTransform
 enum LayerSource
 {
     LAYER_BEAUTY, LAYER_ALPHA, LAYER_POSITION, LAYER_WORLD_POSITION,
-    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO,
+    LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
     LAYER_ZERO,
     LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
 };

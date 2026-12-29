@@ -309,8 +309,37 @@ inline void addToCryptomatte(const device Frame& frame, device float* values, th
     smallest[1] = 1.f;
 }
 
+constant bool kMaterialAovs = kFeatures & FEATURE_MATERIAL_AOV;
+
+// An independent sample stream keeps the beauty sequence invariant when guides
+// are toggled. Invalid draws still count, as in MaterialAovs::computeAlbedo.
+inline float3 diffuseOutput(const device Frame& frame, thread const Surface& surface,
+                            const device Layer& layer, uint sample, uint seed)
+{
+    Random rng = {sample, seed ^ 0xab52c479u, 0};
+    float3 value = 0.f;
+    uint count = 0;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread const Lobe& lobe = surface.lobes[i];
+        if (!lobe.diffuse() || !(layer.attribute & (lobe.transmits() ? 2u : 1u))) continue;
+        ++count;
+        if (layer.source == LAYER_DIFFUSE_COLOR) {
+            value += lobe.color;
+            continue;
+        }
+        bool trapped = false;
+        float3 f = 0.f;
+        float pdf = 0.f;
+        const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
+        if (!(dot(wi, wi) > .5f) || (dot(wi, surface.ng) <= 0.f) != lobe.transmits()) continue;
+        if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
+        if (pdf > 0.f && all(isfinite(f / pdf))) value += f / pdf;
+    }
+    return layer.source == LAYER_ALBEDO && count ? value / float(count) : value;
+}
+
 inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
-                        thread const Hit& hit, float3 albedo)
+                        thread const Hit& hit, thread const Surface& surface, uint sample, uint seed)
 {
     const bool closest = hit.distance < pixel.depth;
     for (uint i = 0; i < frame.layerCount; ++i) {
@@ -330,7 +359,10 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_N: v = hit.n; break;
         case LAYER_ST: v = float3(hit.st, 0.f); break;
         case LAYER_DEPTH: v = -dot(hit.position - float3(frame.eye), float3(frame.viewZ)); break;
-        case LAYER_ALBEDO: v = albedo; break;
+        case LAYER_DIFFUSE_COLOR:
+        case LAYER_ALBEDO:
+            if (kMaterialAovs) v = diffuseOutput(frame, surface, layer, sample, seed);
+            break;
         case LAYER_ATTRIBUTE: {
             const device float* value = instanceValue(frame, hit, layer.attribute, layer.channels);
             if (value) {
@@ -505,7 +537,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (camera) {
             path.flags |= PATH_ALPHA;
             if (path.sample % frame.splits == 0) {
-                addToLayers(frame, pixel, layers, hit, material.albedo.value);
+                addToLayers(frame, pixel, layers, hit, surface, path.sample / frame.splits,
+                            mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
                 if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
             }
         }
