@@ -171,9 +171,22 @@ inline float cubicSpline(float r)
     return r < .5f ? x : -x;
 }
 
+inline float filterQuantile(const device Frame& frame, float u)
+{
+    const device float* cdf = frame.curves + frame.filterCdf;
+    uint lo = 0, hi = frame.filterBins;
+    while (hi > lo + 1) {
+        const uint mid = (lo + hi) / 2;
+        if (cdf[mid] <= u) lo = mid; else hi = mid;
+    }
+    const float bin = float(lo) + (u - cdf[lo]) / max(cdf[hi] - cdf[lo], 1e-20f);
+    return .5f + frame.filterWidth * (bin / float(frame.filterBins) - .5f);
+}
+
 inline float2 filterOffset(const device Frame& frame, float2 u)
 {
     switch (frame.filterType) {
+    case 3: return float2(filterQuantile(frame, u.x), filterQuantile(frame, u.y));
     case 1: return float2(cubicSpline(u.x), cubicSpline(u.y)) * frame.filterWidth * .25f + .5f;
     case 2: return float2(quadraticSpline(u.x), quadraticSpline(u.y)) * frame.filterWidth / 3.f + .5f;
     default: return (u - .5f) * frame.filterWidth + .5f;

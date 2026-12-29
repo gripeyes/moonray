@@ -491,6 +491,11 @@ struct Frame
     NativeVec3 cameraRotation; float cameraCos;
     NativeVec3 cameraShift; float shutterBias;
     NativeVec3 inverseShift; float shutterDuration;
+    NativeVec3 cameraCenter; uint orthographic;
+    NativeVec3 closeThrough; uint animatedProjection;
+    NativeVec3 closeRight; float closePixelAngle;
+    NativeVec3 closeUp;
+    float projectionDelta[12];
     float projection[12]; // screen x, y and homogeneous denominator
     uint motionOutput, geometryMotion, lightMotion, analytic;
     float textureScale, primaryTextureScale;
@@ -501,7 +506,9 @@ struct Frame
     uint frameNumber;
     uint samplesPerPixel;
 
-    uint filterType;            // 0 box, 1 cubic, 2 quadratic
+    uint filterType;            // 0 box, 1 cubic, 2 quadratic, 3 tabulated
+    uint filterCdf, filterBins;
+    uint apertureOffset, apertureSides, apertureWidth, apertureHeight;
     float filterWidth;
 
     uint maxDepth, maxDiffuse, maxGlossy, maxMirror;
