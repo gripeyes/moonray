@@ -1169,6 +1169,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
     }
 
     const bool dwaBase = type == "DwaBaseMaterial";
+    const bool dwaSkin = type == "DwaSkinMaterial";
+    const bool dwaVelvet = type == "DwaVelvetMaterial_v2";
     const bool dwaMetal = type == "DwaMetalMaterial";
     const bool dwaEmissive = type == "DwaEmissiveMaterial";
     const bool dwaSolidDielectric = type == "DwaSolidDielectricMaterial";
@@ -1227,11 +1229,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
-    } else if (dwaBase || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
+    } else if (dwaBase || dwaSkin || dwaVelvet || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
         // The CPU DwaBase models supply unit conductor and transmission
         // weights for DwaMetal and DwaRefractive, respectively.
-        const bool showSpecular = !dwaEmissive && read.get<rdl2::Bool>("show_specular", true);
-        const bool showDiffuse = (dwaBase || dwaSolidDielectric) && read.get<rdl2::Bool>("show_diffuse", true);
+        const bool showSpecular = !dwaEmissive && !dwaVelvet && read.get<rdl2::Bool>("show_specular", true);
+        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet) && read.get<rdl2::Bool>("show_diffuse", true);
         const bool eon = read.get<rdl2::Bool>("use_eon", false);
         const bool porous = read.get<rdl2::Bool>("use_porous_diffuse", false);
         const float metallic = dwaMetal ? 1.f : read.get<rdl2::Float>("metallic", 0.f);
@@ -1261,7 +1263,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (read.get<rdl2::Bool>("show_fuzz", false) && !zero("fuzz")) {
             m.fuzz = read.scalar("fuzz", 1.f);
             m.fuzzColor = read.color("fuzz_albedo", sWhite);
-            m.fuzzRoughness = read.scalar("fuzz_roughness", .25f);
+            m.fuzzRoughness = read.scalar(dwaVelvet ? "fuzz_coverage" : "fuzz_roughness", .25f);
             if (read.get<rdl2::Bool>("use_ltc_sheen", false)) m.flags |= native::MATERIAL_LTC_FUZZ;
             if (read.get<rdl2::Bool>("use_absorbing_fuzz_fibers", false)) m.flags |= native::MATERIAL_ABSORBING_FUZZ;
             m.fuzzStructure = read.get<rdl2::Int>("fuzz_structure", 0);
@@ -1273,8 +1275,20 @@ NativeScene::addMaterial(const rdl2::Material* object)
             normalMap(m.fuzzNormal, "fuzz_normal", "fuzz_normal_dial", native::MATERIAL_FUZZ_NORMAL);
         }
 
-        const bool coat = read.get<rdl2::Bool>("show_clearcoat", false) && !zero("clearcoat");
-        if (coat) {
+        // Skin supplies its moisture mask as the non-bending outer specular.
+        const bool coat = dwaSkin ? read.get<rdl2::Bool>("show_moisture", false) && !zero("moisture_mask")
+                                  : read.get<rdl2::Bool>("show_clearcoat", false) && !zero("clearcoat");
+        if (coat && dwaSkin) {
+            m.coat = read.scalar("moisture_mask", 1.f);
+            m.coatRoughness = read.scalar("moisture_roughness", .25f);
+            m.coatIor = max(read.get<rdl2::Float>("moisture_refractive_index", 1.5f), sEpsilon);
+            m.flags |= native::MATERIAL_LAYERED_COAT;
+            if (read.get<rdl2::Int>("moisture_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN_COAT;
+            if (read.get<rdl2::Bool>("use_independent_moisture_normal", false)) {
+                normalMap(m.coatNormal, "independent_moisture_normal", "moisture_normal_dial",
+                          native::MATERIAL_COAT_NORMAL);
+            }
+        } else if (coat) {
             m.coat = read.scalar("clearcoat", 1.f);
             m.coatRoughness = read.scalar("clearcoat_roughness", .1f);
             m.coatThickness = read.scalar("clearcoat_thickness", 0.f);
@@ -1739,7 +1753,7 @@ NativeScene::addAssignments(const FrameState& fs)
     for (const auto& entry : mMaterialIndices) {
         if (entry.second < 0) continue;
         const auto& type = entry.first->getSceneClass().getName();
-        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial") continue;
+        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial" && type != "DwaSkinMaterial") continue;
         const MaterialReader read(*this, entry.first);
         auto& material = mMaterials[entry.second];
         material.diffuseLightSet = lightSetOffset(read, "diffuse_lightset");
