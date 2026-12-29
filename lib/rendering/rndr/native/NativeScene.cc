@@ -1808,8 +1808,9 @@ NativeScene::addLightPaths(const FrameState& fs, const std::vector<int>& express
     const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
     for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
         const rdl2::RenderOutput* output = outputs.getRenderOutput(i);
-        if (output->getResult() != rdl2::RenderOutput::RESULT_LIGHT_AOV) continue;
-        const std::string text = output->getLpe();
+        const bool visibility = output->getResult() == rdl2::RenderOutput::RESULT_VISIBILITY_AOV;
+        if (!visibility && output->getResult() != rdl2::RenderOutput::RESULT_LIGHT_AOV) continue;
+        const std::string text = visibility ? output->getVisibilityAov() : output->getLpe();
         for (size_t at = text.find('\''); at != std::string::npos;) {
             const size_t end = text.find('\'', at + 1);
             if (end == std::string::npos) break;
@@ -1940,8 +1941,14 @@ NativeScene::addLayers(const FrameState& fs)
             if (entry.lpePrefixFlags() == AovSchema::sLpePrefixUnoccluded) {
                 if (layer.attribute < 32) mFrame.unoccludedMask |= 1u << layer.attribute;
             } else if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unknown light path prefix");
+        } else if (type == AOV_TYPE_VISIBILITY_AOV) {
+            if (layer.channels != 2 || layer.filter != native::FILTER_SUM) refuse("visibility output filter");
+            layer.source = native::LAYER_VISIBILITY;
+            layer.attribute = expressions.size();
+            if (layer.attribute < 32) mFrame.visibilityMask |= 1u << layer.attribute;
+            expressions.push_back(entry.id());
         } else {
-            refuse("visibility render outputs");
+            refuse("unknown render output");
         }
         mLayers.push_back(layer);
     }

@@ -361,6 +361,35 @@ inline uint nextLightPath(const device Frame& frame, uint state, uint event)
     return frame.lightLists[frame.lightPathTable + state * frame.lightPathRow + event];
 }
 
+// Count a primary light attempt once per matching visibility expression,
+// even if several lobes contribute. The film divides visible by attempted.
+inline void addVisibility(const device Frame& frame, device float* values, uint mask, float visible, float attempts)
+{
+    for (uint i = 0; mask && i < frame.layerCount; ++i) {
+        const device Layer& layer = frame.layers[i];
+        if (layer.source != LAYER_VISIBILITY || !(mask >> layer.attribute & 1u)) continue;
+        mask &= ~(1u << layer.attribute);
+        values[layer.offset] += visible;
+        values[layer.offset + 1] += attempts;
+    }
+}
+
+inline uint visibilityLayers(const device Frame& frame, thread const Surface& surface, uint state, uint index,
+                             const device Light& light)
+{
+    uint mask = 0;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread const Lobe& lobe = surface.lobes[i];
+        if (lobe.pick <= 0.f || (kLobeLightSets && !inLightSet(frame, lobe.lightSet, index))) continue;
+        const uint event = lobe.event();
+        const uint ray = lobe.diffuse() ? kDiffuseRay : event % 3 == LIGHT_PATH_MIRROR ? kMirrorRay : kGlossyRay;
+        if (!(light.visibility & (ray << uint(lobe.transmits())))) continue;
+        const uint next = nextLightPath(frame, state, event);
+        mask |= frame.lightLists[frame.lightPathTable + next * frame.lightPathRow + LIGHT_PATH_EVENTS + index];
+    }
+    return mask & frame.visibilityMask;
+}
+
 inline float3 shareOf(float3 part, float3 whole)
 {
     return select(float3(0.f), part / whole, whole > 0.f);
@@ -697,6 +726,10 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         path.radiance = radiance;
 
+        if (kLightPaths && camera && !found && frame.visibilityMask) {
+            const uint attempts = max(1u, (frame.lightSamples + frame.splits - 1) / frame.splits);
+            addVisibility(frame, layers, frame.visibilityMask, 0.f, float(attempts * frame.lightCount));
+        }
         if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
         if (kLobeLightSets) inheritLobeLightSet(path);
 
@@ -774,11 +807,17 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const uint which = frame.lightLists[assignment->firstLight + order];
         if (kLobeLightSets && !inParentLightSets(frame, path, which)) continue;
         const device Light& light = frame.lights[which];
+        const uint visibility = kLightPaths && camera && frame.visibilityMask ?
+            visibilityLayers(frame, surface, path.lightPath, which, light) : 0u;
+        if (visibility) addVisibility(frame, layers, visibility, 0.f, 1.f);
         LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair(), path.time);
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
+        float filterVisibility = 1.f;
         if (assignment->filtered) {
-            s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
+            const float3 filter = filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
                                       hit.position, s, depths.y, depths.z + depths.w, light, path.time);
+            s.radiance *= filter;
+            if (visibility) filterVisibility = luma(filter);
         }
         const float lightPdf = s.pdf * choice;
         float3 value;
@@ -811,6 +850,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         const float3 beforeShadow = value;
         const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
+        if (visibility) addVisibility(frame, layers, visibility, arrives * filterVisibility, 0.f);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
         radiance += value;
         addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, beforeShadow, lightPdf, linked);

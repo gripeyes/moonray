@@ -433,6 +433,7 @@ enum LayerSource
     LAYER_BEAUTY, LAYER_ALPHA, LAYER_POSITION, LAYER_WORLD_POSITION,
     LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_DPDS, LAYER_DPDT, LAYER_MOTION, LAYER_ATTRIBUTE, LAYER_ALBEDO, LAYER_DIFFUSE_COLOR,
     LAYER_ZERO,
+    LAYER_VISIBILITY,
     LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
 };
 
@@ -508,6 +509,7 @@ struct Frame
     uint maxSubsurface;         // walks in one path
     uint lightPathTable;        // place in lightLists
     uint lightPathRow;
+    uint visibilityMask;
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
     // Tables, as GPU addresses
