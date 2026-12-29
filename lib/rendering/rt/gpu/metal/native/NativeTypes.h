@@ -27,7 +27,7 @@ struct Slot
     int texture;                // image index, -1 for a constant, or -2 minus the program offset
 };
 
-enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 8 };
+enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 9 };
 
 enum MapFlags
 {
@@ -38,7 +38,8 @@ enum MapFlags
     MAP_MIX_CLAMP  = 1 << 4,
     MAP_NOISE_RGB  = 1 << 5,
     MAP_NOISE_INVERT = 1 << 6,
-    MAP_NOISE_SMOOTH = 1 << 7
+    MAP_NOISE_SMOOTH = 1 << 7,
+    MAP_VECTOR2 = 1 << 8
 };
 
 enum MapOperation : uint
@@ -55,6 +56,12 @@ enum MapOperation : uint
     MAP_EQ, MAP_NE, MAP_AND, MAP_OR, MAP_NOT,
     MAP_XOR, MAP_SHL, MAP_SHR, MAP_BIT_AND, MAP_BIT_OR,
     MAP_VECTOR_EQ, MAP_VECTOR_NE,
+    MAP_MX_SIGN, MAP_MX_TAN, MAP_MX_ASIN, MAP_MX_ACOS, MAP_MX_SQRT, MAP_MX_LN, MAP_MX_EXP,
+    MAP_MX_TEXCOORD, MAP_MX_RAMPLR, MAP_MX_RAMPTB, MAP_MX_RAMP4, MAP_MX_SPLITLR, MAP_MX_SPLITTB, MAP_MX_CHECKER,
+    MAP_MX_CONSTANT, MAP_MX_CONTRAST, MAP_MX_SMOOTHSTEP, MAP_MX_LUMA, MAP_MX_SATURATE,
+    MAP_MX_MIX, MAP_MX_PLUS, MAP_MX_MINUS, MAP_MX_DIFFERENCE, MAP_MX_OVERLAY, MAP_MX_SCREEN,
+    MAP_MX_BURN, MAP_MX_DODGE,
+    MAP_MX_ATAN2, MAP_MX_SAFEPOWER, MAP_MX_DISTANCE, MAP_MX_REFLECT,
     MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE
 };
 

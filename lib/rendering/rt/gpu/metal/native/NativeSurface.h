@@ -173,7 +173,34 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
     const float3 a = results[op.colorA];
     const float3 b = results[op.colorB];
     switch (op.operation) {
+    case MAP_MX_CONSTANT:
     case MAP_PASS: return a;
+    case MAP_MX_CONTRAST: return (a - b) * max(0.f, results[op.amountInput]) + b;
+    case MAP_MX_LUMA: return float3(dot(a, b));
+    case MAP_MX_SATURATE: return mix(float3(dot(a, b)), a, results[op.amountInput].x);
+    case MAP_MX_SMOOTHSTEP: {
+        const float3 hi = results[op.amountInput];
+        const float3 t = saturate((a - b) / select(hi - b, float3(1.f), hi == b));
+        return select(t * t * (3.f - 2.f * t), float3(0.f), hi == b);
+    }
+    case MAP_MX_MIX: case MAP_MX_PLUS: case MAP_MX_MINUS: case MAP_MX_DIFFERENCE:
+    case MAP_MX_OVERLAY: case MAP_MX_SCREEN: case MAP_MX_BURN: case MAP_MX_DODGE: {
+        // a is background. MaterialX clamps negative colors after mixing,
+        // but preserves signed vector components.
+        float3 v = b;
+        switch (op.operation) {
+        case MAP_MX_PLUS: v = a + b; break;
+        case MAP_MX_MINUS: v = a - b; break;
+        case MAP_MX_DIFFERENCE: v = abs(a - b); break;
+        case MAP_MX_OVERLAY: v = select(1.f - 2.f * (1.f - a) * (1.f - b), 2.f * a * b, a < .5f); break;
+        case MAP_MX_SCREEN: v = 1.f - (1.f - a) * (1.f - b); break;
+        case MAP_MX_BURN: v = select(1.f - (1.f - a) / b, float3(0.f), b < kMapEpsilon); break;
+        case MAP_MX_DODGE: v = select(a / (1.f - b), float3(0.f), abs(1.f - b) < kMapEpsilon); break;
+        default: break;
+        }
+        v = mix(a, v, results[op.amountInput]);
+        return op.lowerInput ? max(0.f, v) : v;
+    }
     case MAP_PACK: return float3(a.x, b.x, results[op.amountInput].x);
     case MAP_MIX: {
         const float amount = op.amountInput >= 0 ? results[op.amountInput].x : op.amount;
@@ -219,6 +246,17 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
     case MAP_SCREEN: return saturate(1.f - (1.f - a) * (1.f - b));
     case MAP_OP_MODULO: return fmod(a, max(b, 1e-5f));
     case MAP_LENGTH: return float3(length(a));
+    case MAP_MX_SIGN: return sign(a);
+    case MAP_MX_TAN: return tan(a);
+    case MAP_MX_ASIN: return asin(a);
+    case MAP_MX_ACOS: return acos(a);
+    case MAP_MX_SQRT: return sqrt(a);
+    case MAP_MX_LN: return log(a);
+    case MAP_MX_EXP: return exp(a);
+    case MAP_MX_ATAN2: return atan2(a, b);
+    case MAP_MX_SAFEPOWER: return select(pow(abs(a), b), -pow(abs(a), b), a < 0.f);
+    case MAP_MX_DISTANCE: return float3(distance(a, b));
+    case MAP_MX_REFLECT: return reflect(a, b);
     case MAP_SINE: return sin(a);
     case MAP_COSINE: return cos(a);
     case MAP_ROUND: return round(a);
@@ -428,6 +466,21 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             // ImageMap uses point derivatives for explicit coordinates.
             const float3 uvw = results[op.amountInput];
             value *= uvw.z < 0.f ? float3(0.f) : sampleTexture(frame, tiles, op.input.texture, uvw.xy, float2(0.f));
+        } else if (op.operation >= MAP_MX_RAMPLR && op.operation <= MAP_MX_CHECKER) {
+            const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
+            const float3 a = results[op.colorA], b = results[op.colorB];
+            if (op.operation == MAP_MX_CHECKER) {
+                const float2 q = uv * results[op.lowerInput].xy - results[op.upperInput].xy;
+                const int2 cell = int2(floor(q));
+                value *= ((cell.x ^ cell.y) & 1) ? a : b;
+            } else if (op.operation == MAP_MX_RAMP4) {
+                value *= mix(mix(a, b, uv.x), mix(results[op.lowerInput], results[op.upperInput], uv.x), uv.y);
+            } else if (op.operation == MAP_MX_SPLITLR || op.operation == MAP_MX_SPLITTB) {
+                const float t = op.operation == MAP_MX_SPLITLR ? uv.x : uv.y;
+                value *= t < results[op.lowerInput].x ? a : b;
+            } else {
+                value *= mix(a, b, op.operation == MAP_MX_RAMPLR ? uv.x : uv.y);
+            }
         } else if (op.operation == MAP_CHECKER) {
             const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
             const float2 cell = fract(uv * float2(op.thresholdMin, op.thresholdMax) * .5f);
@@ -460,6 +513,7 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
         } else if (op.input.texture >= 0) {
             value *= sampleTexture(frame, tiles, op.input.texture, ctx.st, ctx.footprint);
         }
+        if (op.flags & MAP_VECTOR2) value.z = 0.f;
         if (op.flags & MAP_AVERAGE) value = float3(average(value));
         if (op.flags & MAP_END) return value;
         results[op.flags >> kMapDestinationShift] = value;
