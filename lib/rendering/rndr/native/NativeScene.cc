@@ -1376,6 +1376,51 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     MaterialReader read(*this, object);
     const std::string& type = object->getSceneClass().getName();
+    if (type == "DwaColorCorrectMaterial") {
+        int& index = mMaterialIndices[object];
+        index = -1;
+        const auto* child = read.get<rdl2::SceneObject*>("input_material", nullptr);
+        const int source = child && (child->getType() & rdl2::INTERFACE_DWABASELAYERABLE)
+            ? addMaterial(child->asA<rdl2::Material>()) : -1;
+        if (source < 0) {
+            refuse("invalid or cyclic DwaColorCorrect input");
+            return -1;
+        }
+        auto corrected = mMaterials[source];
+        // The ISPC wrapper converts fractional presence to bool, even
+        // when grading is disabled. Preserve fallback for that mismatch.
+        if (corrected.flags & native::MATERIAL_PRESENCE) {
+            refuse("fractional presence through DwaColorCorrect");
+            return -1;
+        }
+        if (corrected.backMaterial || corrected.layers >= 0 || corrected.irisCount ||
+            corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
+            (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
+            refuse("DwaColorCorrect with sides, physical layers, film, iridescence ramp, SSS or coat darkening");
+            return -1;
+        }
+        if (!read.get<rdl2::Bool>("on", true)) return index = source;
+        unsigned depth = 1;
+        for (auto i = corrected.correction; i; i = mCorrections[i - 1].next) ++depth;
+        if (depth > 10) {
+            refuse("more than ten DWA color corrections");
+            return -1;
+        }
+        native::ColorCorrection grade = {};
+        grade.amount = read.scalar("mix", 1.f);
+        grade.hue = read.scalar("hue_shift", 0.f);
+        grade.saturation = read.scalar("saturation", 1.f);
+        grade.gain = read.scalar("gain", 1.f);
+        grade.tmi = read.get<rdl2::Bool>("TMI_enabled", false)
+            ? read.color("TMI", sBlack) : MaterialReader::constant(0.f);
+        grade.next = corrected.correction;
+        mCorrections.push_back(grade);
+        corrected.correction = mCorrections.size();
+        corrected.correctionSource = source + 1;
+        index = mMaterials.size();
+        mMaterials.push_back(corrected);
+        return index;
+    }
     if (type == "DwaSwitchMaterial" || type == "DwaTwoSidedMaterial") {
         int& index = mMaterialIndices[object];
         index = -1; // A selector reached again while resolving its inputs is invalid.
@@ -2125,6 +2170,13 @@ NativeScene::addAssignments(const FrameState& fs)
         material.diffuseLightSet = lightSetOffset(read, "diffuse_lightset");
         material.specularLightSet = lightSetOffset(read, "specular_lightset");
     }
+    // Children precede their wrappers, even if they are shared by other assignments.
+    for (auto& m : mMaterials) {
+        if (!m.correctionSource) continue;
+        const auto& child = mMaterials[m.correctionSource - 1];
+        m.diffuseLightSet = child.diffuseLightSet;
+        m.specularLightSet = child.specularLightSet;
+    }
 }
 
 void
@@ -2623,6 +2675,7 @@ NativeScene::features() const
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
+    if (!mCorrections.empty()) features |= native::FEATURE_COLOR_CORRECTION;
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
     if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {
             return op.operation == native::MAP_NOISE;

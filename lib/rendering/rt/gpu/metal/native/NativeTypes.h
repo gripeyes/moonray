@@ -141,7 +141,8 @@ enum Features
     FEATURE_LEGACY_WALK     = 1 << 22,
     FEATURE_DIFFUSION       = 1 << 23,
     FEATURE_IRIDESCENCE     = 1 << 24,
-    FEATURE_ALL             = (1 << 25) - 1
+    FEATURE_COLOR_CORRECTION = 1 << 25,
+    FEATURE_ALL             = (1 << 26) - 1
 };
 
 enum MaterialFlags
@@ -191,8 +192,15 @@ enum {
     kFilmBins = kFilmMaxNm / kFilmStepNm
 };
 
+struct ColorCorrection
+{
+    Slot amount, hue, saturation, gain, tmi;
+    uint next;
+};
+
 struct Material
 {
+    uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
     Slot iridescence, irisPrimary, irisSecondary, irisThickness, irisExponent, irisNormal, irisGrazing;
     Slot albedo;
@@ -552,6 +560,7 @@ struct Frame
     NATIVE_PTR(LightFilter) filters;
     NATIVE_PTR(float) curves;   // light filter, film, transform and noise data
     NATIVE_PTR(PhysicalLayers) physicalLayers;
+    NATIVE_PTR(ColorCorrection) corrections;
 };
 
 // What one dispatch renders
