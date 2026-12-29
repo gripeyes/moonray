@@ -744,6 +744,11 @@ enum LobeFlags : uint
     LOBE_DIRECTIONAL = 1 << 4          // two widths from filtered slope covariance
 };
 
+inline float2 brushingDirection(float2 v)
+{
+    return dot(v, v) > 1e-20f ? normalize(v) : float2(1.f, 0.f);
+}
+
 struct Lobe
 {
     float3 normal;
@@ -1727,7 +1732,8 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
         table[LT_K + c] = k[c];
     }
     const float3 x = length_squared(dp.xy) > 1e-12f ? float3(normalize(dp.xy), 0.f) : float3(1.f, 0.f, 0.f);
-    const float3 way = material.tangentX * x + material.tangentY * float3(-x.y, x.x, 0.f);
+    const float2 brush = brushingDirection(evaluate(frame, tiles, material.shadingTangent, ctx).xy);
+    const float3 way = brush.x * x + brush.y * float3(-x.y, x.x, 0.f);
     const float base = max(saturate(AMOUNT(material.roughness)), minRoughness);
     const float a = clamp(AMOUNT(material.anisotropy), -1.f, 1.f);
     packInterface(table + LT_BASE, float3(0.f, 0.f, 1.f), way,
@@ -2012,7 +2018,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     if (kBrushed && anisotropy != 0.f) {
         const float3 side = surface.tangent - dot(surface.tangent, surface.n) * surface.n;
         const float3 along = dot(side, side) > 1e-20f ? normalize(side) : basisAround(surface.n).x;
-        const float3 way = material.tangentX * along + material.tangentY * cross(surface.n, along);
+        const float2 brush = brushingDirection(VALUE(shadingTangent).xy);
+        const float3 way = brush.x * along + brush.y * cross(surface.n, along);
         const float3 flat = way - dot(way, mirror) * mirror;
         if (dot(flat, flat) > 1e-12f) {
             lobe.tangent = normalize(flat);
