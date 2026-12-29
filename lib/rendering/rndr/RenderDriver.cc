@@ -33,6 +33,7 @@
 #include <tbb/task_scheduler_init.h>
 #endif
 
+#include <pthread.h>
 #include <random>
 #include <thread>
 
@@ -70,6 +71,43 @@ namespace moonray {
 using namespace mcrt_common;
 
 namespace rndr {
+
+namespace {
+
+#ifdef __APPLE__
+// Secondary threads get 512 KB of stack on macOS and 8 MB on Linux. Shading can need
+// more than 512 KB, so run the function on a thread with the Linux size.
+template <typename Function>
+void
+runWithLargeStack(Function function)
+{
+    constexpr size_t stackSize = 8 * 1024 * 1024;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_t thread;
+    const bool started =
+        pthread_attr_setstacksize(&attributes, stackSize) == 0 &&
+        pthread_create(&thread, &attributes, [](void* data) -> void* {
+            (*static_cast<Function*>(data))();
+            return nullptr;
+        }, &function) == 0;
+    pthread_attr_destroy(&attributes);
+    if (started) {
+        pthread_join(thread, nullptr);
+    } else {
+        function();
+    }
+}
+#else
+template <typename Function>
+void
+runWithLargeStack(Function function)
+{
+    function();
+}
+#endif
+
+} // namespace
 
 CancelFlag gCancelFlag;
 
@@ -590,7 +628,9 @@ RenderDriver::RenderDriver(const TLSInitParams &initParams) :
         MNRY_ASSERT(!mRenderThread.joinable());
 
         // TLS initialization happens on the renderThread.
-        mRenderThread = std::thread(renderThread, this, tlsInitParams);
+        mRenderThread = std::thread([this, tlsInitParams]() {
+            runWithLargeStack([&]() { renderThread(this, tlsInitParams); });
+        });
     }
 
     parserConfigure();
