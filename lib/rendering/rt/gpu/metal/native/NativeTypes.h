@@ -381,7 +381,7 @@ struct LightFilter
     uint type;
     uint flags;
     float density;
-    int motion;                 // curve storage offset, -1 static, -2 relative to moving emitter
+    int motion;                 // curve storage offset, -1 static, -2 moving local emitter, -3 dome or distant
     int curve;                  // first of kCurveSteps + 1 colors in Frame::curves
     NativeVec3 color;
     uint mode;                  // combine: how. Barn doors: what is in front of them

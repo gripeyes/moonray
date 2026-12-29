@@ -1727,7 +1727,7 @@ NativeScene::addAssignments(const FrameState& fs)
                 if (chain.second) {
                     const std::string problem = NativeFilters::add(*list, *light, mFilters, mCurves);
                     for (size_t j = chain.first->second; j < mFilters.size(); ++j) {
-                        if (mFilters[j].type != native::LIGHTFILTER_END && mFilters[j].motion != -1) mFrame.lightMotion = 1;
+                        if (mFilters[j].type != native::LIGHTFILTER_END && (mFilters[j].motion >= 0 || mFilters[j].motion == -2)) mFrame.lightMotion = 1;
                     }
                     if (!problem.empty()) refuse(problem);
                 }

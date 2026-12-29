@@ -442,6 +442,10 @@ inline float3 filterLocal(const device Frame& frame, const device LightFilter& f
                           float3 v, float w, float t)
 {
     if (f.motion < 0) {
+        if (f.motion == -3) {
+            if (light.flags & LIGHT_MOVING) v = shutterRotate(v, float3(light.rotation), light.motionCos, -t);
+            return float3(dot(v, float3(light.x)), dot(v, float3(light.y)), dot(v, float3(light.z)));
+        }
         if (f.motion == -2)
             v = w > 0.f ? lightOpenPoint(light, v, t) : shutterRotate(v, float3(light.rotation), light.motionCos, -t);
         return rowsTimes(f.toFilter, v, w);

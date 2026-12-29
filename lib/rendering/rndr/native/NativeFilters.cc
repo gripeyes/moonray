@@ -121,7 +121,7 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         if (!doors->mUseLightXform && doors->isMb()) motion(doors);
         const auto* flat = dynamic_cast<const pbr::LocalParamLight*>(&light);
         if (doors->mUseLightXform && light.isMb()) f.motion = -2;
-        if (doors->mUseLightXform && !flat) return "barn doors that follow an environment light";
+        if (doors->mUseLightXform && !flat) f.motion = -3; // orientation only for distant and dome lights
         f.type = native::LIGHTFILTER_BARN_DOOR;
         f.flags = (doors->mInvert ? native::LIGHTFILTER_INVERT : 0) |
                   (doors->mMode == PHYSICAL ? native::LIGHTFILTER_PHYSICAL : 0);
@@ -131,7 +131,8 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.color = toNative(doors->mColor);
         f.focalDistance = doors->mFocalDist;
         f.radius = doors->mRadius;
-        setRows(Mat4f(doors->mUseLightXform ? flat->getXformRender2Local(0.f) : doors->mRender2Local0), f.toFilter);
+        if (f.motion != -3)
+            setRows(Mat4f(doors->mUseLightXform ? flat->getXformRender2Local(0.f) : doors->mRender2Local0), f.toFilter);
         setRows(doors->mProjector2Screen, f.toScreen, true);
         f.corner[0] = doors->mMinCorner.x;
         f.corner[1] = doors->mMinCorner.y;
