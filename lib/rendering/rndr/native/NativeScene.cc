@@ -1369,7 +1369,49 @@ NativeScene::addMaterial(const rdl2::Material* object)
             }
             if (read.get<rdl2::Int>("specular_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN;
         }
-        if (showSpecular || (!dwaBase && coat)) read.requireOff("iridescence", "iridescence");
+        if (read.binding("iridescence") || read.get<rdl2::Float>("iridescence", 0.f) > 0.f) {
+            m.iridescenceTarget = 1 + read.get<rdl2::Int>("iridescence_apply_to", 0);
+            m.iridescence = read.scalar("iridescence", 0.f);
+            m.irisThickness = read.scalar("iridescence_thickness", 1.f);
+            m.irisExponent = read.scalar("iridescence_exponent", 1.f);
+            m.irisNormal = read.scalar("iridescence_at_0_incidence", 1.f);
+            m.irisGrazing = read.scalar("iridescence_at_90_incidence", 1.f);
+            if (!read.get<rdl2::Int>("iridescence_color_control", 0)) {
+                m.irisPrimary = read.color("iridescence_primary_color", Color(1.f, 0.f, 0.f));
+                m.irisSecondary = read.color("iridescence_secondary_color", Color(1.f, 0.f, 0.f));
+                m.hueFlip = read.get<rdl2::Bool>("iridescence_flip_hue_direction", false);
+            } else {
+                const auto x = read.get<rdl2::FloatVector>("iridescence_positions", {});
+                const auto c = read.get<rdl2::RgbVector>("iridescence_colors", {});
+                const auto modes = read.get<rdl2::IntVector>("iridescence_interpolations", {});
+                if (x.empty() || x.size() > ispc::RAMP_MAX_POINTS || x.size() != c.size() || x.size() != modes.size()) {
+                    refuse("invalid iridescence ramp size");
+                    return -1;
+                }
+                ispc::RampInterpolatorMode interp[ispc::RAMP_MAX_POINTS];
+                for (size_t j = 0; j < x.size(); ++j) {
+                    if (modes[j] < 0 || modes[j] > native::RAMP_MONOTONE_CUBIC || !std::isfinite(x[j])) {
+                        refuse("invalid iridescence ramp");
+                        return -1;
+                    }
+                    interp[j] = static_cast<ispc::RampInterpolatorMode>(modes[j]);
+                }
+                shading::ColorRampControl ramp;
+                const bool hsv = read.get<rdl2::Int>("iridescence_ramp_interpolation_mode", 0) == 1;
+                ramp.init(x.size(), x.data(), c.data(), interp,
+                          hsv ? ispc::COLOR_RAMP_CONTROL_SPACE_HSV : ispc::COLOR_RAMP_CONTROL_SPACE_RGB, false);
+                const auto& points = *ramp.asIspc();
+                m.irisHSV = points.mColorSpace == ispc::COLOR_RAMP_CONTROL_SPACE_HSV;
+                m.irisCount = points.mNumEntries;
+                m.irisRamp = mCurves.size();
+                for (int j = 0; j < points.mNumEntries; ++j) {
+                    const auto& color = points.mOutputs[j];
+                    const auto& slope = points.mSlopes[j];
+                    mCurves.insert(mCurves.end(), {points.mInputs[j], color.r, color.g, color.b,
+                        float(points.mInterpolators[j]), slope.r, slope.g, slope.b});
+                }
+            }
+        }
         if (!allMetal) {
             if (showTransmission) {
                 m.transmission = dwaRefractive ? on : read.scalar("transmission", 0.f);
@@ -2236,6 +2278,7 @@ NativeScene::features() const
             return op.operation == native::MAP_RAMP;
         })) features |= native::FEATURE_MAP_RAMP;
     for (const native::Material& m : mMaterials) {
+        if (m.iridescenceTarget) features |= native::FEATURE_IRIDESCENCE;
         if (m.backMaterial) {
             features |= native::FEATURE_MATERIAL_SIDES;
             continue;

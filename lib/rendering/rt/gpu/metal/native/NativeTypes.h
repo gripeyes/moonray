@@ -132,7 +132,8 @@ enum Features
     FEATURE_FACETS          = 1 << 21,
     FEATURE_LEGACY_WALK     = 1 << 22,
     FEATURE_DIFFUSION       = 1 << 23,
-    FEATURE_ALL             = (1 << 24) - 1
+    FEATURE_IRIDESCENCE     = 1 << 24,
+    FEATURE_ALL             = (1 << 25) - 1
 };
 
 enum MaterialFlags
@@ -184,6 +185,8 @@ enum {
 
 struct Material
 {
+    uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
+    Slot iridescence, irisPrimary, irisSecondary, irisThickness, irisExponent, irisNormal, irisGrazing;
     Slot albedo;
     Slot diffuseRoughness;
     Slot specular;
