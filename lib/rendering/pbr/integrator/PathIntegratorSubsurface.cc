@@ -468,6 +468,15 @@ PathIntegrator::computeRadianceSubsurfaceSample(pbr::TLState *pbrTls,
             RayDifferential ray(
                     parentRay, start,
                     lightIsect.distance * sHitEpsilonEnd);
+            const VolumeSubsurface* walk = bsdf.getVolumeSubsurface();
+            if (walk && walk->getWalkMode() != 0) {
+                // The parent ray ends where the light entered. Go on from where
+                // it left. Older subsurface modes keep the look they have.
+                const scene_rdl2::math::Vec3f offset = P - ray.org;
+                ray.org = P;
+                ray.setOriginX(ray.getOriginX() + offset);
+                ray.setOriginY(ray.getOriginY() + offset);
+            }
             scatterAndScale(dNdx, dNdy,
                             lobe,
                             -parentRay.getDirection(),
