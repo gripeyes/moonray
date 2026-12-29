@@ -437,7 +437,7 @@ constant bool kMaterialAovs = kFeatures & FEATURE_MATERIAL_AOV;
 
 // An independent sample stream keeps the beauty sequence invariant when guides
 // are toggled. Invalid draws still count, as in MaterialAovs::computeAlbedo.
-inline float3 diffuseOutput(const device Frame& frame, thread const Surface& surface,
+inline float3 materialOutput(const device Frame& frame, thread const Surface& surface,
                             const device Layer& layer, uint sample, uint seed)
 {
     Random rng = {sample, seed ^ 0xab52c479u, 0};
@@ -445,7 +445,9 @@ inline float3 diffuseOutput(const device Frame& frame, thread const Surface& sur
     uint count = 0;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (!lobe.diffuse() || !(layer.attribute & (lobe.transmits() ? 2u : 1u))) continue;
+        if (!(layer.attribute & (lobe.transmits() ? 2u : 1u))) continue;
+        const bool mirror = !structured(lobe) && lobe.roughness < kLightEpsilon;
+        if (!(layer.attribute & (lobe.diffuse() ? 4u : mirror ? 16u : 8u))) continue;
         ++count;
         if (layer.source == LAYER_DIFFUSE_COLOR) {
             value += lobe.color;
@@ -456,6 +458,10 @@ inline float3 diffuseOutput(const device Frame& frame, thread const Surface& sur
         float pdf = 0.f;
         const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
         if (!(dot(wi, wi) > .5f) || (dot(wi, surface.ng) <= 0.f) != lobe.transmits()) continue;
+        if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
+            value += lobeAlbedo(lobe, surface.wo);
+            continue;
+        }
         if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
         if (pdf > 0.f && all(isfinite(f / pdf))) value += f / pdf;
     }
@@ -526,7 +532,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         }
         case LAYER_DIFFUSE_COLOR:
         case LAYER_ALBEDO:
-            if (kMaterialAovs) v = diffuseOutput(frame, surface, layer, sample, seed);
+            if (kMaterialAovs) v = materialOutput(frame, surface, layer, sample, seed);
             break;
         case LAYER_ATTRIBUTE:
             v = readPrimvar(frame, hit, layer.attribute, layer.channels);
