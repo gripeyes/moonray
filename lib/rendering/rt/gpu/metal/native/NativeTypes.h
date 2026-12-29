@@ -129,7 +129,8 @@ enum Features
     FEATURE_FLAKES          = 1 << 18,
     FEATURE_PIGMENT         = 1 << 19,
     FEATURE_ANALYTIC        = 1 << 20,
-    FEATURE_ALL             = (1 << 21) - 1
+    FEATURE_FACETS          = 1 << 21,
+    FEATURE_ALL             = (1 << 22) - 1
 };
 
 enum MaterialFlags
@@ -162,7 +163,8 @@ enum MaterialFlags
     MATERIAL_COAT_DARKEN = 1 << 26,
     MATERIAL_COAT_ROUGHEN = 1 << 27,
     MATERIAL_COAT_RETURNS = 1 << 28,
-    MATERIAL_PIGMENT = 1 << 29
+    MATERIAL_PIGMENT = 1 << 29,
+    MATERIAL_FACETS = 1 << 30
 };
 
 enum {

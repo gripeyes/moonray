@@ -252,7 +252,7 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
 // The normal of the surface with its normal map, or the smooth one.
 // The length tells how much the image pyramid averaged away.
 inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, const device Slot& slot,
-                        thread const Hit& hit, float3 ng, float3 wo, thread float& mapLength)
+                        thread const Hit& hit, float3 ng, float3 wo, thread float& mapLength, bool unbent = false)
 {
     mapLength = 1.f;
     if (!(dot(hit.dpds, hit.dpds) > 0.f)) return hit.n;
@@ -271,7 +271,8 @@ inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, con
     if (!(map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f)) return hit.n;
     const float3 tangent = normalize(x);
     const float3 mapped = normalize(map.x * tangent + map.y * hit.side * cross(hit.n, tangent) + map.z * hit.n);
-    return adaptNormal(normalize(mix(hit.n, mapped, slot.value.x)), ng, wo);
+    const float3 bump = normalize(mix(hit.n, mapped, slot.value.x));
+    return unbent ? bump : adaptNormal(bump, ng, wo);
 }
 
 // How much of the light arrives: 0 or 1, or between them behind cutouts
@@ -695,7 +696,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         surface.normalLength = 1.f;
         float unused;
         if (material.flags & MATERIAL_NORMAL_MAP) {
-            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength);
+            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength,
+                                  kFacets && (material.flags & MATERIAL_FACETS));
         }
         if (material.flags & MATERIAL_COAT_NORMAL) {
             surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused);
@@ -707,6 +709,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
         buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
                      onlyDiffuse, walks, flags);
+        if (kFacets && (material.flags & MATERIAL_FACETS)) prepareFacets(frame, surface, hit.n);
 
         if (camera) {
             path.flags |= PATH_ALPHA;

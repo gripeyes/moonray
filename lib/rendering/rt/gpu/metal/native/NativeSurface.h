@@ -7,6 +7,7 @@
 #pragma once
 
 #include "../../../../shading/bsdf/CoatEscape.h"
+#include "../../../../shading/bsdf/NormalFacets.h"
 #include "../../../../shading/bsdf/PigmentCoat.h"
 #include "../../../../shading/bsdf/DirectionalRoughness.h"
 #include "../../../../shading/bsdf/Eon.h"
@@ -654,6 +655,8 @@ constant bool kLayered = kFeatures & FEATURE_LAYERS;
 constant bool kGlass = kFeatures & FEATURE_GLASS;
 constant bool kCoatReturns = kFeatures & FEATURE_COAT_RETURNS;
 constant bool kCoat = kFeatures & FEATURE_COAT;
+constant bool kFacets = kFeatures & FEATURE_FACETS;
+constant uint kFacetShift = 8;
 constant bool kPigment = kFeatures & FEATURE_PIGMENT;
 constant bool kFlakes = kFeatures & FEATURE_FLAKES;
 constant bool kFuzz = kFeatures & FEATURE_FUZZ;
@@ -760,6 +763,11 @@ struct Surface
     uint count;
     Coat coat;
     Scatter scatter;
+    // At most two conductor and two dielectric reflection components.
+    shading::NormalFacets facets;
+    float4 facetPicks[4];
+    float4 facetRest;
+    float seen;
     Lobe lobes[kMaxLobes];
     float layers[LT_FLOATS];    // see LayeredTransport.h, around the normal
 };
@@ -946,7 +954,7 @@ inline float3 pigmentColor(thread const Lobe& lobe, float mu, float z, bool inte
 }
 
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
-                       float3 wo, float3 wi, thread float& pdf)
+                       float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
@@ -982,7 +990,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         const float3 x = dot(side, side) > 1e-12f ? normalize(cross(side, n)) : basisAround(n).x;
         return lobe.color * lobe.weight * (lobe.under * ci * shading::ltcEval(co, ci, dot(x, wi), lobe.roughness, pdf));
     }
-    const float fix = shadowTerminator(surface.shadowFix, surface.ng, n, wi);
+    const float fix = inner ? 1.f : shadowTerminator(surface.shadowFix, surface.ng, n, wi);
 
     if (kLayered && lobe.kind == LOBE_LAYERS) {
         const Basis basis = basisAround(n);
@@ -1124,9 +1132,51 @@ inline Lobe returnLobe(const device Frame& frame, thread const Lobe& base)
 }
 
 // The cosine is included
+// Keep the bent-normal tail and all three paths through the groove. The
+// three inner evaluations use the original bump and no terminator fix.
+inline Lobe facetLobe(thread const Lobe& bent, thread const shading::NormalFacets& facets)
+{
+    Lobe result = bent;
+    result.normal = facets.mBump;
+    if (bent.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL)) {
+        const float3 x = bent.tangent - dot(bent.tangent, result.normal) * result.normal;
+        result.tangent = length_squared(x) > 1e-12f ? normalize(x) : basisAround(result.normal).x;
+    }
+    return result;
+}
+
+inline float3 evalFacets(const device Frame& frame, thread const Surface& surface, thread const Lobe& bent,
+                         float3 wi, thread float& pdf)
+{
+    thread const auto& facets = surface.facets;
+    const uint index = (bent.flags >> kFacetShift) - 1;
+    const float4 pick = surface.facetPicks[index];
+    const float seen = surface.seen;
+    float3 value = evalBare(frame, surface, bent, surface.wo, wi, pdf) * surface.facetRest[index];
+    pdf *= pick.w;
+    const Lobe bump = facetLobe(bent, facets);
+    const float leave = shading::bumpEscape(facets, wi);
+    float p;
+    if (seen > 0.f) {
+        value += evalBare(frame, surface, bump, surface.wo, wi, p, true) * (seen * leave);
+        pdf += pick.x * p;
+        const float3 turned = shading::mirrorUpright(facets, wi);
+        value += evalBare(frame, surface, bump, surface.wo, turned, p, true) *
+                 (seen * (1.f - shading::bumpEscape(facets, turned)) * shading::uprightEscape(facets, wi));
+        pdf += pick.y * p;
+    }
+    if (seen < 1.f) {
+        value += evalBare(frame, surface, bump, shading::mirrorUpright(facets, surface.wo), wi, p, true) *
+                 ((1.f - seen) * leave);
+        pdf += pick.z * p;
+    }
+    return value;
+}
+
 inline float3 evalLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wi, thread float& pdf)
 {
+    if (kFacets && (lobe.flags >> kFacetShift)) return evalFacets(frame, surface, lobe, wi, pdf);
     if (!kCoat || !(lobe.flags & LOBE_COATED)) return evalBare(frame, surface, lobe, surface.wo, wi, pdf);
     pdf = 0.f;
     thread const Coat& coat = surface.coat;
@@ -1258,6 +1308,69 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
     return compensation ? m : normalize(2.f * dot(m, wo) * m - wo);
 }
 
+// Same eight deterministic quadrature directions as BsdfNormalFacets.ispc.
+inline float2 facetEscape(const device Frame& frame, thread const Surface& surface, thread const Lobe& bump,
+                          float3 wo)
+{
+    thread const auto& facets = surface.facets;
+    float total = 0.f;
+    float2 escape = 0.f;
+    for (uint i = 0; i < 8; ++i) {
+        const uint reversed = ((i & 1u) << 2) | (i & 2u) | ((i & 4u) >> 2);
+        const float3 wi = sampleBare(bump, wo, (float2(i, reversed) + .5f) * .125f);
+        float pdf;
+        const float3 f = evalBare(frame, surface, bump, wo, wi, pdf, true);
+        if (pdf > 0.f) {
+            const float weight = (f.r + f.g + f.b) / pdf;
+            const float leave = shading::bumpEscape(facets, wi);
+            total += weight;
+            escape += weight * float2(leave, (1.f - leave) *
+                shading::uprightEscape(facets, shading::mirrorUpright(facets, wi)));
+        }
+    }
+    return total > 0.f ? escape / total : float2(0.f);
+}
+
+inline void prepareFacets(const device Frame& frame, thread Surface& surface, float3 smooth)
+{
+    thread auto& facets = surface.facets;
+    if (!shading::initNormalFacets(surface.n, smooth, surface.wo, facets)) return;
+    const float seen = shading::bumpVisible(facets, surface.wo);
+    surface.seen = seen;
+    const float3 mirrored = shading::mirrorUpright(facets, surface.wo);
+    uint index = 0;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread Lobe& lobe = surface.lobes[i];
+        if ((lobe.kind != LOBE_DIELECTRIC && lobe.kind != LOBE_CONDUCTOR) ||
+            lobe.roughness < kLightEpsilon) continue;
+        const Lobe bump = facetLobe(lobe, facets);
+        float3 shares = 0.f;
+        if (seen > 0.f) shares.xy = seen * facetEscape(frame, surface, bump, surface.wo);
+        if (seen < 1.f && dot(mirrored, facets.mBump) > 0.f)
+            shares.z = (1.f - seen) * facetEscape(frame, surface, bump, mirrored).x;
+        const float rest = max(0.f, 1.f - shares.x - shares.y - shares.z);
+        const float4 pick = float4(shares, rest) +
+            float4(seen > 0.f ? .06f : 0.f, seen > 0.f ? .06f : 0.f, seen < 1.f ? .06f : 0.f, .06f);
+        surface.facetRest[index] = rest;
+        surface.facetPicks[index] = pick / dot(pick, float4(1.f));
+        lobe.flags |= (++index) << kFacetShift;
+    }
+}
+
+inline float3 sampleFacets(thread const Surface& surface, thread const Lobe& lobe, float2 u)
+{
+    const float4 pick = surface.facetPicks[(lobe.flags >> kFacetShift) - 1];
+    uint path = 0;
+    while (path < 3 && u.x >= pick[path]) u.x -= pick[path++];
+    u.x = min(u.x / pick[path], 1.f - 1e-6f);
+    if (path == 3) return sampleBare(lobe, surface.wo, u);
+    thread const auto& facets = surface.facets;
+    const float3 wo = path == 2 ? shading::mirrorUpright(facets, surface.wo) : surface.wo;
+    const Lobe bump = facetLobe(lobe, facets);
+    const float3 wi = sampleBare(bump, wo, u);
+    return path == 1 ? shading::mirrorUpright(facets, wi) : wi;
+}
+
 // A black direction means that nothing goes on. Light that the coat would
 // keep inside leaves without bending, as on the CPU: then f and pdf are set,
 // because evalLobe() knows nothing about it.
@@ -1265,6 +1378,7 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
                          thread bool& trapped, thread float3& f, thread float& pdf)
 {
     trapped = false;
+    if (kFacets && (lobe.flags >> kFacetShift)) return sampleFacets(surface, lobe, u);
     if (kLayered && lobe.kind == LOBE_LAYERS) {
         const Basis basis = basisAround(lobe.normal);
         const shading::LtVec d = shading::ltSample(surface.layers, layerLocal(basis, surface.wo), u.x, u.y);

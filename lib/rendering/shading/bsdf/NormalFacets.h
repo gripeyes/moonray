@@ -9,7 +9,10 @@
 // two bounces, equation 23. Light still in the groove after two bounces leaves
 // around the bent normal MoonRay uses without this option.
 
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+namespace moonray {
+namespace shading {
+#elif !defined(ISPC)
 #include <scene_rdl2/common/math/Math.h>
 #include <scene_rdl2/common/math/Vec3.h>
 namespace moonray {
@@ -18,7 +21,9 @@ namespace shading {
 
 struct NormalFacets
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using Vec3f = metal::float3;
+#elif !defined(ISPC)
     using Vec3f = scene_rdl2::math::Vec3f;
 #endif
     Vec3f mBump;     // p
@@ -27,7 +32,11 @@ struct NormalFacets
     float mCos, mSin;
 };
 
-#ifdef ISPC
+#if defined(__METAL_VERSION__)
+#define FACET_ARG const thread NormalFacets&
+#define FACET_DIR metal::float3
+#define FACET_RESULT metal::float3
+#elif defined(ISPC)
 #define FACET_ARG const varying NormalFacets&
 #define FACET_DIR const varying Vec3f&
 #define FACET_RESULT varying Vec3f
@@ -40,13 +49,17 @@ struct NormalFacets
 // False when there is no usable bump, and today's lobe is kept.
 static inline bool
 initNormalFacets(FACET_DIR bump, FACET_DIR surface, FACET_DIR wo,
-#ifdef ISPC
+#if defined(__METAL_VERSION__)
+                 thread NormalFacets& f)
+#elif defined(ISPC)
                  varying NormalFacets& f)
 #else
                  NormalFacets& f)
 #endif
 {
-#ifndef ISPC
+#if defined(__METAL_VERSION__)
+    using metal::sqrt;
+#elif !defined(ISPC)
     using std::sqrt;
 #endif
     const float c = dot(bump, surface);
