@@ -173,6 +173,106 @@ void appendNoiseTable(std::vector<float>& curves, const noise::Perlin& perlin)
     }
 }
 
+// Some fields carry selectors or table offsets instead of operands. Keep
+// register allocation independent of those immediates, including primvar keys.
+template <class Visit>
+void mapOperands(native::MapInstruction& op, Visit visit)
+{
+    using namespace native;
+    const auto optional = [&](int& v) { if (v >= 0) visit(v); };
+    switch (op.operation) {
+    case MAP_LEAF:
+    case MAP_STATE: return;
+    case MAP_PRIMVAR:
+    case MAP_PROJECTED_IMAGE:
+    case MAP_RAMP: optional(op.amountInput); return;
+    case MAP_NOISE:
+        if (op.lowerInput == NOISE_INPUT) visit(op.amountInput);
+        if (op.flags & MAP_NOISE_RGB) return;
+        break;
+    case MAP_BLEND:
+        optional(op.lowerInput);
+        optional(op.upperInput);
+        optional(op.amountInput);
+        break;
+    case MAP_CHECKER:
+    case MAP_PACK:
+    case MAP_MX_CLAMP:
+    case MAP_MIX:
+    case MAP_GAIN_OFFSET: optional(op.amountInput); break;
+    default: break;
+    }
+    visit(op.colorA);
+    visit(op.colorB);
+}
+
+// Source operands are read before the destination is written, so a last
+// use in this instruction may donate its register to this result.
+bool allocateMapRegisters(std::vector<native::MapInstruction>& program)
+{
+    using namespace native;
+    std::array<int, kMapInstructions> last{}, reg{};
+    const int count = int(program.size());
+    for (int i = 0; i < count; ++i) {
+        last[i] = i;
+        bool valid = true;
+        mapOperands(program[i], [&](int src) {
+            if (src < 0 || src >= i) valid = false;
+            else last[src] = i;
+        });
+        if (!valid) return false;
+    }
+    std::array<int, kMapRegisters> until{};
+    for (int i = 0; i + 1 < count; ++i) {
+        int dest = 0;
+        while (dest < kMapRegisters && until[dest] > i) ++dest;
+        if (dest == kMapRegisters) return false;
+        until[dest] = last[i];
+        reg[i] = dest;
+    }
+    // Leave the original program intact on failure for the scheduling pass.
+    for (int i = 0; i < count; ++i) {
+        mapOperands(program[i], [&](int& src) { src = reg[src]; });
+        program[i].flags |= uint32_t(reg[i]) << kMapDestinationShift;
+    }
+    return true;
+}
+
+// A right-heavy expression can leave a row of constants live. Only when
+// allocation fails, visit deeper subgraphs first. Remap the references
+// without swapping operands, including noncommutative operations.
+bool scheduleMap(std::vector<native::MapInstruction>& program)
+{
+    using namespace native;
+    std::array<int, kMapInstructions> depth{}, index{};
+    index.fill(-1);
+    for (int i = 0; i < int(program.size()); ++i) {
+        bool valid = true;
+        mapOperands(program[i], [&](int src) {
+            if (src < 0 || src >= i) valid = false;
+            else depth[i] = std::max(depth[i], depth[src] + 1);
+        });
+        if (!valid) return false;
+    }
+    std::vector<MapInstruction> ordered;
+    ordered.reserve(program.size());
+    const auto emit = [&](auto& self, int i) -> void {
+        if (index[i] >= 0) return;
+        MapInstruction op = program[i];
+        std::array<int, 5> inputs{};
+        int n = 0;
+        mapOperands(op, [&](int src) { inputs[n++] = src; });
+        std::sort(inputs.begin(), inputs.begin() + n, [&](int a, int b) { return depth[a] > depth[b]; });
+        for (int j = 0; j < n; ++j) self(self, inputs[j]);
+        mapOperands(op, [&](int& src) { src = index[src]; });
+        index[i] = int(ordered.size());
+        ordered.push_back(op);
+    };
+    emit(emit, int(program.size()) - 1);
+    program.swap(ordered);
+    return allocateMapRegisters(program);
+}
+
 } // namespace
 
 native::Slot
@@ -191,9 +291,13 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     if (known != mMapPrograms.end()) return {toNative(value), known->second};
 
     std::vector<native::MapInstruction> program;
-    program.reserve(native::kMapInstructions);
+    program.reserve(native::kMapRegisters);
     if (addMapInstruction(map, sWhite, 0, program) < 0) return {toNative(value), -1};
 
+    if (!allocateMapRegisters(program) && !scheduleMap(program)) {
+        refuse("invalid map operands or more than 16 live values");
+        return {toNative(value), -1};
+    }
     program.back().flags |= native::MAP_END;
     const int reference = -2 - int(mMapInstructions.size());
     mMapInstructions.insert(mMapInstructions.end(), program.begin(), program.end());
@@ -232,7 +336,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                                unsigned depth, std::vector<native::MapInstruction>& program)
 {
     // The depth limit also bounds cycles before any of their instructions are emitted.
-    constexpr unsigned maxDepth = 8;
+    constexpr unsigned maxDepth = 64;
     if (depth >= maxDepth || program.size() == native::kMapInstructions) {
         refuse("a map graph exceeds native limits");
         return -1;

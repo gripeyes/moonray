@@ -27,7 +27,7 @@ struct Slot
     int texture;                // image index, -1 for a constant, or -2 minus the program offset
 };
 
-enum { kMapInstructions = 16 };
+enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 8 };
 
 enum MapFlags
 {
@@ -90,7 +90,8 @@ enum MapNoiseParameter
 };
 enum { kNoiseTableSize = 2048, kNoiseEntry = 4, kNoiseMaxLevels = 32 };
 
-// Operands refer to preceding instructions in the same postorder program.
+// Source operands use postorder instruction numbers until allocation, then
+// register numbers. The destination occupies the upper bits of flags.
 struct MapInstruction
 {
     Slot input;
