@@ -407,7 +407,7 @@ inline float3 evaluateMapRamp(const device Frame& frame, const device MapInstruc
 inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
                           int first, thread const GraphContext& ctx)
 {
-    float3 results[kMapInstructions];
+    float3 results[kMapRegisters];
     for (uint i = 0; i < kMapInstructions; ++i) {
         const device MapInstruction& op = frame.mapInstructions[first + i];
         float3 value(op.input.value);
@@ -462,7 +462,7 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
         }
         if (op.flags & MAP_AVERAGE) value = float3(average(value));
         if (op.flags & MAP_END) return value;
-        results[i] = value;
+        results[op.flags >> kMapDestinationShift] = value;
     }
     return float3(0.f);
 }
