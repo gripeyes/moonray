@@ -4,7 +4,7 @@
 #pragma once
 
 // Included by NativeSurface.h inside moonray::native. Interactive transport
-// from DwaBase/LayerFlux.h. The scene translator excludes filmed interfaces.
+// from DwaBase/LayerFlux.h. Base optical tables also apply at the refracted angle.
 
 // ReflectionDraws, rounded once from double as on the CPU. For j = 0..127,
 // l = -log((j + .5)/128), phi = 2*pi*fract((j + .5)*.61803398875),
@@ -132,7 +132,7 @@ inline float3 layerAdd(float3 base, float3 r, float3 t, float escape, float fron
 // Each mask selects a whole column. Its visible interface already has a
 // separate lobe. Only the buried reflections contribute to backscatter.
 inline void layerFlux(thread const float* table, float3 wo, thread const float2* roughAniso,
-                      thread float3& back, thread float3& transmission)
+                      const device float* optical, float blend, thread float3& back, thread float3& transmission)
 {
     const int count = int(table[LT_COUNT]);
     const bool isMetal = table[LT_METAL] != 0.f;
@@ -140,7 +140,8 @@ inline void layerFlux(thread const float* table, float3 wo, thread const float2*
     const float3 eta = layerTriple(table + LT_ETA);
     const float3 k = layerTriple(table + LT_K);
     const float mu = saturate(wo.z);
-    const float3 bare = isMetal ? conductorFresnel(mu, eta, k) : float3(1.f);
+    const float3 bare = !isMetal ? float3(1.f) :
+        optical ? filmFresnel(optical, blend, mu) : conductorFresnel(mu, eta, k);
 
     float direct[LT_LAYERS] = {};
     float cosine[LT_LAYERS];
@@ -189,7 +190,8 @@ inline void layerFlux(thread const float* table, float3 wo, thread const float2*
         // The base conductor still shades at the exterior angle.
         float3 ratio = 1.f;
         if (isMetal) {
-            const float3 bent = conductorFresnel(cosine[slots[size - 1]], eta, k);
+            const float inside = cosine[slots[size - 1]];
+            const float3 bent = optical ? filmFresnel(optical, blend, inside) : conductorFresnel(inside, eta, k);
             ratio = select(float3(1.f), min(bent / max(bare, 1.e-6f), 1.f), bare > 1.e-6f);
         }
         transmission += probability * ratio * saturate(difference);
