@@ -24,6 +24,7 @@
 #ifdef SHADING_BRACKET_TIMING_ENABLED
 #include <moonray/common/time/Ticker.h>
 #include <moonray/rendering/shading/ThreadLocalObjectState.h>
+#include "SphericalTriangle.hh"
 #endif
 
 using namespace scene_rdl2;
@@ -1572,6 +1573,28 @@ MeshLight::getPdfOfFace(size_t nodeID, const scene_rdl2::math::Vec3f& p, const s
     return pdf;
 }
 
+float
+MeshLight::getFaceSolidAngle(const Face& face, const scene_rdl2::math::Vec3f& p, float time, float& first) const
+{
+    const scene_rdl2::math::Vec3f v0 = getFaceVertex(face, 0, time) - p;
+    const scene_rdl2::math::Vec3f v1 = getFaceVertex(face, 1, time) - p;
+    const scene_rdl2::math::Vec3f v2 = getFaceVertex(face, 2, time) - p;
+    float angle;
+    first = 1.f;
+    if (getFaceVertexCount(face) == 3) {
+        if (!sphericalTriangleNear(v0, v1, v2)) return 0.f;
+        angle = sphericalTriangleAngle(v0, v1, v2);
+    } else {
+        const scene_rdl2::math::Vec3f v3 = getFaceVertex(face, 3, time) - p;
+        if (!sphericalTriangleNear(v0, v1, v3) && !sphericalTriangleNear(v2, v3, v1)) return 0.f;
+        const float angle013 = sphericalTriangleAngle(v0, v1, v3);
+        angle = angle013 + sphericalTriangleAngle(v2, v3, v1);
+        first = angle013 / scene_rdl2::math::max(angle, 1.e-20f);
+    }
+    // Slivers and points on the light itself keep area sampling.
+    return angle > 1.e-3f && angle < 6.2f ? angle : 0.f;
+}
+
 bool
 MeshLight::intersect(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::Vec3f *n, const scene_rdl2::math::Vec3f &wi, float time, float maxDistance,
     LightIntersection &isect) const
@@ -1630,6 +1653,13 @@ MeshLight::intersect(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::V
     isect.uv = scene_rdl2::math::Vec2f(rayHit.hit.u, rayHit.hit.v);
     isect.distance = xformLocal2RenderScale(rayHit.ray.tfar, time);
     isect.pdf = pdf;
+    const Face& face = *mBVH[nodeIndex].mFace;
+    float first;
+    const float solidAngle = getFaceSolidAngle(face, transformedP, time, first);
+    if (solidAngle > 0.f && face.mInvArea > 0.f) {
+        // Stored per area, eval() converts it back.
+        isect.pdf *= scene_rdl2::math::abs(dot(isect.N, wi)) / (face.mInvArea * solidAngle * isect.distance * isect.distance);
+    }
     isect.primID = rayHit.hit.primID;
     isect.geomID = rayHit.hit.geomID;
 
@@ -1666,6 +1696,9 @@ MeshLight::sample(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::Vec3
     MNRY_ASSERT(mBVH[faceIndex].isLeaf());
     const Face& face = *mBVH[faceIndex].mFace;
 
+    float first;
+    const float solidAngle = getFaceSolidAngle(face, transformedP, time, first);
+
     scene_rdl2::math::Vec2f uv;
     scene_rdl2::math::Vec3f hit;
     scene_rdl2::math::Vec3f normal;
@@ -1693,6 +1726,9 @@ MeshLight::sample(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::Vec3
         // the random numbers r1 and r2 can be used as uv coordinates
         float u = r1;
         float v = r2;
+        if (solidAngle > 0.f) {
+            sphericalTriangleSample(p1 - transformedP, p2 - transformedP, p3 - transformedP, solidAngle, r1, r2, u, v);
+        }
         float w = 1 - u - v;
         if (w < 0) {
             // if outside the triangle, flip the uvs to be inside the triangle
@@ -1726,14 +1762,14 @@ MeshLight::sample(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::Vec3
             return false;
         }
         
-        float rSplit = area013 / areaSum;
+        float rSplit = solidAngle > 0.f ? first : area013 / areaSum;
 
         scene_rdl2::math::Vec3f p1;
         scene_rdl2::math::Vec3f p2;
         scene_rdl2::math::Vec3f p3;
         float u;
 
-        // Choose which triangle according to the area of the triangles
+        // Choose which triangle according to the area or solid angle of the triangles
         if (r1 < rSplit) {
             // first triangle
             u = r1 / rSplit;
@@ -1751,6 +1787,12 @@ MeshLight::sample(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::Vec3
         }
 
         float v = r2;
+        if (solidAngle > 0.f) {
+            const float share = r1 < rSplit ? first : 1.f - first;
+            const float along = u;
+            sphericalTriangleSample(p1 - transformedP, p2 - transformedP, p3 - transformedP, solidAngle * share,
+                                    along, r2, u, v);
+        }
         float w = 1 - u - v;
         if (w < 0) {
             // if outside the triangle, flip the uvs to be inside the triangle
@@ -1789,6 +1831,10 @@ MeshLight::sample(const scene_rdl2::math::Vec3f &p, const scene_rdl2::math::Vec3
 
     isect.N = xformNormalLocal2RenderRot(normal, time);
     isect.pdf = pdf;
+    if (solidAngle > 0.f && face.mInvArea > 0.f) {
+        // Stored per area, eval() converts it back.
+        isect.pdf *= scene_rdl2::math::abs(dot(isect.N, wi)) / (face.mInvArea * solidAngle * isect.distance * isect.distance);
+    }
     isect.primID = face.mPrimID;
     isect.geomID = face.mGeomID;
     isect.uv = uv;

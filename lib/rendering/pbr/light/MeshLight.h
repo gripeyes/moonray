@@ -268,6 +268,7 @@ private:
 
     unsigned int getFaceVertexCount(const Face& face) const;
     const scene_rdl2::math::Vec3f getFaceVertex(const Face& face, size_t index, float time) const;
+    float getFaceSolidAngle(const Face& face, const scene_rdl2::math::Vec3f& p, float time, float& first) const;
 
     //------------- Building BVH ----------------//
 

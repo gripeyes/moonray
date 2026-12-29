@@ -396,8 +396,17 @@ RectLight::intersect(const Vec3f &p, const Vec3f *n, const Vec3f &wi, float time
         SphericalRectangle rect;
         sphericalRectangleInit(rect, localP.x, localP.y, localP.z, mHalfWidth, mHalfHeight);
         // Stored per area like the other proposals. eval() converts it back.
-        isect.pdf = rect.solidAngle > 0.f ?
-            math::abs(localWi.z) / (rect.solidAngle * renderDistance * renderDistance) : mInvArea;
+        if (rect.solidAngle > 0.f) {
+            const Vec3f localN = n ? xformNormalRender2LocalRot(*n, time) : Vec3f(0.f);
+            CosineWarp warp;
+            cosineWarpInit(warp, rect, localN.x, localN.y, -localN.z * localP.z);
+            float u, v;
+            sphericalRectangleInvert(rect, localHit.x - localP.x, localHit.y - localP.y, u, v);
+            isect.pdf = cosineWarpPdf(warp, u, v) * math::abs(localWi.z) /
+                (rect.solidAngle * renderDistance * renderDistance);
+        } else {
+            isect.pdf = mInvArea;
+        }
     }
 
     // Fill in isect members.
@@ -443,7 +452,7 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random
 
     Vec3f localHit;
 
-    float solidAngle = 0.f;
+    float solidAnglePdf = 0.f;
 
     // There are 4 possible sampling modes:
     // 1) If there is an image distribution, sample that.
@@ -506,10 +515,17 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random
         const Vec3f localP = xformVectorRender2Local(p - getPosition(time), time);
         SphericalRectangle rect;
         sphericalRectangleInit(rect, localP.x, localP.y, localP.z, mHalfWidth, mHalfHeight);
-        solidAngle = rect.solidAngle;
-        if (solidAngle > 0.f) {
+        if (rect.solidAngle > 0.f) {
+            // Favor what lights the surface most, if there is one
+            const Vec3f localN = n ? xformNormalRender2LocalRot(*n, time) : Vec3f(0.f);
+            CosineWarp warp;
+            cosineWarpInit(warp, rect, localN.x, localN.y, -localN.z * localP.z);
+            float u = 1.f - r[0];
+            float v = 1.f - r[1];
+            cosineWarpSample(warp, u, v);
+            solidAnglePdf = cosineWarpPdf(warp, u, v) / rect.solidAngle;
             float x, y;
-            sphericalRectangleSample(rect, 1.f - r[0], 1.f - r[1], x, y);
+            sphericalRectangleSample(rect, u, v, x, y);
             localHit = Vec3f(localP.x + x, localP.y + y, 0.0f);
         } else {
             // Otherwise uniformly distribute samples on rectangle area
@@ -539,8 +555,8 @@ RectLight::sample(const Vec3f &p, const Vec3f *n, float time, const Vec3f&random
     // i.e. the ray's direction has negative dot product with it.
     Vec3f normal = getDirection(time);
     isect.N = (dot(normal, wi) < 0.0f) ? normal : -normal;
-    if (solidAngle > 0.f) {
-        isect.pdf = math::abs(dot(normal, wi)) / (solidAngle * isect.distance * isect.distance);
+    if (solidAnglePdf > 0.f) {
+        isect.pdf = solidAnglePdf * math::abs(dot(normal, wi)) / (isect.distance * isect.distance);
     }
 
     return true;

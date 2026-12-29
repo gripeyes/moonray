@@ -11,6 +11,7 @@
 
 #include <embree4/rtcore.isph>
 #include <embree4/rtcore_ray.isph>
+#include "SphericalTriangle.hh"
 
 //----------------------------------------------------------------------------
 
@@ -292,6 +293,31 @@ MeshLight_getPdfOfFace(const uniform MeshLight * uniform light,
     return pdf;
 }
 
+// Solid angle of a face, zero when area sampling is the better choice. A quad is
+// split like its intersection, first is the share of its first triangle.
+varying float
+MeshLight_getFaceSolidAngle(const uniform MeshLight * uniform light, const uniform Face * varying face,
+                            const varying Vec3f& p, varying float time, varying float& first)
+{
+    const Vec3f v0 = MeshLight_getFaceVertex(light, face, 0, time) - p;
+    const Vec3f v1 = MeshLight_getFaceVertex(light, face, 1, time) - p;
+    const Vec3f v2 = MeshLight_getFaceVertex(light, face, 2, time) - p;
+    float angle;
+    first = 1.f;
+    if (MeshLight_getFaceVertexCount(light, face) == 3) {
+        if (!sphericalTriangleNear(v0, v1, v2)) return 0.f;
+        angle = sphericalTriangleAngle(v0, v1, v2);
+    } else {
+        const Vec3f v3 = MeshLight_getFaceVertex(light, face, 3, time) - p;
+        if (!sphericalTriangleNear(v0, v1, v3) && !sphericalTriangleNear(v2, v3, v1)) return 0.f;
+        const float angle013 = sphericalTriangleAngle(v0, v1, v3);
+        angle = angle013 + sphericalTriangleAngle(v2, v3, v1);
+        first = angle013 / max(angle, 1.e-20f);
+    }
+    // Slivers and points on the light itself keep area sampling.
+    return angle > 1.e-3f && angle < 6.2f ? angle : 0.f;
+}
+
 varying bool
 MeshLight_intersect(const uniform Light * uniform li,
                     const varying Vec3f &p,
@@ -357,6 +383,13 @@ MeshLight_intersect(const uniform Light * uniform li,
     isect.uv = Vec2f_ctor(rayHit.hit.u, rayHit.hit.v);
     isect.distance = LocalParamLight_xformLocal2RenderScale(lpl, rayHit.ray.tfar, time);
     isect.pdf = pdf;
+    const uniform Face * varying face = light->mBVHPtr[nodeIndex].mFace;
+    float first;
+    const float solidAngle = MeshLight_getFaceSolidAngle(light, face, transformedP, time, first);
+    if (solidAngle > 0.f && face->mInvArea > 0.f) {
+        // Stored per area, eval() converts it back.
+        isect.pdf *= abs(dot(isect.N, wi)) / (face->mInvArea * solidAngle * isect.distance * isect.distance);
+    }
     isect.primID = rayHit.hit.primID;
     isect.geomID = rayHit.hit.geomID;
 
@@ -405,6 +438,9 @@ MeshLight_sample(const uniform Light * uniform li,
 
     const uniform Face * varying face = light->mBVHPtr[faceIndex].mFace;
 
+    float first;
+    const float solidAngle = MeshLight_getFaceSolidAngle(light, face, transformedP, time, first);
+
     Vec2f uv;
     Vec3f hit;
     Vec3f normal;
@@ -432,6 +468,9 @@ MeshLight_sample(const uniform Light * uniform li,
         // the random numbers r1 and r2 can be used as uv coordinates
         float u = r1;
         float v = r2;
+        if (solidAngle > 0.f) {
+            sphericalTriangleSample(p1 - transformedP, p2 - transformedP, p3 - transformedP, solidAngle, r1, r2, u, v);
+        }
         float w = 1 - u - v;
         if (w < 0) {
             // if outside the triangle, flip the uvs to be inside the triangle
@@ -460,14 +499,14 @@ MeshLight_sample(const uniform Light * uniform li,
         float area013 = length(normal013);
         float area231 = length(normal231);
         float areaSum = area013 + area231;
-        float rSplit = area013 / areaSum;
+        float rSplit = solidAngle > 0.f ? first : area013 / areaSum;
 
         Vec3f p1;
         Vec3f p2;
         Vec3f p3;
         float u;
 
-        // Choose which triangle according to the area of the triangles
+        // Choose which triangle according to the area or solid angle of the triangles
         if (r1 < rSplit) {
             // first triangle
             MNRY_ASSERT(area013 > 0);
@@ -487,6 +526,12 @@ MeshLight_sample(const uniform Light * uniform li,
         }
 
         float v = r2;
+        if (solidAngle > 0.f) {
+            const float share = r1 < rSplit ? first : 1.f - first;
+            const float along = u;
+            sphericalTriangleSample(p1 - transformedP, p2 - transformedP, p3 - transformedP, solidAngle * share,
+                                    along, r2, u, v);
+        }
         float w = 1 - u - v;
         if (w < 0) {
             // if outside the triangle, flip the uvs to be inside the triangle
@@ -525,6 +570,10 @@ MeshLight_sample(const uniform Light * uniform li,
 
     isect.N = LocalParamLight_xformNormalLocal2RenderRot(lpl, normal, time);
     isect.pdf = pdf;
+    if (solidAngle > 0.f && face->mInvArea > 0.f) {
+        // Stored per area, eval() converts it back.
+        isect.pdf *= abs(dot(isect.N, wi)) / (face->mInvArea * solidAngle * isect.distance * isect.distance);
+    }
     isect.primID = face->mPrimID;
     isect.geomID = face->mGeomID;
     isect.uv = uv;

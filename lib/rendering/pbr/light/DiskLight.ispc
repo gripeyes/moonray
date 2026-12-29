@@ -3,6 +3,7 @@
 
 
 #include "AreaShaping.hh"
+#include "SphericalDisk.hh"
 #include "Light.isph"
 #include "IesSampling.hh"
 #include <moonray/rendering/pbr/core/RayState.isph>
@@ -230,6 +231,12 @@ DiskLight_intersect(const uniform Light * uniform li,
         } else {
             return false;
         }
+    } else if (!light->mDistribution) {
+        SphericalDisk disk;
+        sphericalDiskInit(disk, localP.x, localP.y, localP.z);
+        // Stored per area like the other proposals. eval() converts it back.
+        isect.pdf = disk.total > 0.f ? sphericalDiskPdf(disk, localWi.x, localWi.y, localWi.z) *
+            abs(localWi.z) / (renderDistance * renderDistance) : light->mInvArea;
     }
 
     // Fill in isect members.
@@ -282,11 +289,14 @@ DiskLight_sample(const uniform Light * uniform li,
 
     Vec3f localHit;
 
-    // There are 3 possible sampling modes:
+    float solidAnglePdf = 0.f;
+
+    // There are 4 possible sampling modes:
     // 1) If there is an image distribution, sample that.
     // 2) If there is no image distribution, and the spread parameter is less than 1 and
     //    we are in a good region to sample the spread, then sample that region.
-    // 3) Otherwise, sample the shape of the light.
+    // 3) If the light is close, sample the solid angle it covers.
+    // 4) Otherwise, sample the shape of the light.
     if (light->mDistribution) {
         ImageDistribution_sample(light->mDistribution, r1, r2, 0, &isect.uv, nullptr, light->mTextureFilter);
         float x = isect.uv.x * 2.0f - 1.0f;
@@ -345,9 +355,17 @@ DiskLight_sample(const uniform Light * uniform li,
         }
 
     } else {
-        // Otherwise uniformly distribute samples on disk area
         isect.uv = Vec2f_ctor(0.0f);
-        squareSampleToCircle(r1, r2, &localHit.x, &localHit.y);
+        const Vec3f localP = LocalParamLight_xformVectorRender2Local(lpl, p - Light_getPosition(li, time), time);
+        SphericalDisk disk;
+        sphericalDiskInit(disk, localP.x, localP.y, localP.z);
+        if (disk.total > 0.f) {
+            solidAnglePdf = sphericalDiskSample(disk, localP.x, localP.y, localP.z, r1, r2, localHit.x, localHit.y);
+        } else {
+            // Otherwise uniformly distribute samples on disk area
+            squareSampleToCircle(r1, r2, &localHit.x, &localHit.y);
+            isect.pdf = light->mInvArea;
+        }
         localHit.z = 0.0f;
     }
 
@@ -370,6 +388,9 @@ DiskLight_sample(const uniform Light * uniform li,
     // i.e. the ray's direction has negative dot product with it.
     Vec3f normal = Light_getDirection(li, time);
     isect.N = (dot(normal, wi) < 0.0f) ? normal : neg(normal);
+    if (solidAnglePdf > 0.f) {
+        isect.pdf = solidAnglePdf * abs(dot(normal, wi)) / (isect.distance * isect.distance);
+    }
 
     return true;
 }
@@ -432,12 +453,9 @@ DiskLight_eval(const uniform Light * uniform li, uniform ShadingTLState * unifor
             // we sampled the image distribution
             *pdf = ImageDistribution_pdf(light->mDistribution, isect.uv.x, isect.uv.y, 0,
                        light->mTextureFilter) * light->mDistributionPdfScale;
-        } else if (light->mSpread < 1.f) {
-            // grab the stored pdf
-            *pdf = isect.pdf;
         } else {
-            // we uniformly sampled the disk
-            *pdf = light->mInvArea;
+            // we sampled the spread region, the solid angle or the area, grab the stored pdf.
+            *pdf = isect.pdf;
         }
         *pdf *= areaToSolidAngleScale(wi, isect.N, isect.distance);
     }
