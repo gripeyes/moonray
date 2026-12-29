@@ -87,6 +87,7 @@ public:
     std::vector<float> mCurves;             // of light filters and metals
     std::vector<native::PhysicalLayers> mPhysicalLayers;
     std::vector<native::ColorCorrection> mCorrections;
+    std::vector<native::Adjustment> mAdjustments;
     std::vector<native::Layer> mLayers;
     std::vector<int> mAttributeKeys;        // what bake() stores for the layers
     std::vector<float> mAttributeMissing;   // where a mesh has none of it

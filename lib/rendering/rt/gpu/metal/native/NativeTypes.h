@@ -142,7 +142,8 @@ enum Features
     FEATURE_DIFFUSION       = 1 << 23,
     FEATURE_IRIDESCENCE     = 1 << 24,
     FEATURE_COLOR_CORRECTION = 1 << 25,
-    FEATURE_ALL             = (1 << 26) - 1
+    FEATURE_ADJUST          = 1 << 26,
+    FEATURE_ALL             = (1 << 27) - 1
 };
 
 enum MaterialFlags
@@ -198,8 +199,16 @@ struct ColorCorrection
     uint next;
 };
 
+struct Adjustment
+{
+    Slot amount, emission;
+    int specular[3], roughness[7], presence[3], color[4];
+    uint emissionMode, disableSpecular, disableCoat, disableDiffuse;
+};
+
 struct Material
 {
+    uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
     Slot iridescence, irisPrimary, irisSecondary, irisThickness, irisExponent, irisNormal, irisGrazing;
@@ -561,6 +570,7 @@ struct Frame
     NATIVE_PTR(float) curves;   // light filter, film, transform and noise data
     NATIVE_PTR(PhysicalLayers) physicalLayers;
     NATIVE_PTR(ColorCorrection) corrections;
+    NATIVE_PTR(Adjustment) adjustments;
 };
 
 // What one dispatch renders

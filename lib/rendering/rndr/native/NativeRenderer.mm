@@ -122,7 +122,7 @@ struct NativeRenderer::Impl
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions,
            mLights, mLightLists,
         mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
-        mPhysicalLayers, mCorrections;
+        mPhysicalLayers, mCorrections, mAdjustments;
     Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
@@ -653,7 +653,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
         mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers, mCorrections
+        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers, mCorrections, mAdjustments
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
     std::vector<id<MTLResource>> tiles;
@@ -740,6 +740,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             !m.upload(m.mLights, m.mScene.mLights) ||
             !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers) ||
             !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves) ||
+            !m.upload(m.mAdjustments, m.mScene.mAdjustments) ||
             !m.upload(m.mCorrections, m.mScene.mCorrections) ||
             !m.upload(m.mPhysicalLayers, m.mScene.mPhysicalLayers)) return false;
 
@@ -760,6 +761,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.tables = [m.mTables.get() gpuAddress];
         frame.filters = [m.mFilters.get() gpuAddress];
         frame.curves = [m.mCurves.get() gpuAddress];
+        frame.adjustments = [m.mAdjustments.get() gpuAddress];
         frame.corrections = [m.mCorrections.get() gpuAddress];
         frame.physicalLayers = [m.mPhysicalLayers.get() gpuAddress];
         if (!m.upload(m.mFrame, std::vector<native::Frame>{frame})) return false;

@@ -21,6 +21,7 @@ namespace native {
 
 constant uint kFeatures [[function_constant(0)]];
 constant bool kSpatialGraph = kFeatures & FEATURE_SPATIAL_GRAPH;
+constant bool kAdjust = kFeatures & FEATURE_ADJUST;
 constant bool kCorrection = kFeatures & FEATURE_COLOR_CORRECTION;
 constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
@@ -1865,6 +1866,43 @@ inline void gradeColors(const device Frame& frame, const device Tile* tiles, thr
     }
 }
 
+inline float adjustmentValue(const device Frame& frame, thread const Hit& hit, int offset, float missing)
+{
+    if (offset < 0) return missing;
+    const float v = readPrimvar(frame, hit, offset, 1).x;
+    return isfinite(v) ? v : missing;
+}
+
+inline float2 adjustmentPair(const device Frame& frame, thread const Hit& hit, const device int* keys,
+                             float2 v, float amount, bool clampValue)
+{
+    if (keys[0] < 0 || amount <= kMapEpsilon) return v;
+    const float target = adjustmentValue(frame, hit, keys[0], INFINITY);
+    if (isfinite(target)) {
+        v = mix(v, float2(target), amount * adjustmentValue(frame, hit, keys[1], 1.f));
+        if (clampValue) v = saturate(v);
+    }
+    v *= mix(1.f, adjustmentValue(frame, hit, keys[2], 1.f), amount);
+    return clampValue ? saturate(v) : v;
+}
+
+inline void adjustColors(const device Frame& frame, thread const Hit& hit, const device Adjustment& a,
+                         float amount, thread GradedColors& c)
+{
+    if (a.disableDiffuse) c.albedo = 0.f;
+    if (amount <= kMapEpsilon || a.color[0] < 0) return;
+    const float h = adjustmentValue(frame, hit, a.color[0], 0.f);
+    const float s = adjustmentValue(frame, hit, a.color[1], 1.f);
+    const float3 rgb = readPrimvar(frame, hit, a.color[3], 3);
+    const float3 g = adjustmentValue(frame, hit, a.color[2], 1.f) * (isfinite(rgb.x) ? rgb : float3(1.f));
+    c.albedo = saturate(gradeValue(c.albedo, amount, h, s, g));
+    c.metal = saturate(gradeValue(c.metal, amount, h, s, g));
+    c.edge = saturate(gradeValue(c.edge, amount, h, s, g));
+    c.fuzz = saturate(gradeValue(c.fuzz, amount, h, s, g));
+    c.transmission = saturate(gradeValue(c.transmission, amount, h, s, g));
+    c.diffuseTransmission = saturate(gradeValue(c.diffuseTransmission, amount, h, s, g));
+}
+
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
                          thread const GraphContext& ctx, float3 smooth, float side, bool entering, float minRoughness,
@@ -1877,7 +1915,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #define VALUE(name) evaluate(frame, tiles, material.name, ctx)
 #define AMOUNT(name) saturate(average(VALUE(name)))
 
-    const bool grade = kCorrection && material.correction;
+    const bool adjust = kAdjust && material.adjustment;
+    const bool grade = adjust || (kCorrection && material.correction);
+    float2 adjustedSpecular = 0.f;
+    float4 adjustedRoughness = 0.f;
     GradedColors colors;
     if (grade) {
         colors = GradedColors{max(surface.emission, 0.f), saturate(VALUE(albedo)),
@@ -1885,7 +1926,29 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             saturate(VALUE(transmissionColor)), kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f),
             material.iridescenceTarget ? saturate(VALUE(irisPrimary)) : float3(0.f),
             material.iridescenceTarget ? saturate(VALUE(irisSecondary)) : float3(0.f)};
-        gradeColors(frame, tiles, ctx, material.correction, colors);
+        if (kCorrection) gradeColors(frame, tiles, ctx, material.correction, colors);
+        if (adjust) {
+            const device Adjustment& a = frame.adjustments[material.adjustment - 1];
+            const float amount = saturate(average(evaluate(frame, tiles, a.amount, ctx)));
+            const float scale = a.emissionMode == 2 ? 1.f : a.emissionMode == 1 ? amount : 0.f;
+            colors.emission = max(0.f, colors.emission + scale * evaluate(frame, tiles, a.emission, ctx));
+            adjustColors(frame, *ctx.hit, a, amount, colors);
+            adjustedSpecular = adjustmentPair(frame, *ctx.hit, a.specular,
+                float2(a.disableSpecular ? 0.f : AMOUNT(specular), a.disableCoat ? 0.f : AMOUNT(coat)), amount, true);
+            adjustedRoughness.xy = adjustmentPair(frame, *ctx.hit, a.roughness,
+                float2(AMOUNT(roughness), AMOUNT(secondaryRoughness)), amount, true);
+            adjustedRoughness.zw = adjustmentPair(frame, *ctx.hit, a.roughness,
+                float2(AMOUNT(coatRoughness), AMOUNT(fuzzRoughness)), amount, true);
+            if (amount > kMapEpsilon && a.roughness[3] >= 0) {
+                float4 limits;
+                for (int j = 0; j < 4; ++j) limits[j] = adjustmentValue(frame, *ctx.hit, a.roughness[3 + j], INFINITY);
+                if (all(isfinite(limits)) && limits.x != limits.y) {
+                    const float4 remap = (adjustedRoughness - limits.x) * (limits.w - limits.z) /
+                                         (limits.y - limits.x) + limits.z;
+                    adjustedRoughness = saturate(mix(adjustedRoughness, remap, amount));
+                }
+            }
+        }
         surface.emission = colors.emission;
     }
 
@@ -1906,7 +1969,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
     }
 
-    const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
+    const float specular = diffuseOnly ? 0.f : (adjust ? adjustedSpecular.x : AMOUNT(specular));
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     const float nm = kSurfaceExtras && entering && !diffuseOnly &&
             (material.conductorFilm >= 0 || material.dielectricFilm >= 0 || material.filmTarget >= 3)
@@ -1927,15 +1990,15 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         else if (material.metalFilm >= 0)
             conductor = frame.curves + material.metalFilm;
     }
-    const bool coatedBase = dielectricFilm && (material.filmTarget == 2 ? AMOUNT(coat) > 0.f :
+    const bool coatedBase = dielectricFilm && (material.filmTarget == 2 ? (adjust ? adjustedSpecular.y : AMOUNT(coat)) > 0.f :
                             metallic < 1.f && max(specular, transmission) > 0.f);
     const float3 layerTransmission = kLayered && material.layers >= 0 && entering && !diffuseOnly
         ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness, conductor, conductorBlend, coatedBase, nm)
         : float3(1.f);
     const uint firstBase = surface.count;
     const float second = AMOUNT(secondarySpecular);
-    float roughness = AMOUNT(roughness);
-    float secondRoughness = second > 0.f ? AMOUNT(secondaryRoughness) : 0.f;
+    float roughness = (adjust ? adjustedRoughness.x : AMOUNT(roughness));
+    float secondRoughness = second > 0.f ? (adjust ? adjustedRoughness.y : AMOUNT(secondaryRoughness)) : 0.f;
     float lostBumps = 0.f;
     if (material.normalFiltering > 0.f && surface.normalLength != 1.f) {
         // Toksvig: the bumps the image pyramid lost become roughness
@@ -1962,7 +2025,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         Lobe flake = {};
         flake.kind = threads ? LOBE_THREADS : LOBE_FLAKES;
         flake.normal = surface.fuzzN;
-        flake.roughness = AMOUNT(fuzzRoughness);
+        flake.roughness = (adjust ? adjustedRoughness.w : AMOUNT(fuzzRoughness));
         flake.alpha = max(.001f, square(flake.roughness));
         flake.alphaV = max(0.f, average(VALUE(fuzzDensity)));
         flake.color = saturate((grade ? colors.fuzz : VALUE(fuzzColor)));
@@ -1992,7 +2055,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         belowFuzz = surface.count;
     } else if (kFuzz && fuzz > 0.f) {
         const bool ltc = material.flags & MATERIAL_LTC_FUZZ;
-        const float given = AMOUNT(fuzzRoughness);
+        const float given = (adjust ? adjustedRoughness.w : AMOUNT(fuzzRoughness));
         if (ltc || given > 0.f) {
             Lobe lobe = {};
             lobe.kind = ltc ? LOBE_SHEEN : LOBE_VELVET;
@@ -2023,7 +2086,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     surface.coat.ratio = 1.f;
     surface.coat.returns = kCoatReturns && (flags & MATERIAL_COAT_RETURNS);
     const bool layered = material.flags & MATERIAL_LAYERED_COAT;
-    const float coat = !kCoat || diffuseOnly || (layered && !entering) ? 0.f : AMOUNT(coat);
+    const float coat = !kCoat || diffuseOnly || (layered && !entering) ? 0.f : (adjust ? adjustedSpecular.y : AMOUNT(coat));
     // DwaBase::resolveOuterSpecularParams adds independent crossing slope
     // variances, before applying the path's roughness floor.
     float internal = 0.f;
@@ -2038,7 +2101,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         !(flags & MATERIAL_WALK) && !(material.filmTarget == 2 && dielectricFilm)) {
         const float3 n = surface.coatN;
         polished = shading::supportsPigmentCoat(material.coatIor, dot(n, surface.wo),
-                     max(AMOUNT(coatRoughness), minRoughness), length_squared(n - surface.n),
+                     max((adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)), minRoughness), length_squared(n - surface.n),
                      length_squared(n - adaptNormal(n, surface.ng, surface.wo)));
     }
     if (polished) {
@@ -2056,12 +2119,12 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         if (entering && (flags & MATERIAL_COAT_ROUGHEN)) {
             const float mu = saturate(dot(smooth, surface.wo));
             const float t = sqrt(max(square(material.coatIor) - 1.f + square(mu), kMapEpsilon));
-            const float width = AMOUNT(coatRoughness) * sqrt(min(.5f * abs(1.f - mu / t), 1.f));
+            const float width = (adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)) * sqrt(min(.5f * abs(1.f - mu / t), 1.f));
             const float spread = 2.f * square(square(width));
             roughness = mix(roughness, sqrt(sqrt(min(1.f, square(square(roughness)) + spread))), coat);
             secondRoughness = mix(secondRoughness, sqrt(sqrt(min(1.f, square(square(secondRoughness)) + spread))), coat);
         }
-        const float coatRoughness = clamp(AMOUNT(coatRoughness), minRoughness, 1.f);
+        const float coatRoughness = clamp((adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)), minRoughness, 1.f);
         lobe.kind = LOBE_DIELECTRIC;
         lobe.film = material.filmTarget == 2 ? dielectricFilm : nullptr;
         lobe.filmBlend = dielectricBlend;
