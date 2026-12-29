@@ -1376,7 +1376,10 @@ RenderDriver::snapshotRenderBufferSub(scene_rdl2::fb_util::RenderBuffer *outputB
         srcBuffer = &(mFilm->getRenderBuffer());
     } else {
         if (!(srcBuffer = mFilm->getRenderBufferOdd())) {
-            return; // We don't have renderBufferOdd when it's non adaptive sampling situation -> skip snapshot
+            // Uniform sampling has no odd film. The caller still consumes the
+            // snapshot, which may contain a previous adaptive frame or new memory.
+            outputBuffer->clear();
+            return;
         }
     }
     scene_rdl2::fb_util::RenderBuffer *normalizedBuffer = untile ? &mExtrapolationBuffer : outputBuffer;
