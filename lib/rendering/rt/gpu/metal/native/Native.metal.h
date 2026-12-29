@@ -24,21 +24,10 @@ constant uint kDiffuseRay = 1u << 2;
 constant uint kGlossyRay = 1u << 4;
 constant uint kMirrorRay = 1u << 6;
 
-struct Hit
+inline GraphContext graphContext(thread const Hit& hit)
 {
-    float3 position, ng, n, dpds, motion;
-    float2 st, footprint;
-    float distance;
-    float shadowEpsilon;
-    uint overrides[MLI_MAX_LEVELS_COUNT];
-    uint overrideCount;
-    uint mesh;
-    uint corner;
-    float3 weights;
-    int assignment;
-    bool entering;
-    float side;
-};
+    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit};
+}
 
 inline uint rayMask(uint flags)
 {
@@ -156,6 +145,8 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     }
     hit.ng = normalize(hit.ng);
     hit.dpds = dpds;
+    hit.dpdt = dpdt;
+    hit.wo = -direction;
     hit.side = dot(cross(hit.n, dpds), dpdt) < 0.f ? -1.f : 1.f;
     hit.entering = dot(hit.ng, direction) < 0.f;
     if (!hit.entering) {
@@ -192,7 +183,7 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
     if (hit.assignment < 0 || frame.assignments[hit.assignment].material < 0) return 1.f;
     const device Material& material = frame.materials[frame.assignments[hit.assignment].material];
     if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
-    const float presence = saturate(average(evaluate(frame, tiles, material.presence, hit.st, hit.footprint)));
+    const float presence = saturate(average(evaluate(frame, tiles, material.presence, graphContext(hit))));
     return material.presenceThreshold > 0.f ? (presence >= material.presenceThreshold ? 1.f : 0.f) : presence;
 }
 
@@ -203,9 +194,17 @@ inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, con
 {
     mapLength = 1.f;
     if (!(dot(hit.dpds, hit.dpds) > 0.f)) return hit.n;
+    const device Texture& texture = frame.textures[slot.texture];
     float3 map = sampleTexture(frame, tiles, slot.texture, hit.st, hit.footprint);
-    if (!(frame.textures[slot.texture].flags & TEXTURE_DECODED)) map = 2.f * map - 1.f;
+    if (!(texture.flags & TEXTURE_DECODED)) map = 2.f * map - 1.f;
     mapLength = length(map);
+    if (texture.flags & TEXTURE_ORIENT_NORMAL) {
+        // Undo the mirror and rotation in tangent space before applying the mesh handedness.
+        const float u = texture.scaleX < 0.f ? -map.x : map.x;
+        const float v = texture.scaleY < 0.f ? -map.y : map.y;
+        map.xy = float2(texture.rotationCos * u + texture.rotationSin * v,
+                       -texture.rotationSin * u + texture.rotationCos * v);
+    }
     const float3 x = hit.dpds - dot(hit.dpds, hit.n) * hit.n;
     if (!(map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f)) return hit.n;
     const float3 tangent = normalize(x);
@@ -449,22 +448,9 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_ALBEDO:
             if (kMaterialAovs) v = diffuseOutput(frame, surface, layer, sample, seed);
             break;
-        case LAYER_ATTRIBUTE: {
-            const device float* value = instanceValue(frame, hit, layer.attribute, layer.channels);
-            if (value) {
-                for (uint c = 0; c < layer.channels; ++c) v[c] = value[c];
-                break;
-            }
-            const device Mesh& mesh = frame.meshes[hit.mesh];
-            const device float* attribute = frame.attributes + mesh.firstAttribute + layer.attribute;
-            const uint stride = mesh.attributeStride;
-            if (stride) attribute += (hit.corner - mesh.firstCorner) * stride;
-            for (uint c = 0; c < layer.channels; ++c) {
-                const float3 at(attribute[c], attribute[c + stride], attribute[c + 2 * stride]);
-                v[c] = at.x == at.y && at.y == at.z ? at.x : dot(at, hit.weights);
-            }
+        case LAYER_ATTRIBUTE:
+            v = readPrimvar(frame, hit, layer.attribute, layer.channels);
             break;
-        }
         default: break;
         }
         device float* out = values + layer.offset;
@@ -619,8 +605,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.side, hit.entering, path.minRoughness,
-                     onlyDiffuse, walks);
+        buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
+                     onlyDiffuse, walks, material.flags);
 
         if (camera) {
             path.flags |= PATH_ALPHA;
@@ -727,17 +713,17 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         path.distance += hit.distance;
         path.width += path.spread * hit.distance;
         path.shadowReceiver = hit.assignment;
-        if (material.flags & MATERIAL_WALK_INTERIOR) {
-            walk->interiorColor = evaluate(frame, tiles, material.walkColor, hit.st, hit.footprint);
-            const float rho = average(evaluate(frame, tiles, material.walkDensity, hit.st, hit.footprint));
+        if (material.flags & MATERIAL_WALK_SPATIAL) {
+            walk->entryS = hit.st.x;
+            walk->entryT = hit.st.y;
+            walk->entryWidthS = hit.footprint.x;
+            walk->entryWidthT = hit.footprint.y;
+        } else if (material.flags & MATERIAL_WALK_INTERIOR) {
+            walk->interiorColor = evaluate(frame, tiles, material.walkColor, graphContext(hit));
+            const float rho = average(evaluate(frame, tiles, material.walkDensity, graphContext(hit)));
             walk->density = isfinite(rho) ? saturate(rho) : 0.f;
             if (material.fiberRoughness > 0.f) {
-                const float3 axis = evaluate(frame, tiles, material.fiberDirection, hit.st, hit.footprint);
-                const device float* t = frame.curves + assignment->fiberTransform;
-                const float3 v = axis.x * float3(t[0], t[1], t[2]) + axis.y * float3(t[3], t[4], t[5])
-                               + axis.z * float3(t[6], t[7], t[8]);
-                const float len = length(v);
-                walk->fiber = isfinite(len) && len > 1e-12f ? v / len : float3(0.f, 1.f, 0.f);
+                walk->fiber = walkAxis(frame, tiles, material, *assignment, graphContext(hit));
             }
         }
         walk->color = surface.scatter.color;
