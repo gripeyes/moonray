@@ -1859,11 +1859,14 @@ NativeScene::addLayers(const FrameState& fs)
                 if (ro->getMaterialAovSecondaryRays()) refuse("secondary material outputs");
             }
             bool matched = false;
-            for (const std::string prefix : {"RD.", "TD.", "D."}) {
+            for (const std::string prefix : {"RD.", "TD.", "D.", "RG.", "TG.", "G.", "RM.", "TM.", "M."}) {
                 const bool albedo = fs.mMaterialAovs->findEntry(prefix + "albedo", AOV_SCHEMA_ID_UNKNOWN) == entry.id();
-                if (!albedo && fs.mMaterialAovs->findEntry(prefix + "color", AOV_SCHEMA_ID_UNKNOWN) != entry.id()) continue;
+                const char selector = prefix[prefix.size() - 2];
+                if (!albedo && (selector != 'D' ||
+                    fs.mMaterialAovs->findEntry(prefix + "color", AOV_SCHEMA_ID_UNKNOWN) != entry.id())) continue;
                 layer.source = albedo ? native::LAYER_ALBEDO : native::LAYER_DIFFUSE_COLOR;
                 layer.attribute = prefix[0] == 'R' ? 1u : prefix[0] == 'T' ? 2u : 3u;
+                layer.attribute |= selector == 'D' ? 4u : selector == 'G' ? 8u : 16u;
                 matched = true;
                 break;
             }
