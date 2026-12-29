@@ -4,7 +4,6 @@
 /// @file BsdfFlatDiffuse.ispc
 
 #include <moonray/rendering/shading/bsdf/Eon.h>
-#include <moonray/rendering/shading/bsdf/LayerResponse.h>
 #include <moonray/rendering/shading/ispc/bsdf/BsdfOrenNayar.isph>
 #include "BsdfFlatDiffuse.isph"
 #include <moonray/rendering/shading/ispc/bsdf/BsdfSlice.isph>
@@ -39,6 +38,17 @@ getOrenNayarFalloffIntensity(const varying Vec3f& n,
     return nl * (a + b * s/t);
 }
 
+// LayeredTransport.cc
+extern "C" void layeredTransportEval(const uniform float * uniform table, uniform float io[]);
+extern "C" void layeredTransportSample(const uniform float * uniform table, uniform float io[]);
+
+static inline Vec3f
+layerLocal(const varying FlatDiffuseBsdfLobe * uniform flat, const Vec3f& v)
+{
+    const ReferenceFrame& frame = flat->mOrenNayar.mFrame;
+    return Vec3f_ctor(dot(frame.mX, v), dot(frame.mY, v), dot(getN(frame), v));
+}
+
 static inline Color
 pigmentColor(const varying FlatDiffuseBsdfLobe * uniform flat, float mu, float z, bool integrated)
 {
@@ -71,16 +81,31 @@ FlatDiffuseBsdfLobe_eval(const varying BsdfLobe * uniform lobe,
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
 
     if (flatDiffuse->mLayerResponse != 0) {
-        const ReferenceFrame& frame = flatDiffuse->mOrenNayar.mFrame;
-        const Vec3f n = getN(frame);
-        const float z = dot(n, wi);
-        if (pdf != NULL) *pdf = max(z, 0.f) * sOneOverPi;
-        if (z <= 0.f) return sBlack;
-        const LayerLookup l = layerLookup(dot(frame.mX, wi), dot(frame.mY, wi), z);
-        uniform float * varying t = (uniform float * varying)flatDiffuse->mLayerResponse;
-        const Color flux = Color_ctor(layerValue(t,l,0), layerValue(t,l,1), layerValue(t,l,2));
-        return flux * lobe->mScale * BsdfSlice_computeShadowTerminatorFix(&slice, n, wi) *
-               (slice.mIncludeCosineTerm ? z : 1.f) * sOneOverPi;
+        const Vec3f o = layerLocal(flatDiffuse, slice.mWo);
+        const Vec3f d = layerLocal(flatDiffuse, wi);
+        Color f = sBlack;
+        float density = 0.f;
+        if (o.z > 0.f && d.z > 0.f) {
+            foreach_active (lane) {
+                uniform float io[10];
+                io[0] = extract(o.x, lane);
+                io[1] = extract(o.y, lane);
+                io[2] = extract(o.z, lane);
+                io[3] = extract(d.x, lane);
+                io[4] = extract(d.y, lane);
+                io[5] = extract(d.z, lane);
+                layeredTransportEval((const uniform float * uniform)extract(flatDiffuse->mLayerResponse, lane), io);
+                f.r = insert(f.r, lane, io[6]);
+                f.g = insert(f.g, lane, io[7]);
+                f.b = insert(f.b, lane, io[8]);
+                density = insert(density, lane, io[9]);
+            }
+        }
+        if (pdf != NULL) *pdf = density;
+        if (density <= 0.f) return sBlack;
+        return f * lobe->mScale *
+               BsdfSlice_computeShadowTerminatorFix(&slice, getN(flatDiffuse->mOrenNayar.mFrame), wi) *
+               (slice.mIncludeCosineTerm ? 1.f : 1.f / d.z);
     }
     if (flatDiffuse->mCoat.eta > 0.f) {
         const Vec3f n = getN(flatDiffuse->mOrenNayar.mFrame);
@@ -192,7 +217,23 @@ FlatDiffuseBsdfLobe_sample(const varying BsdfLobe * uniform lobe,
     const varying FlatDiffuseBsdfLobe * uniform flatDiffuse =
         (const varying FlatDiffuseBsdfLobe * uniform) lobe;
 
-    if (flatDiffuse->mUsePorous) {
+    if (flatDiffuse->mLayerResponse != 0) {
+        const Vec3f o = layerLocal(flatDiffuse, slice.mWo);
+        Vec3f local = Vec3f_ctor(0.f, 0.f, -1.f);
+        foreach_active (lane) {
+            uniform float io[8];
+            io[0] = extract(o.x, lane);
+            io[1] = extract(o.y, lane);
+            io[2] = extract(o.z, lane);
+            io[3] = extract(r1, lane);
+            io[4] = extract(r2, lane);
+            layeredTransportSample((const uniform float * uniform)extract(flatDiffuse->mLayerResponse, lane), io);
+            local.x = insert(local.x, lane, io[5]);
+            local.y = insert(local.y, lane, io[6]);
+            local.z = insert(local.z, lane, io[7]);
+        }
+        wi = normalize(localToGlobal(flatDiffuse->mOrenNayar.mFrame, local));
+    } else if (flatDiffuse->mUsePorous) {
         Vec3f local;
         vmfSample(flatDiffuse->mPorous, r1, r2, local.x, local.y, local.z);
         wi = localToGlobal(flatDiffuse->mOrenNayar.mFrame, local);
