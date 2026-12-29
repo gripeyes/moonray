@@ -2318,7 +2318,9 @@ void
 NativeScene::addCamera(const FrameState& fs)
 {
     const pbr::Camera& camera = *fs.mScene->getCamera();
-    if (camera.getRdlCamera()->getSceneClass().getName() != "PerspectiveCamera") {
+    const auto& cameraType = camera.getRdlCamera()->getSceneClass().getName();
+    mFrame.orthographic = cameraType == "OrthographicCamera";
+    if (!mFrame.orthographic && cameraType != "PerspectiveCamera") {
         refuse(camera.getRdlCamera()->getSceneClass().getName());
         return;
     }
@@ -2334,8 +2336,13 @@ NativeScene::addCamera(const FrameState& fs)
     const auto through = [&](float px, float py, float time) {
         mcrt_common::RayDifferential ray;
         camera.createRay(&ray, px, py, time, .5f, .5f, false);
-        eye = ray.getOrigin();
-        return ray.getDirection() / -dot(ray.getDirection(), backward);
+        // Put both projection endpoints in the open frame. Keep the
+        // rigid camera motion separate from raster interpolation.
+        if (mFrame.orthographic) return ray.getOrigin() - axis(3);
+        if (time == 0.f) eye = ray.getOrigin();
+        Vec3f d = ray.getDirection();
+        if (time != 0.f) d = transformVector(camera.computeCamera2Render(time).inverse() * toRender, d);
+        return d / -dot(d, backward);
     };
     if (camera.getIsDofEnabled()) {
         read.requireOff("bokeh", "a shaped lens");
@@ -2352,7 +2359,15 @@ NativeScene::addCamera(const FrameState& fs)
     mFrame.cameraFlags = 0;
     mFrame.shutterBias = camera.getShutterBias();
     if (camera.getMotionBlur()) {
-        if (projection != perspective.computeCamera2Screen(1.f)) refuse("animated camera projection");
+        const Mat4f close = perspective.computeCamera2Screen(1.f);
+        if (projection != close) {
+            if (mFrame.orthographic) refuse("animated orthographic projection");
+            mFrame.animatedProjection = 1;
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 4; ++c)
+                    mFrame.projectionDelta[4 * r + c] = close[c][r == 2 ? 3 : r] - mFrame.projection[4 * r + c];
+            }
+        }
         // Interpolate in shutter-open camera space, like Camera::computeCamera2Render.
         const Mat4f delta = camera.computeCamera2Render(1.f) * camera.getRender2Camera();
         const Mat4f inverse = toRender * camera.computeRender2Camera(1.f);
@@ -2369,7 +2384,16 @@ NativeScene::addCamera(const FrameState& fs)
     }
     const Vec3f origin = through(0.f, 0.f, 0.f);
     const Vec3f right = (through(w, 0.f, 0.f) - origin) / w, up = (through(0.f, h, 0.f) - origin) / h;
-    if (mFrame.cameraFlags && !isEqual(eye, axis(3))) refuse("moving offset camera");
+    mFrame.cameraCenter = toNative(axis(3));
+    if (mFrame.orthographic) eye = axis(3);
+    if (mFrame.animatedProjection) {
+        const Vec3f corner = through(0.f, 0.f, 1.f);
+        const Vec3f dx = (through(w, 0.f, 1.f) - corner) / w;
+        mFrame.closeThrough = toNative(corner);
+        mFrame.closeRight = toNative(dx);
+        mFrame.closeUp = toNative((through(0.f, h, 1.f) - corner) / h);
+        mFrame.closePixelAngle = length(dx) / std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
+    }
     mFrame.eye = toNative(eye);
     mFrame.through = toNative(origin);
     mFrame.right = toNative(right);

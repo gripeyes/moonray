@@ -535,16 +535,24 @@ inline float3 cameraRotate(const device Frame& frame, float3 v, float t)
 
 inline float3 cameraPoint(const device Frame& frame, float3 p, float t)
 {
-    const float3 v = cameraLocal(frame, p - float3(frame.eye));
+    const float3 v = cameraLocal(frame, p - float3(frame.cameraCenter));
     return frame.cameraFlags ? cameraRotate(frame, v, -t) + t * float3(frame.inverseShift) : v;
 }
 
 inline float2 screenPoint(const device Frame& frame, float3 p, float t)
 {
     const float4 v(cameraPoint(frame, p, t), 1.f);
-    const device float* r = frame.projection;
-    return float2(dot(v, float4(r[0], r[1], r[2], r[3])), dot(v, float4(r[4], r[5], r[6], r[7]))) /
-           dot(v, float4(r[8], r[9], r[10], r[11]));
+    float3 screen;
+    for (uint i = 0; i < 3; ++i) {
+        const device float* r = frame.projection + 4 * i;
+        float4 row(r[0], r[1], r[2], r[3]);
+        if (frame.animatedProjection) {
+            const device float* d = frame.projectionDelta + 4 * i;
+            row += t * float4(d[0], d[1], d[2], d[3]);
+        }
+        screen[i] = dot(v, row);
+    }
+    return screen.xy / screen.z;
 }
 
 inline float3 subsurfaceColor(const device Material& material, thread const Scatter& scatter);
@@ -694,7 +702,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     } else {
         const float3 backward = camera && frame.cameraFlags ?
             cameraRender(frame, cameraRotate(frame, float3(0, 0, 1), path.time)) : float3(frame.viewZ);
-        const float farthest = camera ? frame.farPlane / -dot(direction, backward) : kInfinity;
+        const float farthest = !camera ? kInfinity : frame.orthographic ? frame.farPlane - frame.nearPlane :
+                               frame.farPlane / -dot(direction, backward);
         // PathIntegratorSubsurface preserves the parent origin for legacy
         // indirect rays. BSDF-sampled lights still see the exit point.
         const bool legacyBounce = kLegacyWalk && (path.flags & PATH_LEGACY_BOUNCE);
@@ -1082,39 +1091,57 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     Random random = {sample, mixBits(pixel.x + mixBits(pixel.y + mixBits(frame.frameNumber))), 0};
     const float2 raster = float2(pixel) + filterOffset(frame, random.pair());
 
-    float3 origin(frame.eye);
-    float3 direction = float3(frame.through) + raster.x * float3(frame.right) + raster.y * float3(frame.up);
-    const float3 forward = -float3(frame.viewZ);
-    if (frame.lensRadius > 0.f) {
-        const float2 lens = toDisk(random.pair()) * frame.lensRadius;
-        const float3 focus = origin + direction * (frame.focusDistance / dot(direction, forward));
-        origin += lens.x * float3(frame.viewX) + lens.y * float3(frame.viewY);
-        direction = focus - origin;
-    }
-    direction = normalize(direction);
-
+    const float2 lens = frame.lensRadius > 0.f ? toDisk(random.pair()) * frame.lensRadius : float2(0.f);
     device Path& path = paths[index];
     path = {};
-    path.tMin = frame.nearPlane / dot(direction, forward);
-    if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion) {
+    if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion || frame.animatedProjection) {
         const float u = random.pair().x, bias = frame.shutterBias;
-        const float t = bias == 0.f ? u : bias > 0.f ? pow(u, 1.f / (1.f + bias)) :
-                                                   1.f - pow(1.f - u, 1.f / (1.f - bias));
-        path.time = t;
+        path.time = bias == 0.f ? u : bias > 0.f ? pow(u, 1.f / (1.f + bias)) :
+                                                  1.f - pow(1.f - u, 1.f / (1.f - bias));
     }
+    const float t = path.time;
+    const float3 center(frame.cameraCenter), forward = -float3(frame.viewZ);
+    float3 origin(frame.eye);
+    float3 direction = float3(frame.through) + raster.x * float3(frame.right) + raster.y * float3(frame.up);
+    float footprint = frame.pixelAngle;
+    if (frame.animatedProjection) {
+        const float3 end = float3(frame.closeThrough) + raster.x * float3(frame.closeRight) +
+                           raster.y * float3(frame.closeUp);
+        direction = mix(direction, end, t);
+        footprint = mix(footprint, frame.closePixelAngle, t);
+    }
+    if (frame.orthographic) {
+        origin += direction;
+        direction = forward;
+        path.width = footprint;
+    } else path.spread = footprint;
+    if (frame.lensRadius > 0.f) {
+        const float3 offset = lens.x * float3(frame.viewX) + lens.y * float3(frame.viewY);
+        if (frame.orthographic) {
+            const float z = dot(origin - center, forward);
+            direction = normalize(forward * frame.focusDistance - offset);
+            origin += offset - z * forward + direction * (dot(direction, forward) * z);
+        } else {
+            const float3 focus = origin + direction * (frame.focusDistance / dot(direction, forward));
+            origin += offset;
+            direction = focus - origin;
+        }
+    }
+    direction = normalize(direction);
+    path.tMin = frame.orthographic ? 0.f : frame.nearPlane / dot(direction, forward);
     if (frame.cameraFlags) {
-        const float t = path.time;
-        origin = float3(frame.eye) + cameraRender(frame,
-            cameraRotate(frame, cameraLocal(frame, origin - float3(frame.eye)), t) + t * float3(frame.cameraShift));
+        origin = center + cameraRender(frame,
+            cameraRotate(frame, cameraLocal(frame, origin - center), t) + t * float3(frame.cameraShift));
         direction = cameraRender(frame, cameraRotate(frame, cameraLocal(frame, direction), t));
     }
+    // OrthographicCamera transforms its direction as a homogeneous point.
+    if (frame.orthographic) direction = normalize(direction + center + cameraRender(frame, t * float3(frame.cameraShift)));
     path.origin = origin;
     path.direction = direction;
     path.throughput = float3(1.f);
     path.lightPathScale = float3(1.f);
     path.lightPath = frame.lightPathStart;
     path.pixel = slot;
-    path.spread = frame.pixelAngle;
     path.sample = sample * frame.splits + wave.split;
     live[index] = index;
 }
