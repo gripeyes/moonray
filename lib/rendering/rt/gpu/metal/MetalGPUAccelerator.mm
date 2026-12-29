@@ -18,6 +18,8 @@
 #include <moonray/rendering/geom/prim/CubicSpline.h>
 #include <moonray/rendering/geom/prim/Curves.h>
 #include <moonray/rendering/geom/prim/Instance.h>
+#include <moonray/rendering/shading/InstanceAttributes.h>
+#include <array>
 #include <moonray/rendering/geom/prim/Mesh.h>
 #include <moonray/rendering/geom/prim/OpenSubdivMesh.h>
 #include <moonray/rendering/geom/prim/Points.h>
@@ -1609,10 +1611,34 @@ MetalGPUAccelerator::bindNative(id<MTLComputeCommandEncoder> encoder, id<MTLInte
                     usage:MTLResourceUsageRead];
 }
 
+// hdMoonray supplies one float picking ID per nesting level.
+static const auto& nativeInstanceKeys()
+{
+    using Key = shading::TypedAttributeKey<float>;
+    static const std::array<Key, 5> keys = {
+        Key("instanceId"), Key("instanceIdA"), Key("instanceIdB"), Key("instanceIdC"),
+        shading::StandardAttributes::sShadowRayEpsilon
+    };
+    return keys;
+}
+
 void
-MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows) const
+MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadowEpsilon,
+                    float* ids, uint32_t& idMask) const
 {
     const MetalGPUInstance* instance = record < mInstanceByUserID.size() ? mInstanceByUserID[record] : nullptr;
+    const auto* attrs = instance ? instance->mInstance->getAttributes() : nullptr;
+    const auto key = shading::StandardAttributes::sShadowRayEpsilon;
+    shadowEpsilon = attrs && attrs->isSupported(key) ? std::max(0.f, attrs->getAttribute(key)) : -1.f;
+    idMask = 0;
+    if (attrs) {
+        const auto& keys = nativeInstanceKeys();
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!attrs->isSupported(keys[i])) continue;
+            ids[i] = attrs->getAttribute(keys[i]);
+            idMask |= 1u << i;
+        }
+    }
     const MetalGPUXform xform = instance ? instance->mXforms[0] : MetalGPUXform::identityXform();
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) rows[4 * r + c] = xform.m[r][c];
@@ -1641,7 +1667,10 @@ MetalGPUAccelerator::findNativeObstacle() const
         }
         if (group->mHasVdb) return "volumes";
         for (const auto* instance : group->mInstances) {
-            if (instance->mInstance->getAttributes()) return "instances with their own values";
+            const auto* attrs = instance->mInstance->getAttributes();
+            if (attrs && !attrs->containsOnly(nativeInstanceKeys())) {
+                return "unsupported instance attributes";
+            }
         }
         return {};
     };

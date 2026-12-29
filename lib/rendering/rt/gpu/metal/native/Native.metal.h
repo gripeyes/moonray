@@ -29,6 +29,9 @@ struct Hit
     float3 position, ng, n, dpds;
     float2 st, footprint;
     float distance;
+    float shadowEpsilon;
+    float4 ids;
+    uint idMask;
     uint mesh;
     uint corner;
     float3 weights;
@@ -92,8 +95,20 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float area = sb.x * sc.y - sb.y * sc.x;
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
+    hit.shadowEpsilon = -1.f;
+    hit.idMask = 0;
+    hit.ids = 0.f;
     for (int level = int(found.instance_count) - 2; level >= 0; --level) {
         const device InstanceTransform& m = frame.instances[found.user_instance_id[level]];
+        // CPU getInstanceAttr searches from the innermost instance out.
+        if (hit.shadowEpsilon < 0.f) hit.shadowEpsilon = m.shadowEpsilon;
+        // Ordinary attribute overrides run from child to parent (geom/prim/Util.cc).
+        if (m.idMask) {
+            for (uint i = 0; i < 4; ++i) {
+                if (m.idMask & (1u << i)) hit.ids[i] = m.ids[i];
+            }
+            hit.idMask |= m.idMask;
+        }
         hit.position = transformPoint(m, hit.position);
         hit.ng = transformNormal(m, hit.ng);
         hit.n = normalize(transformNormal(m, hit.n));
@@ -304,6 +319,10 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_DEPTH: v = -dot(hit.position - float3(frame.eye), float3(frame.viewZ)); break;
         case LAYER_ALBEDO: v = albedo; break;
         case LAYER_ATTRIBUTE: {
+            if (layer.instanceIdLevel && (hit.idMask & (1u << (layer.instanceIdLevel - 1)))) {
+                v.x = hit.ids[layer.instanceIdLevel - 1];
+                break;
+            }
             const device Mesh& mesh = frame.meshes[hit.mesh];
             const device float* attribute = frame.attributes + mesh.firstAttribute + layer.attribute;
             const uint stride = mesh.attributeStride;
@@ -376,6 +395,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         hit.position = origin;
         hit.ng = hit.n = direction;
         hit.distance = 0.f;
+        hit.shadowEpsilon = walk->shadowEpsilon;
         hit.assignment = path.shadowReceiver;
         assignment = frame.assignments + hit.assignment;
         surface.position = origin;
@@ -489,6 +509,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                      depths.x * 1024u + 8u};
     const float nearest = 1e-5f * max(path.distance + hit.distance, 1.f);
 
+    const float shadowNear = max(nearest, hit.shadowEpsilon);
     // Light samples: a shadow ray to every light at the first surface. Later on all
     // lights are weighed, and one ray goes to a light picked by what it would add.
     const uint lights = assignment->lightCount;
@@ -535,7 +556,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             }
             continue;
         }
-        const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, nearest, hit.assignment, light);
+        const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
         radiance += value;
         addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value);
@@ -545,7 +566,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (random.pair().x < keep) {
             const device Light& light = frame.lights[keptLight];
             float3 value = keptValue * (total / keep);
-            const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, nearest, hit.assignment, light);
+            const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, shadowNear, hit.assignment, light);
             if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
             radiance += value;
             addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction, value);
@@ -578,6 +599,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         walk->start = start;
         walk->footprint = path.width;
         walk->epsilon = epsilon;
+        walk->shadowEpsilon = hit.shadowEpsilon;
         walk->shell = 1;
         walk->count = 0;
         return true;

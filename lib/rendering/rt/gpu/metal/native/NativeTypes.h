@@ -277,6 +277,9 @@ struct Assignment
 struct InstanceTransform
 {
     float rows[12];             // 3 rows of 4, instance to parent
+    float shadowEpsilon;        // negative when no override is present
+    float ids[4];
+    uint idMask;
 };
 
 enum LayerSource
@@ -311,7 +314,8 @@ struct Layer
     uint offset;                // first float in the pixel
     uint attribute;             // first float in the corner's attributes
     float fallback;             // value when nothing is hit
-    uint pad0, pad1;
+    uint instanceIdLevel;       // one-based, zero for an ordinary attribute
+    uint pad1;
 };
 
 struct Frame
@@ -420,6 +424,7 @@ struct Walk
     NativeVec3 normal;     uint material;
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
+    float shadowEpsilon;
     uint pad0, pad1, pad2;
 };
 
