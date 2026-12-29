@@ -2005,6 +2005,7 @@ NativeScene::addAssignments(const FrameState& fs)
     const rdl2::Layer& layer = *fs.mLayer;
     std::map<std::pair<const pbr::LightPtrList*, std::vector<uint32_t>>, native::Assignment> lists;
     std::map<std::pair<const pbr::LightFilterList*, const pbr::Light*>, uint32_t> chains;
+    NativeFilters compiler;
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
         native::Assignment assignment = {};
@@ -2025,7 +2026,7 @@ NativeScene::addAssignments(const FrameState& fs)
                 if (!list || !list->getLightFilterCount()) continue;
                 const auto chain = chains.emplace(std::make_pair(list, light), uint32_t(mFilters.size()));
                 if (chain.second) {
-                    const std::string problem = NativeFilters::add(*list, *light, mFilters, mCurves);
+                    const std::string problem = compiler.add(*list, *light, mFilters, mCurves);
                     for (size_t j = chain.first->second; j < mFilters.size(); ++j) {
                         if (mFilters[j].type != native::LIGHTFILTER_END && (mFilters[j].motion >= 0 || mFilters[j].motion == -2)) mFrame.lightMotion = 1;
                     }

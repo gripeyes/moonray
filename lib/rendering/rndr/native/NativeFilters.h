@@ -7,6 +7,7 @@
 #include <scene_rdl2/common/math/Color.h>
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -24,14 +25,17 @@ class NativeFilters
 public:
     /// Adds the filters of one light and the end mark. Returns the name of
     /// what cannot be drawn, or nothing.
-    static std::string add(const pbr::LightFilterList& list, const pbr::Light& light,
+    std::string add(const pbr::LightFilterList& list, const pbr::Light& light,
                            std::vector<native::LightFilter>& filters, std::vector<float>& curves);
 
     /// Samples a function of 0 to 1. Returns where the curve starts.
     static int addCurve(const std::function<scene_rdl2::math::Color(float)>& value, std::vector<float>& curves);
 
 private:
-    static std::string add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth,
+    // Per scene preparation, share the decoded image across assignments.
+    std::map<const pbr::LightFilter*, int> mCookies;
+
+    std::string add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth,
                            std::vector<native::LightFilter>& filters, std::vector<float>& curves);
 };
 

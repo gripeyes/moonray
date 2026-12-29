@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeFilters.h"
+#include <moonray/rendering/pbr/lightfilter/CookieLightFilter_v2.h>
 
 #include <moonray/rendering/pbr/light/Light.h>
 #include <moonray/rendering/pbr/lightfilter/BarnDoorLightFilter.h>
@@ -183,6 +184,40 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.range[1] = 1.f / size;
         f.curve = addCurve([&](float t) { return ramp->mColorRamp.eval1D(first + t * size); }, curves);
 
+    } else if (const auto* cookie = dynamic_cast<const pbr::CookieLightFilter_v2*>(filter)) {
+        auto cached = mCookies.find(filter);
+        if (cached != mCookies.end()) {
+            const auto copy = filters[cached->second];
+            filters.push_back(copy);
+            return "";
+        }
+        mCookies.emplace(filter, int(filters.size()));
+        f.type = native::LIGHTFILTER_COOKIE;
+        f.mode = cookie->mProjectorType;
+        f.density = cookie->mDensity;
+        f.color = toNative(cookie->mTextureFallbackColor);
+        if (cookie->mInvert) f.flags |= native::LIGHTFILTER_INVERT;
+        setRows(cookie->mProjectorR2S[0], f.toFilter, f.mode != SPHERICAL_LATLONG);
+        setRows(cookie->mProjectorR2S[1], f.toScreen, f.mode != SPHERICAL_LATLONG);
+        f.curve = int(curves.size());
+        for (int i = 0; i < 2; ++i) {
+            const auto& p = cookie->mProjectorPos[i];
+            const auto& d = cookie->mProjectorDir[i];
+            curves.insert(curves.end(), {p.x, p.y, p.z, d.x, d.y, d.z});
+        }
+        const auto* image = cookie->mDistribution;
+        const int w = image ? image->getWidth() : 0, h = image ? image->getHeight() : 0;
+        if (image && (w <= 0 || h <= 0 || int64_t(w) * h > 16777216 ||
+                      curves.size() + 10 + size_t(w) * h * 3 > 67108864)) return "cookie image storage budget";
+        curves.insert(curves.end(), {cookie->mBlurNearDistance, cookie->mBlurMidpoint, cookie->mBlurFarDistance,
+                      cookie->mBlurNearValue, cookie->mBlurMidValue, cookie->mBlurFarValue,
+                      float(cookie->mBlurType), float(cookie->mOutsideProjection), float(w), float(h)});
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const auto c = image->eval((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
+                curves.insert(curves.end(), {c.r, c.g, c.b});
+            }
+        }
     } else if (const auto* group = dynamic_cast<const pbr::CombineLightFilter*>(filter)) {
         if (depth >= native::kFilterDepth) return "light filters nested too deeply";
         f.type = native::LIGHTFILTER_COMBINE;

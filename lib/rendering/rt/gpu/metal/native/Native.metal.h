@@ -758,7 +758,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                     const uint diffuse = depths.y - uint(bool(path.flags & PATH_FROM_DIFFUSE));
                     const uint specular = depths.z + depths.w - uint(bool(path.flags & (PATH_FROM_GLOSSY | PATH_FROM_MIRROR)));
                     s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i],
-                                              origin, s, diffuse, specular, light, path.time);
+                                              origin, s, diffuse, specular, light, path.time,
+                                              Random{path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
+                                                     mixBits(i + depths.x * 1024u + 0xc001u)});
                 }
                 weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
                          (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
@@ -883,7 +885,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         float filterVisibility = 1.f;
         if (assignment->filtered) {
             const float3 filter = filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
-                                      hit.position, s, depths.y, depths.z + depths.w, light, path.time);
+                                      hit.position, s, depths.y, depths.z + depths.w, light, path.time,
+                                      Random{path.sample, random.key, mixBits(k + depths.x * 1024u + 0xc002u)});
             s.radiance *= filter;
             if (visibility) filterVisibility = luma(filter);
         }
