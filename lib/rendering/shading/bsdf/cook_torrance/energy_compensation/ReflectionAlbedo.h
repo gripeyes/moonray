@@ -77,6 +77,13 @@ public:
         return e;
     }
 
+    /// The GGX table: 33 x 33 albedos by roughness, then 33 averages
+    static void copyGgx(float* out)
+    {
+        for (size_t i = 0; i < COMP * COMP; ++i) *out++ = mGGXE[i];
+        for (size_t i = 0; i < COMP; ++i) *out++ = mGGXOneMinusEavg[i];
+    }
+
 private:
     static void index(float cosTheta,
                         float roughness,

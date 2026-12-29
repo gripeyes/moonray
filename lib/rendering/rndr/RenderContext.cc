@@ -5,6 +5,7 @@
 #include <moonray/rendering/pbr/light/Light.h>
 
 #include "RenderContext.h"
+#include "native/NativeRenderer.h"
 
 #include "RenderOutputHelper.h"
 #include "AttributeOverrides.h"
@@ -867,9 +868,12 @@ RenderContext::startFrame(const bool simulationMode)
         mExecutionMode = ExecutionMode::VECTORIZED;
     break;
 
+    case ExecutionMode::METAL:
     case ExecutionMode::XPU:
         // XPU mode inherits the same limitations of vector mode
-        executionModeString = "Executing an xpu render since execution mode was set to xpu.";
+        executionModeString = desiredExecutionMode == ExecutionMode::METAL
+            ? "Native Metal requested. Each frame falls back to xpu if the scene needs it."
+            : "Executing an xpu render since execution mode was set to xpu.";
         if (!vecSupport) {
             executionModeString += "  The following features will be missing: ";
             executionModeString += missingVecFeatures;
@@ -2996,6 +3000,15 @@ RenderContext::buildFrameState(FrameState *fs, double frameStartTime, const bool
 
     fs->mEmbreeAccel = MNRY_VERIFY(mGeometryManager->getEmbreeAccelerator());
     fs->mGPUAccel = mGeometryManager->getGPUAccelerator(); // may be nullptr if not in xpu mode
+    fs->mNative = nullptr;
+#if MOONRAY_USE_METAL
+    if (mOptions.getDesiredExecutionMode() == mcrt_common::ExecutionMode::METAL && fs->mGPUAccel) {
+        if (!mNative) mNative = std::make_shared<NativeRenderer>();
+        fs->mNative = mNative.get();
+    } else {
+        mNative.reset();
+    }
+#endif
     fs->mLayer = MNRY_VERIFY(mLayer);
     fs->mTextureBlur = vars.get(scene_rdl2::rdl2::SceneVariables::sTextureBlur);
     fs->mFatalColor = vars.get(scene_rdl2::rdl2::SceneVariables::sFatalColor);

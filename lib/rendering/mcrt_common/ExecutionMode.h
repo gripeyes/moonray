@@ -23,6 +23,10 @@ enum ExecutionMode
     // Run in gpu-assisted (XPU) mode
     XPU,
 
+    // Keep whole light paths on the GPU. Only a wish: scenes the native Metal
+    // renderer cannot draw exactly run in XPU mode.
+    METAL,
+
     NUM_MODES,
 };
 

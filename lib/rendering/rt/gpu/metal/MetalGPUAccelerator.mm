@@ -377,13 +377,13 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
 
     switch (curvesType) {
     case geom::Curves::Type::LINEAR:
-        gpuCurve->mBasis = LINEAR;
+        gpuCurve->mBasis = CURVE_LINEAR;
     break;
     case geom::Curves::Type::BEZIER:
-        gpuCurve->mBasis = BEZIER; // the rdlcurves default
+        gpuCurve->mBasis = CURVE_BEZIER; // the rdlcurves default
     break;
     case geom::Curves::Type::BSPLINE:
-        gpuCurve->mBasis = BSPLINE; // the furdeform/willow default
+        gpuCurve->mBasis = CURVE_BSPLINE; // the furdeform/willow default
     break;
     default:
         MNRY_ASSERT_REQUIRE(false);
@@ -1249,6 +1249,7 @@ MetalGPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThrea
     // a layer pointer or a caller-owned error string in the background task.
     if (mUpdate.joinable()) mUpdate.join();
     mReady.store(false);
+    mFailed.store(true);        // until the background work has begun
     @autoreleasepool {
         for (auto& slot : mEncoderStates) {
             discardEncoder(slot);
@@ -1269,6 +1270,7 @@ MetalGPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThrea
             mRayGenPSO = nil;
             if (!createPipeline(error)) return true;
         }
+        mFailed.store(false);
         mUpdate = std::thread([this] {
             @autoreleasepool {
                 std::string reason;
@@ -1281,6 +1283,7 @@ MetalGPUAccelerator::refresh(bool allowUnsupportedFeatures, uint32_t numCPUThrea
                     reason = e.what();
                 }
                 scene_rdl2::logging::Logger::error("GPU: update failed, using CPU: ", reason);
+                mFailed.store(true, std::memory_order_release);
             }
         });
     }
@@ -1505,6 +1508,9 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
 bool
 MetalGPUAccelerator::finishStructure(std::string* errorMsg)
 {
+    static std::atomic<uint64_t> generation{0};
+    mGeneration = ++generation;
+
     // Geometry has already been copied into this generation's primitive groups.
     id<MTLCommandQueue> queue = [mContext newCommandQueue];
     const bool built = mRootGroup->build(mContext, queue, mHasMotionBlur, &mBottomLevelAS, errorMsg);
@@ -1513,17 +1519,16 @@ MetalGPUAccelerator::finishStructure(std::string* errorMsg)
     return built;
 }
 
-bool
-MetalGPUAccelerator::createPipeline(std::string* errorMsg)
-{
-    // The program variants, in the order of the GPU_MOTION_* flags.
-    // See MetalGPUPrograms.metal for the implementations of the programs.
-    static const char* const variants[] = { "", "_im", "_pm", "_im_pm" };
-    const std::string variant = variants[mHasMotionBlur];
+// The program variants, in the order of the GPU_MOTION_* flags.
+// See MetalGPUPrograms.metal for the implementations of the programs.
+static const char* const sProgramVariants[] = { "", "_im", "_pm", "_im_pm" };
 
+NSArray*
+MetalGPUAccelerator::linkedFunctions(std::string* errorMsg) const
+{
     NSMutableArray* linkedFunctions = [NSMutableArray array];
     for (const char* name : { "triangle", "box", "points", "sphere" }) {
-        const std::string fullName = "__intersection__" + std::string(name) + variant;
+        const std::string fullName = "__intersection__" + std::string(name) + sProgramVariants[mHasMotionBlur];
         MTLFunctionDescriptor *desc = [MTLIntersectionFunctionDescriptor functionDescriptor];
         desc.name = @(fullName.c_str());
 
@@ -1532,17 +1537,109 @@ MetalGPUAccelerator::createPipeline(std::string* errorMsg)
         if (function == nil) {
             *errorMsg = "Error fetching intersection function \"" + fullName + "\": " +
                 (error ? [[error localizedDescription] UTF8String] : "not found");
-            return false;
+            return nil;
         }
         function.label = desc.name;
         [linkedFunctions addObject:function];
         [function release];
     }
+    return linkedFunctions;
+}
 
+bool
+MetalGPUAccelerator::createPipeline(std::string* errorMsg)
+{
+    NSArray* functions = linkedFunctions(errorMsg);
+    if (!functions) return false;
+    const std::string variant = sProgramVariants[mHasMotionBlur];
     const std::string raygenName = "__raygen_v3__" + (variant.empty() ? std::string("base") : variant.substr(1));
-    return createMetalRaygenKernel(mContext, mModule, linkedFunctions, raygenName.c_str(),
+    return createMetalRaygenKernel(mContext, mModule, functions, raygenName.c_str(),
                                    &mRayGenPSO, errorMsg) &&
-           createIntersectionFunctionTables(linkedFunctions, mRayGenPSO, &mIntersectFuncTable, errorMsg);
+           createIntersectionFunctionTables(functions, mRayGenPSO, &mIntersectFuncTable, errorMsg);
+}
+
+bool
+MetalGPUAccelerator::createNativePipeline(const char* kernel, id<MTLComputePipelineState>* pipeline,
+                                          id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) const
+{
+    NSArray* functions = linkedFunctions(errorMsg);
+    return functions && createMetalRaygenKernel(mContext, mModule, functions, kernel, pipeline, errorMsg) &&
+           createIntersectionFunctionTables(functions, *pipeline, table, errorMsg);
+}
+
+void
+MetalGPUAccelerator::bindNative(id<MTLComputeCommandEncoder> encoder, id<MTLIntersectionFunctionTable> table) const
+{
+    [table setBuffer:mHitGroupRecordBuf.deviceptr() offset:0 atIndex:0];
+    [encoder setAccelerationStructure:mRootGroup->mTopLevelIAS atBufferIndex:1];
+    [encoder setIntersectionFunctionTable:table atBufferIndex:2];
+    [encoder setBuffer:mHitGroupRecordBuf.deviceptr() offset:0 atIndex:3];
+    [encoder useResources:mBottomLevelAS.data() count:mBottomLevelAS.size() usage:MTLResourceUsageRead];
+    [encoder useResources:mUsedIndirectResources.data()
+                    count:mUsedIndirectResources.size()
+                    usage:MTLResourceUsageRead];
+}
+
+void
+MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows) const
+{
+    const MetalGPUInstance* instance = record < mInstanceByUserID.size() ? mInstanceByUserID[record] : nullptr;
+    const MetalGPUXform xform = instance ? instance->mXforms[0] : MetalGPUXform::identityXform();
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) rows[4 * r + c] = xform.m[r][c];
+    }
+}
+
+bool
+MetalGPUAccelerator::waitUntilReady() const
+{
+    // The update thread ends in one of two ways. Joining it belongs to refresh().
+    while (!mReady.load(std::memory_order_acquire) && !mFailed.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    return mReady.load(std::memory_order_acquire) && mRootGroup && mRootGroup->mTopLevelIAS;
+}
+
+std::string
+MetalGPUAccelerator::findNativeObstacle() const
+{
+    if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
+    if (mHasMotionBlur) return "motion blur";
+    const auto check = [](const MetalGPUPrimitiveGroup* group) -> std::string {
+        if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
+        for (const auto* custom : group->mCustomPrimitives) {
+            return custom->mVolume ? "volumes" : "points, spheres or boxes";
+        }
+        if (group->mHasVdb) return "volumes";
+        for (const auto* instance : group->mInstances) {
+            if (instance->mInstance->getAttributes()) return "instances with their own values";
+        }
+        return {};
+    };
+    std::string obstacle = check(mRootGroup);
+    for (const auto& entry : mSharedGroups) {
+        if (obstacle.empty()) obstacle = check(entry.second);
+    }
+    return obstacle;
+}
+
+std::vector<MetalGPUAccelerator::NativeMesh>
+MetalGPUAccelerator::getNativeMeshes() const
+{
+    std::vector<NativeMesh> meshes;
+    const HitGroupRecord* records = mHitGroupRecordBuf.cpu_ptr();
+    const auto add = [&](const MetalGPUPrimitiveGroup* group) {
+        for (size_t i = 0; i < group->mTriMeshes.size(); ++i) {
+            const uint32_t record = group->mAccelStructBaseID + i;
+            const MetalGPUTriMesh& mesh = *group->mTriMeshes[i];
+            meshes.push_back({record, uint32_t(mesh.mIndices.count() / 3), &records[record].mData,
+                              mesh.mAssignmentIds.cpu_ptr(), mesh.mIndices.cpu_ptr(),
+                              reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr())});
+        }
+    };
+    add(mRootGroup);
+    for (const auto& entry : mSharedGroups) add(entry.second);
+    return meshes;
 }
 
 bool

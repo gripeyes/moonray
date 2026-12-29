@@ -32,7 +32,7 @@ MetalGPUCurve::getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const
 {
     aabbs->resize(mHostIndices.size());
 
-    int cpPerCurve = (mBasis == LINEAR) ? 2 : 4;
+    int cpPerCurve = (mBasis == CURVE_LINEAR) ? 2 : 4;
 
     for (size_t i = 0; i < mHostIndices.size(); i++) {
         OptixAabb &bb = (*aabbs)[i];
@@ -54,11 +54,11 @@ int
 MetalGPUCurve::getFuncTableOffset() const
 {
     switch (mBasis) {
-    case BEZIER:
+    case CURVE_BEZIER:
         return 2;
-    case BSPLINE:
+    case CURVE_BSPLINE:
         return 3;
-    case LINEAR:
+    case CURVE_LINEAR:
         return 4;
     }
 }

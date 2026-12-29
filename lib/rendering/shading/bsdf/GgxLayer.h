@@ -7,9 +7,13 @@
 // Low bits store unit weight. High bits store the unweighted compensation
 // integrated at zero Fresnel weight on 512 cosine midpoints. Reflection is
 // affine in Fresnel weight, so one fetch supplies both endpoints.
-#ifdef ISPC
+#if defined(ISPC)
 #define GGX_MATH(f) f
 static const uniform unsigned int32 sGgxEnergy[] = {
+#elif defined(__METAL_VERSION__)
+namespace moonray { namespace shading {
+#define GGX_MATH(f) metal::f
+constant constexpr unsigned int sGgxEnergy[] = {
 #else
 #include <algorithm>
 #include <cmath>

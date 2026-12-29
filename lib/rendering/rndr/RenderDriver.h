@@ -528,6 +528,11 @@ private:
     static bool         progressiveRenderFrame(RenderDriver *driver,
                                                const FrameState &fs);
 
+#if MOONRAY_USE_METAL
+    enum class NativeResult { UNSUPPORTED, DONE, CANCELED };
+    static NativeResult nativeRenderFrame(RenderDriver *driver, const FrameState &fs);
+#endif
+
     // No cancelation control for realtime render
     static void realtimeRenderFrame(RenderDriver *driver, const FrameState &fs);
 

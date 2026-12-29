@@ -189,7 +189,16 @@ RenderDriver::renderFrame(RenderDriver *driver, const FrameState &fs)
 
     bool canceled = false;
 
-    switch(fs.mRenderMode) {
+    bool rendered = false;
+#if MOONRAY_USE_METAL
+    if (fs.mNative) {
+        const NativeResult result = nativeRenderFrame(driver, fs);
+        rendered = result != NativeResult::UNSUPPORTED;
+        canceled = result == NativeResult::CANCELED;
+    }
+#endif
+
+    if (!rendered) switch(fs.mRenderMode) {
     case RenderMode::BATCH:
         canceled = !batchRenderFrame(driver, fs);
         break;

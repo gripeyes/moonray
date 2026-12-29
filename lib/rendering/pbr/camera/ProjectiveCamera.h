@@ -25,6 +25,9 @@ namespace pbr {
 class ProjectiveCamera : public Camera
 {
 public:
+    float getDofFocusDistance() const { return mDofFocusDistance; }
+    float getDofLensRadius() const { return mDofLensRadius; }
+
     explicit ProjectiveCamera(const scene_rdl2::rdl2::Camera* rdlCamera);
 
     scene_rdl2::math::Mat4f computeCamera2Screen(float time) const;
@@ -41,7 +44,6 @@ protected:
     /// Render transform.
     void updateImpl(const scene_rdl2::math::Mat4d &world2render) override;
 
-    float getDofFocusDistance() const { return mDofFocusDistance; }
     std::array<float, 4> getWindow() const { return mWindow; };
     std::array<float, 4> getRenderRegion() const { return mRenderRegion; };
 

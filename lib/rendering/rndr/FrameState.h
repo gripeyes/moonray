@@ -69,6 +69,7 @@ struct FrameState : public pbr::FrameState
     double                  mFrameStartTime;
 
     RenderContext          *mRenderContext;
+    class NativeRenderer   *mNative;    // null unless native Metal is wanted
 
     float mCheckpointInterval;  // minute
     // pixel sample delta count for UNIFORM sampling.

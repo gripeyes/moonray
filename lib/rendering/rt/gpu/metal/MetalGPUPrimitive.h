@@ -170,7 +170,7 @@ public:
     void freeHostMemory() override;
 
     unsigned int mSegmentsPerCurve;
-    unsigned int mBasis;  // BEZIER, BSPLINE, LINEAR
+    unsigned int mBasis;  // CURVE_BEZIER, CURVE_BSPLINE, CURVE_LINEAR
 
     // Number of motion samples for motion blur.  1 = no motion blur.
     int mMotionSamplesCount;

@@ -28,7 +28,6 @@ public:
         applyOffset(dataSize, data);
     }
 
-protected:
     float getDesiredFootprint() const { return mFootprint; }
 
 private:

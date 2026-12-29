@@ -77,6 +77,8 @@ void initGlobalDriver(const RenderOptions &initOptions, bool hostOwnsTbb = false
 /// global dtor stage (make sure nothing else is holding a ref to it).
 void cleanUpGlobalDriver();
 
+class NativeRenderer;
+
 /**
  * The RenderContext is the top level access point to rendering services
  * provided by the MOONRAY renderer. To do rendering, you create a RenderContext.
@@ -695,6 +697,9 @@ private:
     /// structures for ray intersection queries.
     /// !!! Make sure this object is deleted before mSceneContext.
     std::unique_ptr<rt::GeometryManager> mGeometryManager;
+
+    // Whole light paths on the GPU, while that is wanted. Null without Metal.
+    mutable std::shared_ptr<NativeRenderer> mNative;
 
     // The RDL scene data lives in the SceneContext.
     std::unique_ptr<scene_rdl2::rdl2::SceneContext> mSceneContext;

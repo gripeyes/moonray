@@ -757,6 +757,8 @@ RenderOptions::setDesiredExecutionMode(const std::string &execMode)
         mode = mcrt_common::ExecutionMode::SCALAR;
     } else if (execMode == "xpu") {
         mode = mcrt_common::ExecutionMode::XPU;
+    } else if (execMode == "metal") {
+        mode = mcrt_common::ExecutionMode::METAL;
     } else {
         std::stringstream errMsg;
         errMsg << "Unexpected string passed to setDesiredExecutionMode(): '" << execMode << "'!";
@@ -898,6 +900,7 @@ RenderOptions::show() const
         case mcrt_common::ExecutionMode::VECTORIZED : return "VECTORIZED";
         case mcrt_common::ExecutionMode::SCALAR : return "SCALAR";
         case mcrt_common::ExecutionMode::XPU : return "XPU";
+        case mcrt_common::ExecutionMode::METAL : return "METAL";
         default : break;
         }
         return "?";

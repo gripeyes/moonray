@@ -568,6 +568,7 @@ RenderStats::logRenderOptions(const RenderOptions& options, std::ostream& outs, 
     case mcrt_common::ExecutionMode::VECTORIZED: desiredExecutionMode = "VECTORIZED";    break;
     case mcrt_common::ExecutionMode::SCALAR:     desiredExecutionMode = "SCALAR";        break;
     case mcrt_common::ExecutionMode::XPU:        desiredExecutionMode = "XPU";           break;
+    case mcrt_common::ExecutionMode::METAL:      desiredExecutionMode = "METAL";         break;
     default:
         MNRY_ASSERT(0);
     }

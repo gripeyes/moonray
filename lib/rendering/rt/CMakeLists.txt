@@ -70,6 +70,9 @@ if (MOONRAY_USE_METAL)
         # CMake's METAL language needs Xcode. Other generators call the compiler.
         set(metalLibFile ${CMAKE_CURRENT_BINARY_DIR}/default.metallib)
         file(GLOB metalHeaders CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/metal/*.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/gpu/metal/native/*.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/Eon.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/GgxLayer.h
              ${CMAKE_CURRENT_SOURCE_DIR}/gpu/*.h)
         add_custom_command(
             OUTPUT ${metalLibFile}

@@ -184,6 +184,8 @@ public:
                  const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
                  std::vector<std::string>& warnings, std::string* error);
     void setOcclusionPeer(const EmbreeAccelerator* peer);
+    // For the native renderer, which traces from its own kernels
+    const MetalGPUAccelerator* metal() const { return mImpl.get(); }
 #endif
 
     void* instanceIdToInstancePtr(unsigned int instanceId) const;

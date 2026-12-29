@@ -58,8 +58,19 @@ target_sources(${component}
         TileWorkQueue.cc
         TileWorkQueueRuntimeVerify.cc
 )
+if (MOONRAY_USE_METAL)
+    target_sources(${component}
+        PRIVATE
+            RenderFrameNative.cc
+            native/NativeRenderer.mm
+            native/NativeScene.cc
+    )
+    target_compile_definitions(${component} PRIVATE MOONRAY_USE_METAL=1)
+    target_link_libraries(${component} PUBLIC Metal::Metal)
+endif()
+
 set(MOONRAY_EXEC_MODE_DEFAULT "AUTO" CACHE STRING "MoonRay's default execution mode")
-set_property(CACHE MOONRAY_EXEC_MODE_DEFAULT PROPERTY STRINGS AUTO SCALAR VECTORIZED XPU)
+set_property(CACHE MOONRAY_EXEC_MODE_DEFAULT PROPERTY STRINGS AUTO SCALAR VECTORIZED XPU METAL)
 
 set_property(
     SOURCE RenderOptions.cc

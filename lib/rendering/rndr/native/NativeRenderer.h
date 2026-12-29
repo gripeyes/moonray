@@ -1,0 +1,49 @@
+// Copyright 2026 DreamWorks Animation LLC
+// SPDX-License-Identifier: Apache-2.0
+
+/// @file NativeRenderer.h
+/// Renders with whole light paths on the GPU: camera rays, intersection,
+/// textures, materials, lights and the picture itself.
+
+#pragma once
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace moonray {
+namespace rndr {
+
+class Film;
+struct FrameState;
+
+class NativeRenderer
+{
+public:
+    NativeRenderer();
+    ~NativeRenderer();
+
+    /// Hands the scene to the GPU, only what changed. False when this frame has
+    /// to run in XPU mode, and then getObstacle() says why.
+    bool begin(const FrameState& fs, const std::function<bool()>& cancelled);
+
+    /// A pixel to render and the samples it already has
+    struct Pixel { unsigned x, y, samples; };
+
+    /// Adds samples to pixels and puts them in the film. False when cancelled
+    /// or the GPU failed. A failed pass leaves the film as it was.
+    bool renderPass(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
+                    const std::function<bool()>& cancelled);
+
+    const std::string& getObstacle() const;
+    bool hasFailed() const;
+    std::string getSummary() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> mImpl;
+};
+
+} // namespace rndr
+} // namespace moonray
