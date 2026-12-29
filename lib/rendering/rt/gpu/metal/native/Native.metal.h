@@ -246,7 +246,12 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
     if (hit.assignment < 0 || frame.assignments[hit.assignment].material < 0) return 1.f;
     const device Material& material = frame.materials[frame.assignments[hit.assignment].material];
     if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
-    const float presence = saturate(average(evaluate(frame, tiles, material.presence, graphContext(hit))));
+    float presence = saturate(average(evaluate(frame, tiles, material.presence, graphContext(hit))));
+    if (kAdjust && material.adjustment) {
+        const device Adjustment& a = frame.adjustments[material.adjustment - 1];
+        const float amount = saturate(average(evaluate(frame, tiles, a.amount, graphContext(hit))));
+        presence = saturate(adjustmentPair(frame, hit, a.presence, float2(presence), amount, false).x);
+    }
     return material.presenceThreshold > 0.f ? (presence >= material.presenceThreshold ? 1.f : 0.f) : presence;
 }
 

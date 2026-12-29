@@ -1376,6 +1376,70 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     MaterialReader read(*this, object);
     const std::string& type = object->getSceneClass().getName();
+    if (type == "DwaAdjustMaterial") {
+        int& index = mMaterialIndices[object];
+        index = -1;
+        const auto* child = read.get<rdl2::SceneObject*>("input_material", nullptr);
+        const int source = child && (child->getType() & rdl2::INTERFACE_DWABASELAYERABLE)
+            ? addMaterial(child->asA<rdl2::Material>()) : -1;
+        if (source < 0) {
+            refuse("invalid or cyclic DwaAdjust input");
+            return -1;
+        }
+        auto adjusted = mMaterials[source];
+        if (adjusted.backMaterial || adjusted.adjustment || adjusted.layers >= 0 ||
+            adjusted.metalFilm >= 0 || adjusted.dielectricFilm >= 0 || adjusted.conductorFilm >= 0 ||
+            (adjusted.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
+            refuse("DwaAdjust with sides, nested adjustments, physical layers, film, SSS or coat darkening");
+            return -1;
+        }
+        const int thin = read.get<rdl2::Int>("thin_geometry", 0);
+        const int caustic = read.get<rdl2::Int>("casts_caustics", 0);
+        if (thin == 1) adjusted.flags |= native::MATERIAL_THIN;
+        if (thin == 2) adjusted.flags &= ~native::MATERIAL_THIN;
+        if (caustic == 1) adjusted.flags &= ~native::MATERIAL_NO_CAUSTICS;
+        if (caustic == 2) adjusted.flags |= native::MATERIAL_NO_CAUSTICS;
+        if (read.get<rdl2::Bool>("on", true)) {
+            native::Adjustment a = {};
+            a.amount = read.scalar("mix", 1.f);
+            a.emissionMode = read.get<rdl2::Int>("emission_mode", 0);
+            a.emission = a.emissionMode ? read.color("emission", sWhite) : MaterialReader::constant(0.f);
+            a.disableSpecular = read.get<rdl2::Bool>("disable_specular", false);
+            a.disableCoat = a.disableSpecular || read.get<rdl2::Bool>("disable_clearcoat", false);
+            a.disableDiffuse = read.get<rdl2::Bool>("disable_diffuse", false);
+            auto key = [](const char* name) { return shading::TypedAttributeKey<float>(name).getIndex(); };
+            auto fields = [&](int* out, const char* enable, std::initializer_list<const char*> names) {
+                const bool on = read.get<rdl2::Bool>(enable, true);
+                for (auto name : names) *out++ = on ? key(name) : -1;
+            };
+            fields(a.specular, "adjust_specular", {"specular_set","specular_set_blend","specular_mult"});
+            fields(a.roughness, "adjust_roughness", {"roughness_set","roughness_set_blend","roughness_mult",
+                "roughness_remap_in_min","roughness_remap_in_max","roughness_remap_out_min","roughness_remap_out_max"});
+            fields(a.presence, "adjust_presence", {"presence_set","presence_set_blend","presence_mult"});
+            fields(a.color, "adjust_color", {"color_hue_shift","color_saturation","color_gain"});
+            a.color[3] = a.color[0] < 0 ? -1 : shading::TypedAttributeKey<Color>("color_gain").getIndex();
+            // specular_set can enable an initially absent outer lobe.
+            // Match DwaBase's initialized parameters and retain its uniform
+            // model even when no other assignment uses a clearcoat.
+            if (a.specular[0] >= 0 && !(adjusted.flags & native::MATERIAL_LAYERED_COAT)) {
+                const MaterialReader base(*this, child);
+                adjusted.flags |= native::MATERIAL_LAYERED_COAT;
+                if (base.get<rdl2::Bool>("clearcoat_bending", true)) adjusted.flags |= native::MATERIAL_BENDING_COAT;
+                if (base.get<rdl2::Int>("clearcoat_model", 1) != 1) adjusted.flags |= native::MATERIAL_BECKMANN_COAT;
+            }
+            if (a.presence[0] >= 0) {
+                adjusted.flags |= native::MATERIAL_PRESENCE;
+                const auto& vars = object->getSceneClass().getSceneContext()->getSceneVariables();
+                mFrame.maxPresence = max(vars.get(rdl2::SceneVariables::sMaxPresenceDepth), 1);
+            }
+            mAdjustments.push_back(a);
+            adjusted.adjustment = mAdjustments.size();
+        }
+        adjusted.correctionSource = source + 1;
+        index = mMaterials.size();
+        mMaterials.push_back(adjusted);
+        return index;
+    }
     if (type == "DwaColorCorrectMaterial") {
         int& index = mMaterialIndices[object];
         index = -1;
@@ -2391,6 +2455,22 @@ NativeScene::addLayers(const FrameState& fs)
         }
         op.colorA = inserted.first->second;
     }
+    auto resolve = [&](int& key, uint32_t width = 1) {
+        if (key < 0) return;
+        const auto slot = offsets.emplace(key, attributeFloats);
+        if (slot.second) {
+            mAttributeKeys.push_back(key);
+            mAttributeMissing.push_back(pos_inf);
+            attributeFloats += width;
+        }
+        key = slot.first->second;
+    };
+    for (auto& a : mAdjustments) {
+        for (auto& i : a.specular) resolve(i);
+        for (auto& i : a.roughness) resolve(i);
+        for (auto& i : a.presence) resolve(i);
+        for (int j = 0; j < 4; ++j) resolve(a.color[j], j == 3 ? 3 : 1);
+    }
     mFrame.motionOutput = motion;
     if (motion) {
         if (mFrame.shutterDuration == 0.f) refuse("motion vectors with a zero shutter interval");
@@ -2675,6 +2755,7 @@ NativeScene::features() const
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
+    if (!mAdjustments.empty()) features |= native::FEATURE_ADJUST;
     if (!mCorrections.empty()) features |= native::FEATURE_COLOR_CORRECTION;
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
     if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {
@@ -2691,7 +2772,8 @@ NativeScene::features() const
         }
         if (m.diffuseLightSet || m.specularLightSet) features |= native::FEATURE_LOBE_LIGHT_SETS;
         if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;
-        if (used(m.coat)) features |= native::FEATURE_COAT;
+        if (used(m.coat) || (m.adjustment && mAdjustments[m.adjustment - 1].specular[0] >= 0))
+            features |= native::FEATURE_COAT;
         if (m.flags & native::MATERIAL_COAT_RETURNS) features |= native::FEATURE_COAT_RETURNS;
         if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
         if (m.fuzzStructure) features |= native::FEATURE_FLAKES;
