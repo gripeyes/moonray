@@ -508,6 +508,7 @@ struct Frame
     uint maxSubsurface;         // walks in one path
     uint lightPathTable;        // place in lightLists
     uint lightPathRow;
+    uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

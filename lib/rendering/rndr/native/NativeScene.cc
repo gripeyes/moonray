@@ -1937,7 +1937,9 @@ NativeScene::addLayers(const FrameState& fs)
             if (layer.filter != native::FILTER_SUM || layer.channels > 3) {
                 refuse("an unusual pixel filter on a light path output");
             }
-            if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unoccluded light path outputs");
+            if (entry.lpePrefixFlags() == AovSchema::sLpePrefixUnoccluded) {
+                if (layer.attribute < 32) mFrame.unoccludedMask |= 1u << layer.attribute;
+            } else if (entry.lpePrefixFlags() != AovSchema::sLpePrefixNone) refuse("unknown light path prefix");
         } else {
             refuse("visibility render outputs");
         }
