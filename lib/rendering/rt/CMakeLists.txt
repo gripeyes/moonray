@@ -71,6 +71,14 @@ if (MOONRAY_USE_METAL)
         set(metalLibFile ${CMAKE_CURRENT_BINARY_DIR}/default.metallib)
         file(GLOB metalHeaders CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/gpu/metal/*.h
              ${CMAKE_CURRENT_SOURCE_DIR}/gpu/metal/native/*.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/IesLookup.hh
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/CoatEscape.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/PigmentCoat.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/Microflake.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/DirectionalRoughness.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/LayeredTransport.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/LtcSheen.h
+             ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/VmfDiffuse.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/Eon.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/GgxLayer.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/AreaShaping.hh

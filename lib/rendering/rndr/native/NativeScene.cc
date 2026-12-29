@@ -1249,7 +1249,12 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.fuzzRoughness = read.scalar("fuzz_roughness", .25f);
             if (read.get<rdl2::Bool>("use_ltc_sheen", false)) m.flags |= native::MATERIAL_LTC_FUZZ;
             if (read.get<rdl2::Bool>("use_absorbing_fuzz_fibers", false)) m.flags |= native::MATERIAL_ABSORBING_FUZZ;
-            read.requireOff("fuzz_structure", "fuzz made of flakes or threads");
+            m.fuzzStructure = read.get<rdl2::Int>("fuzz_structure", 0);
+            if (m.fuzzStructure > 2) refuse("unknown fuzz structure");
+            if (m.fuzzStructure) {
+                m.fuzzDensity = read.scalar("fuzz_density", 1.f);
+                m.fuzzThreadAngle = read.scalar("fuzz_thread_angle", 0.f);
+            }
             normalMap(m.fuzzNormal, "fuzz_normal", "fuzz_normal_dial", native::MATERIAL_FUZZ_NORMAL);
         }
 
@@ -1263,16 +1268,19 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_LAYERED_COAT;
             if (read.get<rdl2::Bool>("clearcoat_bending", true)) m.flags |= native::MATERIAL_BENDING_COAT;
             if (read.get<rdl2::Int>("clearcoat_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN_COAT;
-            read.requireOff("clearcoat_darkening", "clearcoat darkening");
-            read.requireOff("clearcoat_roughening", "clearcoat roughening");
-            read.requireOff("clearcoat_internal_reflections", "reflections inside the clearcoat");
+            if (read.get<rdl2::Bool>("clearcoat_darkening", false)) m.flags |= native::MATERIAL_COAT_DARKEN;
+            if (read.get<rdl2::Bool>("clearcoat_roughening", false)) m.flags |= native::MATERIAL_COAT_ROUGHEN;
+            if (read.get<rdl2::Bool>("clearcoat_internal_reflections", false)) m.flags |= native::MATERIAL_COAT_RETURNS;
             if (read.get<rdl2::Bool>("use_independent_clearcoat_normal", false)) {
                 normalMap(m.coatNormal, "independent_clearcoat_normal", "clearcoat_normal_dial",
                           native::MATERIAL_COAT_NORMAL);
             }
         }
         read.requireOff("show_glitter", "glitter");
-        read.requireOff("polished_pigment", "polished pigment");
+        if (dwaBase && coat && read.get<rdl2::Bool>("polished_pigment", false) &&
+            !(m.flags & native::MATERIAL_COAT_DARKEN) && !read.get<rdl2::Bool>("prevent_light_culling", false)) {
+            m.flags |= native::MATERIAL_PIGMENT;
+        }
         read.requireOff("microfacet_normals", "microfacet normals");
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
         m.filmTarget = read.get<rdl2::Int>("film_target", 0);
@@ -2127,6 +2135,7 @@ NativeScene::features() const
         if (m.diffuseLightSet || m.specularLightSet) features |= native::FEATURE_LOBE_LIGHT_SETS;
         if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;
         if (used(m.coat)) features |= native::FEATURE_COAT;
+        if (m.flags & native::MATERIAL_COAT_RETURNS) features |= native::FEATURE_COAT_RETURNS;
         if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
         if (m.fuzzStructure) features |= native::FEATURE_FLAKES;
         if (m.flags & native::MATERIAL_PIGMENT) features |= native::FEATURE_PIGMENT;

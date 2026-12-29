@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "../../../../shading/bsdf/CoatEscape.h"
+#include "../../../../shading/bsdf/PigmentCoat.h"
 #include "../../../../shading/bsdf/DirectionalRoughness.h"
 #include "../../../../shading/bsdf/Eon.h"
 #include "../../../../shading/bsdf/GgxLayer.h"
@@ -579,7 +581,10 @@ inline float velvetAlbedo(const device Frame& frame, float c, float roughness)
 
 constant bool kLayered = kFeatures & FEATURE_LAYERS;
 constant bool kGlass = kFeatures & FEATURE_GLASS;
+constant bool kCoatReturns = kFeatures & FEATURE_COAT_RETURNS;
 constant bool kCoat = kFeatures & FEATURE_COAT;
+constant bool kPigment = kFeatures & FEATURE_PIGMENT;
+constant bool kFlakes = kFeatures & FEATURE_FLAKES;
 constant bool kFuzz = kFeatures & FEATURE_FUZZ;
 constant bool kWalk = kFeatures & FEATURE_WALK;
 constant bool kTranslucent = kFeatures & FEATURE_TRANSLUCENCY;
@@ -594,7 +599,8 @@ enum LobeKind : uint
 {
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
-    LOBE_LAMBERT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
+    LOBE_FLAKES, LOBE_THREADS, LOBE_RETURN, LOBE_POLISHED_MIRROR,
+    LOBE_LAMBERT, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
     LOBE_LAYERS                         // what comes out of the physical layers
 };
 
@@ -639,7 +645,7 @@ struct Lobe
     uint event() const thread
     {
         return (transmits() ? LIGHT_PATH_BELOW : 0) +
-               (diffuse() ? LIGHT_PATH_DIFFUSE : roughness < kLightEpsilon ? LIGHT_PATH_MIRROR : LIGHT_PATH_GLOSSY);
+               (diffuse() ? LIGHT_PATH_DIFFUSE : kind != LOBE_FLAKES && kind != LOBE_THREADS && roughness < kLightEpsilon ? LIGHT_PATH_MIRROR : LIGHT_PATH_GLOSSY);
     }
     // The ray mask of what it sends out
     uint mask() const thread { return (diffuse() ? 1u << 2 : 1u << 4) << uint(transmits()); }
@@ -658,6 +664,7 @@ struct Coat
     float thickness;
     float weight;
     float3 through;     // of the view direction
+    bool returns;
     float exit;         // Fresnel reflection of the view direction from inside
     float cosine;       // of the bent view direction
     float3 wo;          // bent
@@ -742,6 +749,7 @@ inline float3 adaptNormal(float3 n, float3 ng, float3 wo)
 inline float3 lobeFresnel(thread const Lobe& lobe, float c)
 {
     if (kSurfaceExtras && lobe.film) return filmFresnel(lobe.film, lobe.filmBlend, c);
+    if (kCoatReturns && lobe.kind == LOBE_RETURN) return 1.f;
     return lobe.kind == LOBE_CONDUCTOR ? conductorFresnel(c, lobe.color, lobe.k)
                                        : float3(dielectricFresnel(c, lobe.ratio));
 }
@@ -823,10 +831,45 @@ inline shading::LtVec layerLocal(Basis basis, float3 v)
     return shading::ltVec(l.x, l.y, l.z);
 }
 
+// FabricVelvetBsdfLobe packs its SGGX density in alphaV, the probability of
+// single scattering in reflected, and the multiple-scattering colour in k.
+inline bool structured(thread const Lobe& lobe)
+{
+    return kFlakes && (lobe.kind == LOBE_FLAKES || lobe.kind == LOBE_THREADS);
+}
+
+inline Basis flakeBasis(thread const Lobe& lobe)
+{
+    return {lobe.tangent, cross(lobe.normal, lobe.tangent), lobe.normal};
+}
+
+inline shading::Microflake flakeModel(thread const Lobe& lobe)
+{
+    const bool threads = lobe.kind == LOBE_THREADS;
+    shading::Microflake model;
+    shading::microflakeInit(model, threads, threads ? 1.f : 0.f, 0.f, threads ? 0.f : 1.f,
+                            lobe.roughness, lobe.alphaV);
+    return model;
+}
+
+// Store each band's depth, gain and escape in the diffuse lobe's unused
+// tangent, k and average fields, keeping the quadrature out of the light loop.
+inline float3 pigmentColor(thread const Lobe& lobe, float mu, float z, bool integrated)
+{
+    const auto view = shading::coatRay(lobe.ratio, mu), light = shading::coatRay(lobe.ratio, z);
+    float3 result;
+    for (int c = 0; c < 3; ++c) {
+        const shading::PigmentBand band = {lobe.tangent[c], lobe.k[c], lobe.average[c]};
+        result[c] = shading::pigmentResponse(band, lobe.color[c], lobe.reflected, view, light, integrated);
+    }
+    return result;
+}
+
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wo, float3 wi, thread float& pdf)
 {
     pdf = 0.f;
+    if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
     const float3 n = lobe.normal;
@@ -837,6 +880,15 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         return lobe.color * lobe.weight * (lobe.under * pdf);
     }
     if (ci <= 0.f || (co <= 0.f && lobe.kind != LOBE_LAMBERT)) return 0.f;
+    if (structured(lobe)) {
+        const Basis basis = flakeBasis(lobe);
+        const float3 o = basis.toLocal(wo), i = basis.toLocal(wi);
+        const auto model = flakeModel(lobe);
+        float density;
+        const float f = shading::microflakeEval(model, o.x, o.y, o.z, i.x, i.y, i.z, density);
+        pdf = mix(ci * kInvPi, density, lobe.reflected);
+        return (lobe.color * f + lobe.k * kInvPi) * ci * lobe.weight * lobe.under;
+    }
     if (kFuzz && lobe.kind == LOBE_VELVET) {
         const float3 sum = wo + wi;
         if (dot(sum, sum) < 1e-12f) return 0.f;
@@ -858,6 +910,10 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         pdf = shading::ltPdf(surface.layers, o, i);
         const shading::LtColor f = shading::ltReflection(surface.layers, o, i);
         return float3(f.r, f.g, f.b) * fix;
+    }
+    if (kPigment && lobe.kind == LOBE_PIGMENT) {
+        pdf = ci * kInvPi;
+        return pigmentColor(lobe, co, ci, false) * lobe.weight * lobe.under * (fix * pdf);
     }
     if (lobe.kind == LOBE_LAMBERT) {
         pdf = ci * kInvPi;
@@ -944,6 +1000,49 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
 
 inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo);
 
+// Match UnderClearcoatBsdfLobe and LobeAttenuator. Only glossy reflection
+// can return from a denser bending coat. Diffuse retains the old attenuator.
+inline bool hasReturns(thread const Coat& coat, thread const Lobe& lobe)
+{
+    return kCoatReturns && coat.returns && coat.ratio < 1.f && lobe.roughness > 0.f &&
+           (lobe.kind == LOBE_DIELECTRIC || lobe.kind == LOBE_CONDUCTOR);
+}
+
+inline float3 coatReturned(thread const Surface& surface, thread const Lobe& lobe, thread float& probability)
+{
+    thread const Coat& coat = surface.coat;
+    const auto escape = shading::coatEscape(dot(coat.normal, surface.wo), lobe.roughness, 1.f / coat.ratio);
+    // CookTorranceBsdfLobe::albedo is scale times Fresnel. The extra
+    // sampling weight for broad lobes must never enter the return series.
+    const float3 a = lobeFresnel(lobe, saturate(dot(lobe.normal, coat.wo))) * lobe.weight * lobe.under;
+    const float3 again = a * coatAbsorption(coat, .7071f, .7071f);
+    const float3 late = a * again * ((1.f - escape.mFirst) * escape.mLater) /
+                        max(1.f - again * (1.f - escape.mLater), .01f);
+    const float total = luma(late) + luma(a) * escape.mFirst;
+    probability = total > 0.f ? luma(late) / total : 0.f;
+    return late;
+}
+
+inline float3 returnView(thread const Surface& surface)
+{
+    const float3 n = surface.coat.normal;
+    const float c = dot(n, surface.wo);
+    return c < .35f ? normalize(.35f * n + sqrt(1.f - .35f * .35f) * normalize(surface.wo - c * n)) : surface.wo;
+}
+
+inline Lobe returnLobe(const device Frame& frame, thread const Lobe& base)
+{
+    Lobe late = {};
+    late.kind = LOBE_RETURN;
+    late.normal = base.normal;
+    late.roughness = base.roughness * (2.f - base.roughness);
+    late.alpha = max(.001f, square(late.roughness));
+    late.weight = late.average = float3(1.f);
+    late.under = 1.f;
+    late.oneMinusAverage = reflectionOneMinusAverage(frame.tables + TABLE_GGX, late.roughness);
+    return late;
+}
+
 // The cosine is included
 inline float3 evalLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wi, thread float& pdf)
@@ -963,6 +1062,16 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
     }
     float3 f = evalBare(frame, surface, lobe, coat.wo, -inside, pdf);
     const float3 passed = coatAbsorption(coat, coat.cosine, bent);
+    if (hasReturns(coat, lobe)) {
+        const float jacobian = ci / max(bent, .01f) * square(coat.ratio);
+        float probability, latePdf = 0.f;
+        const float3 late = coatReturned(surface, lobe, probability);
+        const Lobe broad = returnLobe(frame, lobe);
+        const float3 back = evalBare(frame, surface, broad, returnView(surface), wi, latePdf);
+        pdf = mix(pdf * jacobian, latePdf, probability);
+        return (f * (1.f - dielectricFresnel(bent, 1.f / coat.ratio)) * jacobian + back * late) *
+               coat.through * passed;
+    }
     f *= coat.through * passed * (1.f - coat.exit) / max(1.f - passed * coat.exit * lobeAlbedo(lobe, coat.wo), .01f);
     const float jacobian = ci / max(bent, .01f) * (lobe.diffuse() ? 1.f : coat.ratio * coat.ratio);
     pdf *= jacobian;
@@ -973,7 +1082,21 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
-    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
+    if (structured(lobe)) {
+        const Basis axes = flakeBasis(lobe);
+        if (u.x < lobe.reflected) {
+            const float3 o = axes.toLocal(wo);
+            const auto model = flakeModel(lobe);
+            float x, y, z;
+            shading::microflakeSample(model, o.x, o.y, o.z, u.x / lobe.reflected, u.y, x, y, z);
+            return axes.toGlobal(float3(x, y, z));
+        }
+        if (lobe.reflected >= 1.f) return 0.f;
+        const float2 disk = toDisk(float2((u.x - lobe.reflected) / (1.f - lobe.reflected), u.y));
+        return axes.toGlobal(float3(disk, sqrt(max(0.f, 1.f - dot(disk, disk)))));
+    }
+    if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return reflect(-wo, n);
+    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
         const float2 p = toDisk(u);
         const float z = sqrt(max(0.f, 1.f - dot(p, p)));
         return basis.toGlobal(float3(p, lobe.kind == LOBE_TRANSLUCENT ? -z : z));
@@ -1063,12 +1186,25 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
     }
     thread const Coat& coat = surface.coat;
     if (!kCoat || !(lobe.flags & LOBE_COATED) || coat.ratio == 1.f) return sampleBare(lobe, surface.wo, u);
+    const bool returns = hasReturns(coat, lobe);
+    if (returns) {
+        if (coat.cosine <= 0.f) return 0.f;
+        float probability;
+        coatReturned(surface, lobe, probability);
+        if (u.x < probability) {
+            const Lobe broad = returnLobe(frame, lobe);
+            return sampleBare(broad, returnView(surface), float2(u.x / probability, u.y));
+        }
+        if (probability >= 1.f) return 0.f;
+        u.x = (u.x - probability) / (1.f - probability);
+    }
     const float3 inside = sampleBare(lobe, coat.wo, u);
     float3 wi;
     float a, b;
     const float c = dot(inside, coat.normal);
     if (coat.cosine <= 0.f || c <= 0.f) return 0.f;
     if (refracted(coat.normal, inside, 1.f / coat.ratio, wi, a, b)) return normalize(-wi);
+    if (returns) return 0.f;
     trapped = true;
     const float3 passed = coatAbsorption(coat, coat.cosine, c);
     const float jacobian = lobe.diffuse() ? 1.f : coat.ratio * coat.ratio;
@@ -1087,6 +1223,9 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
     case LOBE_POROUS:
     case LOBE_LAYERS:
     case LOBE_TRANSLUCENT: return lobe.color * lobe.weight * lobe.under;
+    case LOBE_PIGMENT: return pigmentColor(lobe, c, c, true) * lobe.weight * lobe.under;
+    case LOBE_FLAKES:
+    case LOBE_THREADS: return lobe.average * lobe.weight * lobe.under;
     case LOBE_VELVET:
     case LOBE_SHEEN: return lobe.color * lobe.weight * (lobe.under * lobe.alpha);
     case LOBE_GLASS:
@@ -1379,7 +1518,42 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float3 filmWalkUnder = 1.f;
 
     const float fuzz = !kFuzz || diffuseOnly || !entering ? 0.f : AMOUNT(fuzz);
-    if (kFuzz && fuzz > 0.f) {
+    uint belowFuzz = firstBase;
+    float3 fuzzTransmission = 1.f;
+    if (kFlakes && fuzz > 0.f && material.fuzzStructure) {
+        const bool threads = material.fuzzStructure == 2;
+        Lobe flake = {};
+        flake.kind = threads ? LOBE_THREADS : LOBE_FLAKES;
+        flake.normal = surface.fuzzN;
+        flake.roughness = AMOUNT(fuzzRoughness);
+        flake.alpha = max(.001f, square(flake.roughness));
+        flake.alphaV = max(0.f, average(VALUE(fuzzDensity)));
+        flake.color = saturate(VALUE(fuzzColor));
+        flake.weight = fuzz;
+        flake.under = 1.f;
+        const float angle = average(VALUE(fuzzThreadAngle)) * (kPi / 180.f);
+        const float3 u = surface.tangent;
+        float3 t = cos(angle) * u + sin(angle) * cross(flake.normal, u);
+        t -= flake.normal * dot(t, flake.normal);
+        const float len = dot(t, t);
+        flake.tangent = len > 1e-12f && len < 1e12f ? normalize(t) : basisAround(flake.normal).x;
+        const auto model = flakeModel(flake);
+        float3 o = flakeBasis(flake).toLocal(surface.wo);
+        o.z = max(o.z, .01f);
+        o = normalize(o);
+        const auto view = shading::microflakeResponse(model, threads, flake.roughness, o.x, o.y, o.z);
+        const auto mean = shading::microflakeResponse(model, threads, flake.roughness, .5774f, .5774f, .5774f);
+        const float white = maxOf(flake.color);
+        const float total = shading::microflakeReflectance(view, white);
+        flake.reflected = total > 0.f ? clamp(white * view.single / total, .1f, 1.f) : 1.f;
+        for (int c = 0; c < 3; ++c) {
+            flake.k[c] = shading::microflakeMultiple(view, flake.color[c]);
+            flake.average[c] = shading::microflakeReflectance(view, flake.color[c]);
+            fuzzTransmission[c] = mix(1.f, shading::microflakeBelow(view, mean, flake.color[c]), fuzz);
+        }
+        surface.lobes[surface.count++] = flake;
+        belowFuzz = surface.count;
+    } else if (kFuzz && fuzz > 0.f) {
         const bool ltc = material.flags & MATERIAL_LTC_FUZZ;
         const float given = AMOUNT(fuzzRoughness);
         if (ltc || given > 0.f) {
@@ -1410,9 +1584,46 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float bent = c;                 // cosine of the view direction below the coat
     surface.coat = {};
     surface.coat.ratio = 1.f;
+    surface.coat.returns = kCoatReturns && (flags & MATERIAL_COAT_RETURNS);
     const bool layered = material.flags & MATERIAL_LAYERED_COAT;
     const float coat = !kCoat || diffuseOnly || (layered && !entering) ? 0.f : AMOUNT(coat);
-    if (kCoat && coat > 0.f) {
+    // DwaBase::resolveOuterSpecularParams adds independent crossing slope
+    // variances, before applying the path's roughness floor.
+    float internal = 0.f;
+    if (kCoat && entering && coat > 0.f && (flags & MATERIAL_COAT_DARKEN)) {
+        const float eta = material.coatIor;
+        internal = max(0.f, 1.f - (1.f - square((eta - 1.f) / (eta + 1.f))) / square(eta));
+    }
+    bool polished = false;
+    if (kPigment && (flags & MATERIAL_PIGMENT) && (flags & MATERIAL_BENDING_COAT) && !thin &&
+        entering && coat > 0.f && specular == 0.f && transmission == 0.f && fuzz == 0.f &&
+        AMOUNT(diffuseRoughness) == 0.f && AMOUNT(translucency) == 0.f &&
+        !(flags & MATERIAL_WALK) && !(material.filmTarget == 2 && dielectricFilm)) {
+        const float3 n = surface.coatN;
+        polished = shading::supportsPigmentCoat(material.coatIor, dot(n, surface.wo),
+                     max(AMOUNT(coatRoughness), minRoughness), length_squared(n - surface.n),
+                     length_squared(n - adaptNormal(n, surface.ng, surface.wo)));
+    }
+    if (polished) {
+        // The pigment accounts for both crossings. No ordinary attenuator.
+        if (material.coatIor > 1.f) {
+            Lobe delta = {};
+            delta.kind = LOBE_POLISHED_MIRROR;
+            delta.normal = surface.coatN;
+            delta.ratio = 1.f / material.coatIor;
+            delta.weight = coat;
+            delta.under = 1.f;
+            surface.lobes[surface.count++] = delta;
+        }
+    } else if (kCoat && coat > 0.f) {
+        if (entering && (flags & MATERIAL_COAT_ROUGHEN)) {
+            const float mu = saturate(dot(smooth, surface.wo));
+            const float t = sqrt(max(square(material.coatIor) - 1.f + square(mu), kMapEpsilon));
+            const float width = AMOUNT(coatRoughness) * sqrt(min(.5f * abs(1.f - mu / t), 1.f));
+            const float spread = 2.f * square(square(width));
+            roughness = mix(roughness, sqrt(sqrt(min(1.f, square(square(roughness)) + spread))), coat);
+            secondRoughness = mix(secondRoughness, sqrt(sqrt(min(1.f, square(square(secondRoughness)) + spread))), coat);
+        }
         const float coatRoughness = clamp(AMOUNT(coatRoughness), minRoughness, 1.f);
         lobe.kind = LOBE_DIELECTRIC;
         lobe.film = material.filmTarget == 2 ? dielectricFilm : nullptr;
@@ -1474,8 +1685,11 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float through = 1.f;
     const float metal = specular * metallic;
     if (metal > kLightEpsilon) {
-        const float3 r = clamp(VALUE(metallicColor), 0.f, .999f);
-        const float3 edge = clamp(VALUE(metallicEdgeColor), 0.f, .999f);
+        const float3 metalColor = saturate(VALUE(metallicColor));
+        const float3 dark = internal > 0.f && (!(flags & MATERIAL_BENDING_COAT) || thin)
+            ? mix(float3(1.f), (1.f - internal) / (1.f - metalColor * internal), coat) : float3(1.f);
+        const float3 r = min(metalColor * dark, .999f);
+        const float3 edge = clamp(VALUE(metallicEdgeColor) * dark, 0.f, .999f);
         const float3 root = sqrt(r);
         const float3 eta = edge * (1.f - r) / (1.f + r) + (1.f - edge) * (1.f + root) / (1.f - root);
         lobe.kind = LOBE_CONDUCTOR;
@@ -1560,7 +1774,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 
         const float3 translucent = kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f);
         const float3 stays = 1.f - (material.flags & MATERIAL_COLOR_TRANSLUCENT ? translucent : float3(maxOf(translucent)));
-        const float3 albedo = saturate(VALUE(albedo));
+        float3 albedo = saturate(VALUE(albedo));
+        if (internal > 0.f) albedo *= mix(float3(1.f), (1.f - internal) / (1.f - albedo * internal), coat);
         const float3 distance = kWalk && walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
         lobe = {};
         lobe.normal = surface.n;
@@ -1578,7 +1793,19 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.kind = eon ? LOBE_EON : LOBE_LAMBERT;
             lobe.color = albedo * stays;
             lobe.roughness = eon ? AMOUNT(diffuseRoughness) : 1.f;
-            if (kSurfaceExtras && (material.flags & MATERIAL_POROUS)) {
+            if (polished) {
+                lobe.kind = LOBE_PIGMENT;
+                lobe.ratio = material.coatIor;
+                lobe.reflected = coat;
+                const float thickness = max(0.f, average(VALUE(coatThickness)));
+                const float3 tint = saturate(VALUE(coatColor));
+                for (int c = 0; c < 3; ++c) {
+                    const auto band = shading::pigmentBand(lobe.ratio, albedo[c], tint[c], thickness);
+                    lobe.tangent[c] = band.depth;
+                    lobe.k[c] = band.gain;
+                    lobe.average[c] = band.escape;
+                }
+            } else if (kSurfaceExtras && (material.flags & MATERIAL_POROUS)) {
                 lobe.kind = LOBE_POROUS;
                 shading::VmfDiffuse porous;
                 shading::vmfInit(porous, lobe.roughness);
@@ -1596,6 +1823,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #undef AMOUNT
 #undef VALUE
 
+    if (kFlakes && belowFuzz > firstBase) {
+        for (uint i = belowFuzz; i < surface.count; ++i) surface.lobes[i].under *= fuzzTransmission;
+        surface.scatter.weight *= fuzzTransmission;
+    }
     if (kLayered && material.layers >= 0) {
         if (all(layerTransmission == 0.f)) surface.count = firstBase;
         for (uint i = firstBase; i < surface.count; ++i) surface.lobes[i].under *= layerTransmission;
@@ -1611,7 +1842,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             // retains its specular set even when it exits broadly.
             const bool diffuse = l.kind == LOBE_LAYERS
                 ? surface.layers[LT_METAL] == 0.f
-                : l.diffuse() || l.kind == LOBE_VELVET || l.kind == LOBE_SHEEN;
+                : l.diffuse() || structured(l) || l.kind == LOBE_VELVET || l.kind == LOBE_SHEEN;
             l.lightSet = diffuse ? material.diffuseLightSet : material.specularLightSet;
         }
         l.pick = 0.f;
