@@ -1178,7 +1178,13 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
     if (light.getDistribution() && l.type == native::LIGHT_DISTANT) refuse("an image on " + type);
     if (light.isMb()) refuse("motion blur");
     if (type != "EnvLight") {
-        read.requireOff("ies_file", "photometric lights");
+        // Use the profile parsed and normalized by Light::updateIes. Inactive
+        // or invalid assets have no data, exactly as on the CPU.
+        if (const float* profile = light.getIesData()) {
+            const size_t nv = size_t(profile[0]), nh = size_t(profile[1]);
+            l.ies = mCurves.size() + 1;
+            mCurves.insert(mCurves.end(), profile, profile + 5 + nv + nh + nv * nh);
+        }
         const float spread = clamp(read.get<rdl2::Float>("spread", 1.f), 0.f, 1.f);
         l.tanSpread = scene_rdl2::math::tan(max(spread, sEpsilon) * sHalfPi);
         const bool sphere = l.type == native::LIGHT_SPHERE;
@@ -1204,8 +1210,8 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
     const int sided = read.get<rdl2::Int>("sidedness", 0);
     if (sided == 1) l.flags |= native::LIGHT_REVERSE;
     if (sided == 2) l.flags |= native::LIGHT_TWO_SIDED;
-    if ((l.type == native::LIGHT_SPHERE || l.type == native::LIGHT_CYLINDER) && sided) {
-        refuse("a sphere or cylinder light that shines inwards");
+    if ((l.type == native::LIGHT_SPHERE || l.type == native::LIGHT_CYLINDER) && sided > 1) {
+        refuse("a two-sided sphere or cylinder light");
     }
 
     l.radiance = toNative(light.getRadiance());
@@ -1660,7 +1666,7 @@ NativeScene::features() const
     }
     if (mFilters.size() > 1) features |= native::FEATURE_LIGHT_EXTRAS;
     for (const native::Light& light : mLights) {
-        if (light.type == native::LIGHT_SPOT || light.type == native::LIGHT_CYLINDER ||
+        if (light.ies || light.type == native::LIGHT_SPOT || light.type == native::LIGHT_CYLINDER ||
             (light.flags & (native::LIGHT_SHAPED | native::LIGHT_SPREAD))) features |= native::FEATURE_LIGHT_EXTRAS;
     }
     if (mFrame.lightPathStart) features |= native::FEATURE_LIGHT_PATHS;

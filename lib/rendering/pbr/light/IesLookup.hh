@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
-#ifdef ISPC
+#if defined(__METAL_VERSION__)
+#define IES_TABLE const device float *
+#define IES_INDEX int
+#elif defined(ISPC)
 #define IES_TABLE const uniform float * uniform
 #define IES_INDEX uniform int
 #else
@@ -87,6 +90,6 @@ iesLookup(IES_TABLE data, float x, float y, float z)
 
 #undef IES_TABLE
 #undef IES_INDEX
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
 }}
 #endif

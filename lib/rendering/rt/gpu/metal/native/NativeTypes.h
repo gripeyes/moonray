@@ -260,6 +260,7 @@ struct Light
     int image;                  // tile table index of the emission image
     int distribution;           // first entry in the distribution table
     int imageWidth, imageHeight;
+    uint ies;                   // 1 + LM-63 table offset, or zero
     uint falloff;               // curve of a spot light, as in FalloffCurve
     float focalDistance, focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;

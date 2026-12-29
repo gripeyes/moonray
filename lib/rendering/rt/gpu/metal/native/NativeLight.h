@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../../../../pbr/light/AreaShaping.hh"
+#include "../../../../pbr/light/IesLookup.hh"
 
 namespace moonray {
 namespace native {
@@ -103,12 +104,25 @@ inline float spotFalloff(uint curve, float t)
     }
 }
 
+// Rationalized 1 - cos(theta_max) stays positive for tiny distant emitters.
+inline float sphereCap(float radius2, float distance2)
+{
+    const float s2 = min(1.f, radius2 / distance2);
+    return s2 / (1.f + sqrt(1.f - s2));
+}
+
 // The unshadowed light arriving at p from direction, if the ray meets the light
 inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera)
 {
     LightSample s = {direction, kLightDistance, float3(light.radiance), 0.f};
     const float3 x(light.x), y(light.y), z(light.z);
+    // Evaluate the same angular profile on emitter hits and light samples.
+    // The area / solid-angle proposal stays unchanged in both MIS techniques.
+    if (kLightExtras && light.ies) {
+        s.radiance *= iesLookup(frame.curves + (light.ies - 1), -dot(direction, x),
+                                dot(direction, y), -dot(direction, z));
+    }
     switch (light.type) {
     case LIGHT_RECT:
     case LIGHT_DISK:
@@ -164,10 +178,12 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
         const float half2 = r2 - dot(miss, miss);
         if (half2 < 0.f) return s;
         const bool inside = d2 < r2;
-        const float t = inside ? along + sqrt(half2) : along - sqrt(half2);
+        const bool reverse = light.flags & LIGHT_REVERSE;
+        if (inside && !reverse) return s;
+        const float t = reverse ? along + sqrt(half2) : along - sqrt(half2);
         if (t <= 0.f || t > limit) return s;
         s.distance = t;
-        s.pdf = inside ? .25f * kInvPi : .5f * kInvPi / max(1.f - sqrt(1.f - r2 / d2), 1e-7f);
+        s.pdf = inside ? .25f * kInvPi : .5f * kInvPi / sphereCap(r2, d2);
         if (light.image >= 0) {
             const float3 out = normalize(direction * t - toLight);
             const float3 n(dot(out, x), dot(out, y), dot(out, z));
@@ -178,23 +194,26 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
         return s;
     }
     case LIGHT_CYLINDER: {
-        if (!kLightExtras) break;
+        if (!kLightExtras) return {};
         // Round y. Without an image only the side that can be seen is sampled.
         const float3 toLight = float3(light.position) - p;
         const float up = dot(toLight, y), slope = dot(direction, y);
         const float2 center(dot(toLight, x), dot(toLight, z)), way(dot(direction, x), dot(direction, z));
         const float r = light.halfWidth, a = dot(way, way), b = dot(center, way), d2 = dot(center, center);
+        if (a < 1e-12f) return s;
         const float2 miss = center - way * (b / a);
         const float half2 = square(r) - dot(miss, miss);
-        if (d2 <= square(r) || a < 1e-12f || b <= 0.f || half2 <= 0.f) return s;
-        const float t = b / a - sqrt(half2 / a);
+        const bool reverse = light.flags & LIGHT_REVERSE;
+        if ((!reverse && (d2 <= square(r) || b <= 0.f)) || half2 <= 0.f) return s;
+        const float t = b / a + (reverse ? 1.f : -1.f) * sqrt(half2 / a);
         const float height = t * slope - up;
         if (t <= 0.f || t > limit || abs(height) > light.halfHeight) return s;
         const float2 out = (way * t - center) / r;
-        const float cosine = -dot(way, out);
+        const float cosine = (reverse ? 1.f : -1.f) * dot(way, out);
         if (cosine <= 1e-6f) return s;
         s.distance = t;
-        const float angle = light.image >= 0 ? kPi : acos(min(r / sqrt(d2), 1.f));
+        const float nearAngle = d2 > square(r) ? acos(min(r / sqrt(d2), 1.f)) : 0.f;
+        const float angle = light.image >= 0 ? kPi : (reverse ? kPi - nearAngle : nearAngle);
         s.pdf = t * t / (cosine * 4.f * angle * r * light.halfHeight);
         if (light.image >= 0) {
             const float turn = atan2(out.y, out.x) * (.5f * kInvPi);
@@ -260,18 +279,20 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
         const float3 toLight = float3(light.position) - p;
         const float d2 = dot(toLight, toLight), r2 = square(light.halfHeight);
         const bool inside = d2 < r2;
-        const float lowest = inside ? 2.f : 1.f - sqrt(1.f - r2 / d2);
-        const float c = 1.f - u.x * lowest * .99999f;
-        const float s = sqrt(max(0.f, 1.f - c * c)), phi = 2.f * kPi * u.y;
-        direction = basisAround(normalize(toLight)).toGlobal(float3(s * cos(phi), s * sin(phi), c));
+        if (inside && !(light.flags & LIGHT_REVERSE)) return {};
+        const float q = u.x * (inside ? 2.f : sphereCap(r2, d2));
+        const float c = 1.f - q;
+        const float s = sqrt(q * (2.f - q)), phi = 2.f * kPi * u.y;
+        direction = basisAround(inside ? float3(0, 0, 1) : normalize(toLight)).toGlobal(float3(s * cos(phi), s * sin(phi), c));
         break;
     }
     case LIGHT_CYLINDER: {
-        if (!kLightExtras) break;
+        if (!kLightExtras) return {};
         const float3 toLight = float3(light.position) - p;
         const float2 center(dot(toLight, x), dot(toLight, z));
         const float r = light.halfWidth, d = length(center);
-        if (d <= r) return {float3(0.f), 0.f, float3(0.f), 0.f};
+        const bool reverse = light.flags & LIGHT_REVERSE;
+        if (d <= r && !reverse) return {};
         float2 out;
         float height;
         if (light.image >= 0) {
@@ -280,11 +301,14 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
                                           light.imageWidth, light.imageHeight, u, density);
             out = float2(cos(2.f * kPi * st.y), sin(2.f * kPi * st.y));
             height = 1.f - 2.f * st.x;
-            if (dot(out, center + out * r) >= 0.f) return {float3(0.f), 0.f, float3(0.f), 0.f};
+            if ((reverse ? -1.f : 1.f) * dot(out, center + out * r) >= 0.f) return {};
         } else {
-            const float angle = (2.f * u.y - 1.f) * acos(r / d) * .9999f;
-            const float2 near = -center / d;
-            out = cos(angle) * near + sin(angle) * float2(-near.y, near.x);
+            // The far arc is the complement of the front cap. From inside,
+            // all azimuths are visible and even the centre has a valid basis.
+            const float nearAngle = d > r ? acos(r / d) : 0.f;
+            const float angle = (2.f * u.y - 1.f) * (reverse ? kPi - nearAngle : nearAngle);
+            const float2 axis = d > r ? (reverse ? center : -center) / d : float2(1, 0);
+            out = cos(angle) * axis + sin(angle) * float2(-axis.y, axis.x);
             height = 2.f * u.x - 1.f;
         }
         direction = toLight + r * (out.x * x + out.y * z) + height * .999999f * light.halfHeight * y;
