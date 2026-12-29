@@ -293,33 +293,60 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                      depths.x * 1024u + 8u};
     const float nearest = 1e-5f * max(path.distance + hit.distance, 1.f);
 
-    // Light samples: every light at the first surface, one of them later on
+    // Light samples: a shadow ray to every light at the first surface. Later on all
+    // lights are weighed, and one ray goes to a light picked by what it would add.
     const uint lights = assignment->lightCount;
-    const uint picks = camera ? lights : min(lights, 1u);
     const uint repeats = camera ? max(1u, (frame.lightSamples + frame.splits - 1) / frame.splits) : 1u;
-    const float choice = camera ? float(repeats) : 1.f / max(lights, 1u);
-    const float2 which = random.pair();
-    for (uint k = 0; k < picks * repeats; ++k) {
-        const uint order = camera ? k / repeats : min(uint(which.x * lights), lights - 1);
-        const device Light& light = frame.lights[frame.lightLists[assignment->firstLight + order]];
+    const float choice = float(repeats);
+    LightSample kept;
+    float3 keptValue = 0.f;
+    uint keptLight = 0;
+    float total = 0.f, reservoir = camera ? 0.f : random.pair().x;
+    for (uint k = 0; k < lights * repeats; ++k) {
+        const uint order = k / repeats;
+        const uint which = frame.lightLists[assignment->firstLight + order];
+        const device Light& light = frame.lights[which];
         const LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
         if (s.pdf <= 0.f || dot(s.direction, hit.ng) <= 0.f) continue;
         float pdf;
         const float3 f = evalSurface(frame, surface, s.direction, light.diffuseScale, light.specularScale,
                                      light.visibility, pdf);
-        float3 value = throughput * f * s.radiance * ((light.flags & LIGHT_SAMPLED_ONLY ? 1.f : powerWeight(s.pdf * choice, pdf)) / (s.pdf * choice));
+        float3 value = throughput * f * s.radiance *
+            ((light.flags & LIGHT_SAMPLED_ONLY ? 1.f : powerWeight(s.pdf * choice, pdf)) / (s.pdf * choice));
         if (maxOf(value) <= 0.f) continue;
         value = clampSample(frame, nonMirror, value);
-        if (nonMirror && frame.rouletteThreshold > 0.f) {
-            const float keep = min(1.f, luma(value) / frame.rouletteThreshold);
-            if (random.pair().x >= keep) continue;
-            value /= keep;
+        if (!camera) {
+            const float weight = luma(value);
+            if (!(weight > 0.f)) continue;
+            total += weight;
+            const float chance = weight / total;
+            if (reservoir < chance) {
+                kept = s;
+                keptValue = value / weight;
+                keptLight = which;
+                reservoir /= chance;
+            } else {
+                reservoir = (reservoir - chance) / max(1.f - chance, 1e-7f);
+            }
+            continue;
         }
         if (!(light.flags & LIGHT_NO_SHADOW) &&
             shadowed(tracer, hit.position, s, nearest, hit.assignment, light.id)) {
             value *= shadowScale(light, s.distance);
         }
         radiance += value;
+    }
+    if (total > 0.f) {
+        const float keep = nonMirror && frame.rouletteThreshold > 0.f ? min(1.f, total / frame.rouletteThreshold) : 1.f;
+        if (random.pair().x < keep) {
+            const device Light& light = frame.lights[keptLight];
+            float3 value = keptValue * (total / keep);
+            if (!(light.flags & LIGHT_NO_SHADOW) &&
+                shadowed(tracer, hit.position, kept, nearest, hit.assignment, light.id)) {
+                value *= shadowScale(light, kept.distance);
+            }
+            radiance += value;
+        }
     }
     path.radiance = radiance;
 
