@@ -103,7 +103,8 @@ inline void finishHit(const device Frame& frame, thread const Found& found, cons
     }
     hit.distance = found.distance;
     hit.assignment = record.mAssignmentIds[found.primitive_id];
-    const float width = startWidth + spread * hit.distance;
+    const float width = frame.textureScale *
+        (startWidth + spread * hit.distance * (startWidth == 0.f ? frame.primaryTextureScale : 1.f));
     hit.footprint = width / sqrt(max(float2(length_squared(dpds), length_squared(dpdt)), 1e-20f));
 }
 

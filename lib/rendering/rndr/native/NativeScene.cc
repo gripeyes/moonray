@@ -707,7 +707,8 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
     const bool saturation = read.get<rdl2::Bool>("saturation_enabled", false);
     const bool contrast = read.get<rdl2::Bool>("contrast_enabled", false);
     const bool temperature = read.get<rdl2::Bool>("TMI_control_enabled", false);
-    read.requireOff("normal_encoding", "a normal map encoding");
+    const int encoding = normal ? read.get<rdl2::Int>("normal_encoding", 0) : 0;
+    if (encoding != 0 && encoding != 1) refuse("an unknown normal map encoding");
 
     NativeImage image;
     image.mFile = read.get<rdl2::String>(normal ? "tangent_space_normal_texture" : "texture", "");
@@ -724,13 +725,10 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
     texture.centerY = center.y;
     const Vec2f scale = read.get<rdl2::Vec2f>("scale", Vec2f(1.f, 1.f));
     const Vec2f offset = read.get<rdl2::Vec2f>("offset", Vec2f(0.f, 0.f));
-    const bool orientNormal = normal && (!isZero(angle) || scale.x < 0.f || scale.y < 0.f);
-    if (normal) {
-        if (image.mFile.find("<UDIM>") != std::string::npos &&
-            (angle != 0.f || scale.x < 0.f || scale.y < 0.f)) {
-            refuse("a turned or mirrored UDIM normal map");
-        }
-    }
+    // Scalar and ISPC ImageNormalMap select the tile in mesh ST and use
+    // untransformed fractional coordinates and tangent axes for UDIM sets.
+    const bool tileNormal = normal && image.mFile.find("<UDIM>") != std::string::npos;
+    const bool orientNormal = normal && !tileNormal && (!isZero(angle) || scale.x < 0.f || scale.y < 0.f);
     // Both CPU maps multiply a row vector by the rotation matrix.
     texture.rotationSin = isZero(angle) ? 0.f : -texture.rotationSin;
     texture.rotationCos = isZero(angle) ? 1.f : texture.rotationCos;
@@ -738,6 +736,10 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
     texture.scaleY = scale.y;
     texture.offsetX = offset.x;
     texture.offsetY = offset.y;
+    if (tileNormal) {
+        texture.rotationCos = texture.scaleX = texture.scaleY = 1.f;
+        texture.rotationSin = texture.centerX = texture.centerY = texture.offsetX = texture.offsetY = 0.f;
+    }
     texture.mipBias = scene_rdl2::math::log2(max(1.f + read.get<rdl2::Float>("mip_bias", 0.f), 1e-3f));
     const bool useDefault = read.get<rdl2::Bool>(normal ? "use_default_value_when_missing"
                                                         : "use_default_color_when_missing", false);
@@ -766,6 +768,7 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
                     (saturation ? native::TEXTURE_SATURATION : 0) |
                     (contrast ? native::TEXTURE_CONTRAST : 0) |
                     (read.get<rdl2::Bool>("alpha_only", false) ? native::TEXTURE_ALPHA_ONLY : 0) |
+                    (encoding == 1 ? native::TEXTURE_DECODED : 0) |
                     (orientNormal ? native::TEXTURE_ORIENT_NORMAL : 0);
 
     const int index = mTextures.size();
@@ -2107,7 +2110,14 @@ NativeScene::update(const FrameState& fs)
     mFrame.shadowFix = int(fs.mShadowTerminatorFix);
 
     if (fs.mPixelSampleMap) refuse("a sample map");
-    if (fs.mTextureBlur != 0.f) refuse("global texture blur");
+    // Match PathIntegrator's texture-only differential adjustment. Keep
+    // geometry, diffusion and camera ray cones independent of texture blur.
+    const float resolution = vars.get(rdl2::SceneVariables::sResKey);
+    if (!(resolution > 0.f)) refuse("non-positive resolution scale");
+    const float samples = std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
+    const float scale = 1.f + fs.mTextureBlur * (samples > 1.f ? 2.f : 1.f);
+    mFrame.textureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, scale / resolution);
+    mFrame.primaryTextureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, samples * .5f);
     if (fs.mFastMode != FastRenderMode::NORMALS || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) {
         if (fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) refuse("the fast preview mode");
     }

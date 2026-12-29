@@ -480,6 +480,7 @@ struct Frame
     NativeVec3 inverseShift; float shutterDuration;
     float projection[12]; // screen x, y and homogeneous denominator
     uint motionOutput, geometryMotion, lightMotion, analytic;
+    float textureScale, primaryTextureScale;
     float cameraToWorld[12];    // render to world, 3 rows of 4
 
     uint width, height;         // of the rendered region
