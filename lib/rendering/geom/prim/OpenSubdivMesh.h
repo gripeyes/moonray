@@ -204,8 +204,8 @@ private:
                                 HitTriangle& triangle) const override;
 
     void displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
-                      const std::vector<LimitSurfaceSample>& limitSurfaceSamples,
-                      const std::vector<DisplacementFootprint>& displacementFootprints,
+                      std::vector<LimitSurfaceSample>&& limitSurfaceSamples,
+                      std::vector<DisplacementFootprint>&& displacementFootprints,
                       const SubdTessellatedVertexLookup& tessellatedVertexLookup,
                       const FaceVaryingSeams& faceVaryingSeams,
                       const mcrt_common::Frustum& frustum,

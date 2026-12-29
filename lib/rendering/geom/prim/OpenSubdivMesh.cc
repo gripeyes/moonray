@@ -34,6 +34,8 @@
 
 #include <scene_rdl2/common/math/Vec2.h>
 
+#include <algorithm>
+#include <atomic>
 #include <limits>
 #include <numeric>
 
@@ -1218,6 +1220,12 @@ OpenSubdivMesh::generateIndexBufferAndSurfaceSamples(const std::vector<SubdQuadT
 
     size_t tessellatedVertexCount = tessellatedVertexLookup.getTessellatedVertexCount();
     limitSurfaceSamples.resize(tessellatedVertexCount);
+    // About as many faces as vertices. Outgrowing this would double the memory.
+    const size_t faceEstimate = tessellatedVertexCount + tessellatedVertexCount / 64 + 1024;
+    indices.reserve(sQuadVertexCount * faceEstimate);
+    if (tessellatedToControlFace) {
+        tessellatedToControlFace->reserve(faceEstimate);
+    }
 
     for (size_t f = 0; f < quadTopologies.size(); ++f) {
         const SubdQuadTopology& quadTopology = quadTopologies[f];
@@ -1463,6 +1471,12 @@ OpenSubdivMesh::generateControlMeshIndexBufferAndSurfaceSamples(const std::vecto
 {
     size_t tessellatedVertexCount = tessellatedVertexLookup.getTessellatedVertexCount();
     limitSurfaceSamples.resize(tessellatedVertexCount);
+    // About as many faces as vertices. Outgrowing this would double the memory.
+    const size_t faceEstimate = tessellatedVertexCount + tessellatedVertexCount / 64 + 1024;
+    indices.reserve(sQuadVertexCount * faceEstimate);
+    if (tessellatedToControlFace) {
+        tessellatedToControlFace->reserve(faceEstimate);
+    }
     for (size_t f = 0; f < quadTopologies.size();) {
         const SubdQuadTopology& quadTopology = quadTopologies[f];
         if (!quadTopology.mHasAssignment) {
@@ -2462,9 +2476,10 @@ OpenSubdivMesh::tessellate(const TessellationParams& tessellationParams,
 
     // apply displacement
     if (tessellationParams.mEnableDisplacement && hasDisplacementAssignment(pRdlLayer)) {
+        fvarLimitSamples.clear();
         displaceMesh(pRdlLayer,
-                     limitSurfaceSamples,
-                     displacementFootprints,
+                     std::move(limitSurfaceSamples),
+                     std::move(displacementFootprints),
                      tessellatedVertexLookup,
                      topologyIdLookup.getFaceVaryingSeams(),
                      tessellationParams.mFrustums[0],
@@ -3596,8 +3611,8 @@ insideFrustum(uint8_t* outcodes,
 
 void
 OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
-                             const std::vector<LimitSurfaceSample>& limitSurfaceSamples,
-                             const std::vector<DisplacementFootprint>& displacementFootprints,
+                             std::vector<LimitSurfaceSample>&& limitSurfaceSamples,
+                             std::vector<DisplacementFootprint>&& displacementFootprints,
                              const SubdTessellatedVertexLookup& tessellatedVertexLookup,
                              const FaceVaryingSeams& faceVaryingSeams,
                              const mcrt_common::Frustum& frustum,
@@ -3680,6 +3695,12 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
         }
     });
 
+    // A mesh with many millions of points needs this memory for what follows
+    std::vector<LimitSurfaceSample>().swap(limitSurfaceSamples);
+    std::vector<DisplacementFootprint>().swap(displacementFootprints);
+    std::vector<int>().swap(vidToFaceId);
+    std::vector<int>().swap(vidToFVIndex);
+
     // stitch uv discontinuity area after displacement to avoid crack
     std::vector<std::vector<int>> vertexClusters;
     getOverlapVertexClusters(faceVaryingSeams,
@@ -3714,120 +3735,98 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
         }
     });
 
-    struct TempVertexData
+    // Faces around each vertex. Gathering them per vertex needs a quarter of the
+    // memory of one double precision sum per vertex, and no locks.
+    const size_t tessellatedFaceCount = getTessellatedMeshFaceCount();
+    auto forEachCorner = [&](size_t f, const auto& visit) {
+        const auto* vid = &mTessellatedIndices[sQuadVertexCount * f];
+        for (int k = 0; k < sQuadVertexCount; ++k) {
+            // a triangle repeats one of its vertices
+            if (std::find(vid, vid + k, vid[k]) == vid + k) {
+                visit(vid[k]);
+            }
+        }
+    };
+    std::vector<uint32_t> faceOffsets(tessellatedVertexCount + 1, 0);
+    for (size_t f = 0; f < tessellatedFaceCount; ++f) {
+        forEachCorner(f, [&](size_t v) { ++faceOffsets[v + 1]; });
+    }
+    std::partial_sum(faceOffsets.begin(), faceOffsets.end(), faceOffsets.begin());
+    std::vector<uint32_t> vertexFaces(faceOffsets.back());
+    for (size_t f = 0; f < tessellatedFaceCount; ++f) {
+        forEachCorner(f, [&](size_t v) { vertexFaces[faceOffsets[v]++] = f; });
+    }
+    // the offsets now mark the end of each list, which is where the next begins
+    auto facesBegin = [&](size_t v) { return v == 0 ? 0 : faceOffsets[v - 1]; };
+
+    struct VertexSum
     {
-        scene_rdl2::math::Vec3d mNormal;
-        scene_rdl2::math::Vec3d mDpds;
-        scene_rdl2::math::Vec3d mDpdt;
-        double mAreaWeight;
+        scene_rdl2::math::Vec3d mNormal = scene_rdl2::math::Vec3d(0.0);
+        scene_rdl2::math::Vec3d mDpds = scene_rdl2::math::Vec3d(0.0);
+        scene_rdl2::math::Vec3d mDpdt = scene_rdl2::math::Vec3d(0.0);
+        double mAreaWeight = 0.0;
     };
 
-    // accumulated normal/dpds/dpdt info with area weight sum that will be normalized at the end
-    TempVertexData* tempVertexData =
-        scene_rdl2::util::alignedMallocArray<TempVertexData>(motionSampleCount * tessellatedVertexCount);
-
-    MNRY_ASSERT_REQUIRE(tempVertexData);
-    for (size_t i = 0; i < motionSampleCount * tessellatedVertexCount; ++i) {
-        tempVertexData[i].mNormal = scene_rdl2::math::Vec3d(0.0);
-        tempVertexData[i].mDpds = scene_rdl2::math::Vec3d(0.0);
-        tempVertexData[i].mDpdt = scene_rdl2::math::Vec3d(0.0);
-        tempVertexData[i].mAreaWeight = 0.0;
-    }
-    std::vector<tbb::spin_mutex> vertexMutex(tessellatedVertexCount);
-
-    auto computeTriangleDerivatives = [&](int vid1, int vid2, int vid3) {
+    auto addTriangle = [&](VertexSum& sum, size_t t, int vid1, int vid2, int vid3) {
         const Vec2f& st1 = mSurfaceSt(vid1);
         const Vec2f& st2 = mSurfaceSt(vid2);
         const Vec2f& st3 = mSurfaceSt(vid3);
-        for (size_t t = 0; t < motionSampleCount; ++t) {
-            const Vec3fa& p1 = mTessellatedVertices(vid1, t);
-            const Vec3fa& p2 = mTessellatedVertices(vid2, t);
-            const Vec3fa& p3 = mTessellatedVertices(vid3, t);
-            Vec2f dst1 = st2 - st1;
-            Vec2f dst2 = st3 - st1;
-            Vec3f dp1 = p2 - p1;
-            Vec3f dp2 = p3 - p1;
-            float det = dst1[0] * dst2[1] - dst2[0] * dst1[1];
-            const float tolerance = 1.e-12f;
-            const float condNum = tessCondNumber2x2SVD(
-                dst1[0], dst1[1], // a, b
-                dst2[0], dst2[1], // c, d
-                tolerance);
-            if (condNum >= gIllConditioned || scene_rdl2::math::abs(det) <= tolerance) {
-                det = 1.0f;
-            } else {
-                det = 1.0f / det;
-            }
-            Vec3f dPdsf = det * ( dst2[1] * dp1 - dst1[1] * dp2);
-            Vec3f dPdtf = det * (-dst2[0] * dp1 + dst1[0] * dp2);
-            Vec3f normalf = scene_rdl2::math::cross(dp1, dp2);
-            // intentionally uprez float to double to avoid
-            // non determinant issue introduced by multithreading
-            scene_rdl2::math::Vec3d normal(normalf[0], normalf[1], normalf[2]);
-            scene_rdl2::math::Vec3d dPds(dPdsf[0], dPdsf[1], dPdsf[2]);
-            scene_rdl2::math::Vec3d dPdt(dPdtf[0], dPdtf[1], dPdtf[2]);
-            double area = scene_rdl2::math::length(normal);
-            {
-                tbb::spin_mutex::scoped_lock spinLock(vertexMutex[vid1]);
-                TempVertexData& vertexData =
-                    tempVertexData[motionSampleCount * vid1 + t];
-                vertexData.mAreaWeight += area;
-                vertexData.mNormal += normal;
-                vertexData.mDpds += area * dPds;
-                vertexData.mDpdt += area * dPdt;
-            }
-            {
-                tbb::spin_mutex::scoped_lock spinLock(vertexMutex[vid2]);
-                TempVertexData& vertexData =
-                    tempVertexData[motionSampleCount * vid2 + t];
-                vertexData.mAreaWeight += area;
-                vertexData.mNormal += normal;
-                vertexData.mDpds += area * dPds;
-                vertexData.mDpdt += area * dPdt;
-            }
-            {
-                tbb::spin_mutex::scoped_lock spinLock(vertexMutex[vid3]);
-                TempVertexData& vertexData =
-                    tempVertexData[motionSampleCount * vid3 + t];
-                vertexData.mAreaWeight += area;
-                vertexData.mNormal += normal;
-                vertexData.mDpds += area * dPds;
-                vertexData.mDpdt += area * dPdt;
-            }
+        const Vec3fa& p1 = mTessellatedVertices(vid1, t);
+        const Vec3fa& p2 = mTessellatedVertices(vid2, t);
+        const Vec3fa& p3 = mTessellatedVertices(vid3, t);
+        Vec2f dst1 = st2 - st1;
+        Vec2f dst2 = st3 - st1;
+        Vec3f dp1 = p2 - p1;
+        Vec3f dp2 = p3 - p1;
+        float det = dst1[0] * dst2[1] - dst2[0] * dst1[1];
+        const float tolerance = 1.e-12f;
+        const float condNum = tessCondNumber2x2SVD(
+            dst1[0], dst1[1], // a, b
+            dst2[0], dst2[1], // c, d
+            tolerance);
+        if (condNum >= gIllConditioned || scene_rdl2::math::abs(det) <= tolerance) {
+            det = 1.0f;
+        } else {
+            det = 1.0f / det;
         }
+        Vec3f dPdsf = det * ( dst2[1] * dp1 - dst1[1] * dp2);
+        Vec3f dPdtf = det * (-dst2[0] * dp1 + dst1[0] * dp2);
+        Vec3f normalf = scene_rdl2::math::cross(dp1, dp2);
+        scene_rdl2::math::Vec3d normal(normalf[0], normalf[1], normalf[2]);
+        scene_rdl2::math::Vec3d dPds(dPdsf[0], dPdsf[1], dPdsf[2]);
+        scene_rdl2::math::Vec3d dPdt(dPdtf[0], dPdtf[1], dPdtf[2]);
+        double area = scene_rdl2::math::length(normal);
+        sum.mAreaWeight += area;
+        sum.mNormal += normal;
+        sum.mDpds += area * dPds;
+        sum.mDpdt += area * dPdt;
     };
 
     // recompute the normal and derivatives after vertices got displaced
-    range = tbb::blocked_range<size_t>(0, getTessellatedMeshFaceCount());
-    tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
-        for (size_t f = r.begin(); f < r.end(); ++f) {
-            int vid1 = mTessellatedIndices[sQuadVertexCount * f    ];
-            int vid2 = mTessellatedIndices[sQuadVertexCount * f + 1];
-            int vid3 = mTessellatedIndices[sQuadVertexCount * f + 2];
-            int vid4 = mTessellatedIndices[sQuadVertexCount * f + 3];
-            if (!isDisplaced[vid1] && !isDisplaced[vid2] && !isDisplaced[vid3] && !isDisplaced[vid4]) {
-                continue;
-            }
-
-            if (vid1 == vid4) {
-                computeTriangleDerivatives(vid1, vid2, vid3);
-            } else {
-                computeTriangleDerivatives(vid2, vid4, vid1);
-                computeTriangleDerivatives(vid2, vid3, vid4);
-            }
-        }
-    });
-
-    // normalized recomputed normal and derivatives with area weight sum
-    bool hasBadDisplacedNormal = false;
+    std::atomic<bool> hasBadDisplacedNormal(false);
     range = tbb::blocked_range<size_t>(0, tessellatedVertexCount);
     tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
         for (size_t v = r.begin(); v < r.end(); ++v) {
             if (!isDisplaced[v]) {
                 continue;
             }
+            const int vid = v;
             for (size_t t = 0; t < motionSampleCount; ++t) {
-                const TempVertexData& vertexData = tempVertexData[motionSampleCount * v + t];
+                VertexSum vertexData;
+                for (size_t k = facesBegin(v); k < faceOffsets[v]; ++k) {
+                    const auto* q = &mTessellatedIndices[sQuadVertexCount * size_t(vertexFaces[k])];
+                    const int vid1 = q[0], vid2 = q[1], vid3 = q[2], vid4 = q[3];
+                    if (vid1 == vid4) {
+                        addTriangle(vertexData, t, vid1, vid2, vid3);
+                        continue;
+                    }
+                    if (vid == vid2 || vid == vid4 || vid == vid1) {
+                        addTriangle(vertexData, t, vid2, vid4, vid1);
+                    }
+                    if (vid == vid2 || vid == vid3 || vid == vid4) {
+                        addTriangle(vertexData, t, vid2, vid3, vid4);
+                    }
+                }
 
                 // skip unassigned part
                 if (scene_rdl2::math::isZero(vertexData.mAreaWeight)) {
@@ -3863,7 +3862,6 @@ OpenSubdivMesh::displaceMesh(const scene_rdl2::rdl2::Layer *pRdlLayer,
     }
 
     scene_rdl2::util::alignedFreeArray(isDisplaced);
-    scene_rdl2::util::alignedFreeArray(tempVertexData);
 }
 
 void
