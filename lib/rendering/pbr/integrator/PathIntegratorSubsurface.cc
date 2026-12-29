@@ -1267,25 +1267,32 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
     scene_rdl2::math::Color sigmaT = volumeSubsurface.getSigmaT();
     float g = 0.f;
     float offsetLimit = sHitEpsilonStart;
+    // The state of the entry point, moved to where the walk scatters.
+    const shading::WalkInterior* interior = controlled ? volumeSubsurface.getWalkInterior() : nullptr;
+    const bool hasFibers = interior && interior->hasFibers();
+    const float extinctionScale = hasFibers ? interior->fiberExtinction() : 1.f;
     if (controlled) {
         const auto& vars = scene->getRdlSceneContext()->getSceneVariables();
         const float meters = vars.get(scene_rdl2::rdl2::SceneVariables::sSceneScaleKey);
         for (int c = 0; c < 3; ++c) {
             const auto medium = makeWalkMedium(volumeSubsurface.getScatteringColor()[c],
                                                volumeSubsurface.getScatteringRadius()[c],
-                                               meters, volumeSubsurface.getAnisotropy(), mode == 2);
-            sigmaT[c] = medium.extinction;
+                                               meters, hasFibers ? 0.f : volumeSubsurface.getAnisotropy(), mode == 2);
+            sigmaT[c] = medium.extinction * extinctionScale;
             albedo[c] = medium.albedo;
             g = medium.g;
             offsetLimit = std::min(offsetLimit, .0001f / medium.extinction);
         }
     }
     const VolumePhase phase(g);
-    // The state of the entry point, moved to where the walk scatters.
-    const shading::WalkInterior* interior = controlled ? volumeSubsurface.getWalkInterior() : nullptr;
     Intersection interiorHit;
+    shading::Microflake fibers;
     if (interior) {
         interiorHit = isect;
+        if (hasFibers) {
+            const shading::State state(&interiorHit);
+            fibers = interior->fibers(pbrTls->mTopLevelTls->mShadingTls.get(), state);
+        }
     }
     const scene_rdl2::math::Color sigmaS = sigmaT * albedo;
 
@@ -1774,7 +1781,15 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                         // needs no weight.
                         float uCollision;
                         collisionSamples.getSample(&uCollision, pv.nonMirrorDepth);
-                        if (uCollision >= interior->density(shadingTls, state)) {
+                        float local = interior->density(shadingTls, state);
+                        if (hasFibers) {
+                            if (interior->mFiberMap) {
+                                fibers = interior->fibers(shadingTls, state);
+                            }
+                            // Light along the fibers meets them less often
+                            local *= shading::microflakeArea(fibers, dir.x, dir.y, dir.z);
+                        }
+                        if (uCollision >= local) {
                             continue;
                         }
                         const scene_rdl2::math::Color color =
@@ -1786,7 +1801,13 @@ PathIntegrator::computeRadiancePathTraceSubsurface(pbr::TLState* pbrTls,
                         pt *= (density * albedo) / pdf;
                     }
                     directionSamples.getSample(&uDir[0], pv.nonMirrorDepth);
-                    dir = phase.sample(-sssRay.dir, uDir[0], uDir[1]);
+                    if (hasFibers) {
+                        shading::microflakeSample(fibers, -sssRay.dir.x, -sssRay.dir.y, -sssRay.dir.z,
+                                                  uDir[0], uDir[1], dir.x, dir.y, dir.z);
+                        dir = normalize(dir);
+                    } else {
+                        dir = phase.sample(-sssRay.dir, uDir[0], uDir[1]);
+                    }
                     continue;
                 }
 
