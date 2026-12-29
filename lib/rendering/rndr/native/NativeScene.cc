@@ -12,9 +12,11 @@
 #include <moonray/rendering/pbr/core/Constants.h>
 #include <moonray/rendering/pbr/core/Scene.h>
 #include <moonray/rendering/pbr/integrator/PathIntegrator.h>
+#include <moonray/rendering/pbr/integrator/WalkMedium.h>
 #include <moonray/rendering/pbr/light/Light.h>
 #include <moonray/rendering/pbr/sampler/PixelFilter.h>
 #include <moonray/rendering/shading/Intersection.h>
+#include <moonray/rendering/shading/bsdf/Fresnel.h>
 
 #include <scene_rdl2/scene/rdl2/rdl2.h>
 
@@ -185,6 +187,9 @@ NativeScene::addMaterial(const rdl2::Material* object)
     native::Material m = {};
     const auto off = MaterialReader::constant(0.f), on = MaterialReader::constant(1.f);
     m.emission = m.coat = m.coatRoughness = m.secondarySpecular = m.secondaryRoughness = m.diffuseRoughness = off;
+    m.coatThickness = m.fuzz = m.fuzzRoughness = m.transmission = m.transmissionRoughness = off;
+    m.translucency = m.translucencyColor = m.scatterDistance = off;
+    m.coatColor = m.fuzzColor = m.transmissionColor = on;
     m.coatIor = 1.5f;
     m.normal = {{1.f, 1.f, 1.f}, -1};
 
@@ -202,7 +207,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.coat = read.scalar("clearcoat", 0.f);
         m.coatRoughness = read.scalar("clearcoatRoughness", .01f);
         m.emission = read.color("emissiveColor", sBlack);
-        m.ior = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
+        m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
         m.flags = 0;
     } else if (type == "DwaBaseMaterial") {
@@ -220,12 +225,38 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.metallic = read.scalar("metallic", 0.f);
         m.metallicColor = read.color("metallic_color", sWhite);
         m.metallicEdgeColor = read.color("metallic_edge_color", sWhite);
-        m.ior = max(read.get<rdl2::Float>("refractive_index", 1.5f), sEpsilon);
+        m.ior = m.glassIor = max(read.get<rdl2::Float>("refractive_index", 1.5f), sEpsilon);
         read.requireUnbound("refractive_index");
         if (read.get<rdl2::Bool>("show_emission", false)) m.emission = read.color("emission", sWhite);
 
-        read.requireOff("show_fuzz", "fuzz");
-        read.requireOff("show_clearcoat", "clearcoat");
+        const auto black = [&](const char* name) { return isBlack(read.get<rdl2::Rgb>(name, sBlack)); };
+        const auto zero = [&](const char* name) { return read.get<rdl2::Float>(name, 0.f) == 0.f; };
+
+        if (read.get<rdl2::Bool>("show_fuzz", false) && !zero("fuzz")) {
+            m.fuzz = read.scalar("fuzz", 1.f);
+            m.fuzzColor = read.color("fuzz_albedo", sWhite);
+            m.fuzzRoughness = read.scalar("fuzz_roughness", .25f);
+            if (read.get<rdl2::Bool>("use_ltc_sheen", false)) m.flags |= native::MATERIAL_LTC_FUZZ;
+            if (read.get<rdl2::Bool>("use_absorbing_fuzz_fibers", false)) m.flags |= native::MATERIAL_ABSORBING_FUZZ;
+            read.requireOff("fuzz_structure", "fuzz made of flakes or threads");
+            read.requireOff("fuzz_normal", "a normal map on fuzz");
+        }
+
+        const bool coat = read.get<rdl2::Bool>("show_clearcoat", false) && !zero("clearcoat");
+        if (coat) {
+            m.coat = read.scalar("clearcoat", 1.f);
+            m.coatRoughness = read.scalar("clearcoat_roughness", .1f);
+            m.coatThickness = read.scalar("clearcoat_thickness", 0.f);
+            m.coatColor = read.color("clearcoat_attenuation_color", Color(.5f));
+            m.coatIor = max(read.get<rdl2::Float>("clearcoat_refractive_index", 1.5f), sEpsilon);
+            m.flags |= native::MATERIAL_LAYERED_COAT;
+            if (read.get<rdl2::Bool>("clearcoat_bending", true)) m.flags |= native::MATERIAL_BENDING_COAT;
+            if (read.get<rdl2::Int>("clearcoat_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN_COAT;
+            read.requireOff("clearcoat_darkening", "clearcoat darkening");
+            read.requireOff("clearcoat_roughening", "clearcoat roughening");
+            read.requireOff("clearcoat_internal_reflections", "reflections inside the clearcoat");
+            read.requireOff("use_independent_clearcoat_normal", "a normal map on the clearcoat");
+        }
         read.requireOff("show_glitter", "glitter");
         read.requireOff("physical_layers", "physical layers");
         read.requireOff("polished_pigment", "polished pigment");
@@ -237,17 +268,65 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (showSpecular) {
             read.requireOff("anisotropy", "anisotropy");
             read.requireOff("iridescence", "iridescence");
-            if (read.get<rdl2::Int>("specular_model", 1) != 1) refuse("the Beckmann highlight");
+            if (read.get<rdl2::Int>("specular_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN;
         }
         if (!allMetal) {
-            if (read.get<rdl2::Bool>("show_transmission", true)) read.requireOff("transmission", "transmission");
+            if (read.get<rdl2::Bool>("show_transmission", true) && !zero("transmission")) {
+                m.transmission = read.scalar("transmission", 0.f);
+                m.transmissionColor = read.color("transmission_color", sWhite);
+                if (read.get<rdl2::Bool>("use_independent_transmission_refractive_index", false)) {
+                    m.glassIor = max(read.get<rdl2::Float>("independent_transmission_refractive_index", 1.5f), sEpsilon);
+                }
+                if (read.get<rdl2::Bool>("use_independent_transmission_roughness", false)) {
+                    m.transmissionRoughness = read.scalar("independent_transmission_roughness", .5f);
+                    m.flags |= native::MATERIAL_OWN_GLASS_ROUGHNESS;
+                }
+                if (read.get<rdl2::Bool>("use_dispersion", false)) read.requireOff("dispersion_abbe_number", "dispersion");
+                read.requireOff("priority", "nested glass");
+                if (coat) refuse("clearcoat on glass");
+            }
             if (showDiffuse) {
-                read.requireOff("scattering_radius", "subsurface scattering");
-                read.requireOff("walk_input", "subsurface scattering");
+                const bool walk = read.get<rdl2::Int>("bssrdf", 0) == 2;
+                const int input = walk ? read.get<rdl2::Int>("walk_input", 0) : 0;
+                const bool scatters = input ? read.binding("walk_distance_mm") || !black("walk_distance_mm")
+                                            : !zero("scattering_radius") && !black("scattering_color");
+                if (scatters && !walk) refuse("subsurface scattering by diffusion instead of random walk");
+                // Its color depends on the number tables of the CPU
+                if (scatters && walk && !input) refuse("the legacy random walk (use Walk Input: artist distance)");
+                if (scatters && input) {
+                    m.flags |= native::MATERIAL_WALK;
+                    if (input == 2) m.flags |= native::MATERIAL_WALK_SINGLE_ALBEDO;
+                    m.scatterDistance = read.color("walk_distance_mm", sWhite);
+                    m.walkAnisotropy = read.get<rdl2::Float>("walk_anisotropy", 0.f);
+                    m.walkExitIor = clamp(read.get<rdl2::Float>("walk_exit_ior", 1.f), 1.f, 2.5f);
+                    m.walkExitRoughness = saturate(read.get<rdl2::Float>("walk_exit_roughness", 0.f));
+                    read.requireUnbound("walk_interior_color");
+                    read.requireUnbound("walk_interior_density");
+                    read.requireOff("walk_fibers", "fibers below the surface");
+                    if (read.get<rdl2::Rgb>("walk_interior_color", sWhite) != sWhite ||
+                        read.get<rdl2::Float>("walk_interior_density", 1.f) != 1.f) {
+                        refuse("a varying inside of a random walk");
+                    }
+                    if (read.get<rdl2::Bool>("resolve_self_intersections", true)) {
+                        m.flags |= native::MATERIAL_WALK_OVERLAPS;
+                    }
+                    if (read.get<rdl2::Bool>("enable_sss_input_normal", false)) {
+                        m.flags |= native::MATERIAL_WALK_NORMAL_MAP;
+                    }
+                    read.requireOff("crease_attenuation", "crease attenuation");
+                    read.requireOff("sss_trace_set", "a trace set for subsurface scattering");
+                }
                 read.requireOff("use_porous_diffuse", "porous diffuse");
                 if (!eon) read.requireOff("diffuse_roughness", "rough diffuse without EON");
+
+                if (!black("diffuse_transmission_color") && !zero("diffuse_transmission")) {
+                    m.translucency = read.scalar("diffuse_transmission", 1.f);
+                    m.translucencyColor = read.color("diffuse_transmission_color", sBlack);
+                    if (read.get<rdl2::Int>("diffuse_transmission_blending_behavior", 1) == 0) {
+                        m.flags |= native::MATERIAL_COLOR_TRANSLUCENT;
+                    }
+                }
             }
-            read.requireOff("diffuse_transmission_color", "diffuse transmission");
         }
         if (read.get<rdl2::Float>("presence", 1.f) != 1.f || read.binding("presence")) refuse("presence");
 
@@ -265,6 +344,16 @@ NativeScene::addMaterial(const rdl2::Material* object)
     } else {
         refuse(type);
         return -1;
+    }
+
+    if (m.flags & native::MATERIAL_WALK) {
+        const auto& vars = object->getSceneClass().getSceneContext()->getSceneVariables();
+        m.meters = vars.get(rdl2::SceneVariables::sSceneScaleKey);
+        if (!std::isfinite(m.meters) || m.meters <= 0.f) m.meters = 1.f;
+        const shading::DielectricFresnel boundary(1.f, max(m.walkExitIor, 1.f));
+        m.walkExitFlux = m.walkExitIor > 1.f
+            ? pbr::walkExitFlux(shading::OneMinusRoughFresnel(&boundary, m.walkExitRoughness)) : 1.f;
+        mWalkWaves = std::max(mWalkWaves, 10 * mFrame.maxSubsurface);
     }
 
     const int index = mMaterials.size();
@@ -539,6 +628,8 @@ NativeScene::update(const FrameState& fs)
     mFrame.maxDiffuse = clamp(vars.get(rdl2::SceneVariables::sMaxDiffuseDepth), 0, 250);
     mFrame.maxGlossy = clamp(vars.get(rdl2::SceneVariables::sMaxGlossyDepth), 0, 250);
     mFrame.maxMirror = clamp(vars.get(rdl2::SceneVariables::sMaxMirrorDepth), 0, 250);
+    mFrame.maxSubsurface = clamp(vars.get(rdl2::SceneVariables::sMaxSubsurfacePerPath), 0, 250);
+    if (!vars.get(rdl2::SceneVariables::sEnableSSS)) mFrame.maxSubsurface = 0;
     mFrame.roughnessClamp = vars.get(rdl2::SceneVariables::sRoughnessClampingFactor);
     mFrame.clampValue = vars.get(rdl2::SceneVariables::sSampleClampingValue);
     mFrame.clampDepth = max(0, vars.get(rdl2::SceneVariables::sSampleClampingDepth));

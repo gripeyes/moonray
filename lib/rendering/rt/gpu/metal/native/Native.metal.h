@@ -39,8 +39,9 @@ struct Hit
 
 inline uint rayMask(uint flags)
 {
-    return flags & PATH_FROM_DIFFUSE ? kDiffuseRay : flags & PATH_FROM_GLOSSY ? kGlossyRay
-         : flags & PATH_FROM_MIRROR ? kMirrorRay : kCameraRay;
+    const uint mask = flags & PATH_FROM_DIFFUSE ? kDiffuseRay : flags & PATH_FROM_GLOSSY ? kGlossyRay
+                    : flags & PATH_FROM_MIRROR ? kMirrorRay : kCameraRay;
+    return flags & PATH_TRANSMITTED ? mask << 1 : mask;
 }
 
 template <typename Accel, typename Table, typename Intersector, bool moving>
@@ -65,13 +66,14 @@ struct Tracer
 // does not know, which the host rules out beforehand.
 template <typename Trace>
 inline bool findSurface(const device Frame& frame, thread const Trace& tracer, const device HitGroupData* records,
-                        const device Path& path, float3 origin, float3 direction, float farthest, thread Hit& hit)
+                        uint mask, float nearest, float startWidth, float spread,
+                        float3 origin, float3 direction, float farthest, thread Hit& hit)
 {
     PerRayData prd = {};
     prd.regular = true;
-    prd.mask = rayMask(path.flags);
+    prd.mask = mask;
     prd.hitGroupCount = frame.hitGroupCount;
-    const auto found = tracer.trace(metal::raytracing::ray(origin, direction, path.tMin, farthest),
+    const auto found = tracer.trace(metal::raytracing::ray(origin, direction, nearest, farthest),
                                     kMetalRegularRayMask, false, prd);
     if (prd.badInstancePath || found.type != intersection_type::triangle || !found.instance_count) return false;
 
@@ -119,9 +121,22 @@ inline bool findSurface(const device Frame& frame, thread const Trace& tracer, c
     }
     hit.distance = found.distance;
     hit.assignment = record.mAssignmentIds[found.primitive_id];
-    const float width = path.width + path.spread * hit.distance;
+    const float width = startWidth + spread * hit.distance;
     hit.footprint = width / sqrt(max(float2(length_squared(dpds), length_squared(dpdt)), 1e-20f));
     return true;
+}
+
+// The normal of the surface with its normal map, or the smooth one
+inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, const device Material& material,
+                        thread const Hit& hit, float3 ng, float3 wo)
+{
+    if (!(material.flags & MATERIAL_NORMAL_MAP) || !(dot(hit.dpds, hit.dpds) > 0.f)) return hit.n;
+    const float3 map = 2.f * sampleTexture(frame, tiles, material.normal.texture, hit.st, hit.footprint) - 1.f;
+    const float3 x = hit.dpds - dot(hit.dpds, hit.n) * hit.n;
+    if (!(map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f)) return hit.n;
+    const float3 tangent = normalize(x);
+    const float3 mapped = normalize(map.x * tangent + map.y * hit.side * cross(hit.n, tangent) + map.z * hit.n);
+    return adaptNormal(normalize(mix(hit.n, mapped, material.normal.value.x)), ng, wo);
 }
 
 template <typename Trace>
@@ -220,74 +235,105 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
     pixel.count += share;
 }
 
+} // namespace native
+} // namespace moonray
+
+#include "NativeWalk.h"
+
+namespace moonray {
+namespace native {
+
 // Returns true when the path goes on
 template <typename Trace>
 inline bool stepPath(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
-                     thread const Trace& tracer, device Path& path, device Pixel& pixel, device float* layers,
-                     uint2 coordinates)
+                     thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
+                     device float* layers, uint2 coordinates)
 {
+    if (path.flags & PATH_WALKING) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
+
     const float3 origin(path.origin), direction(path.direction);
     float3 throughput(path.throughput);
     float3 radiance(path.radiance);
     uint4 depths = (uint4(path.depths) >> uint4(0, 8, 16, 24)) & 255u;
     const bool camera = depths.x == 0;
     const uint nonMirror = depths.y + depths.z;
+    const uint mask = rayMask(path.flags);
 
     Hit hit;
-    const float farthest = camera ? frame.farPlane / -dot(direction, float3(frame.viewZ)) : kInfinity;
-    const bool found = findSurface(frame, tracer, records, path, origin, direction, farthest, hit);
-    const device Assignment* assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
-
-    // Lights on the way. MoonRay lets them overlap without hiding each other.
-    const float limit = found ? hit.distance : kInfinity;
-    const uint mask = rayMask(path.flags);
-    const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
-    const uint lightCount = camera ? frame.lightCount : from->lightCount;
-    for (uint i = 0; i < lightCount; ++i) {
-        const device Light& light = frame.lights[camera ? i : frame.lightLists[from->firstLight + i]];
-        if (camera ? !(light.flags & LIGHT_IN_CAMERA)
-                   : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
-        const LightSample s = lightAlong(frame, tiles, light, origin, direction, limit);
-        if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
-        float weight = 1.f;
-        if (!camera) {
-            weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
-                     (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
-        } else if (light.flags & LIGHT_OPAQUE_ALPHA) {
-            path.flags |= PATH_ALPHA;
-        }
-        radiance += clampSample(frame, nonMirror, throughput * s.radiance * weight);
-    }
-    path.radiance = radiance;
-
-    if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
-
-    const device Material& material = frame.materials[assignment->material];
     Surface surface;
-    surface.position = hit.position;
-    surface.ng = hit.ng;
-    surface.n = hit.n;
-    surface.wo = -direction;
     surface.shadowFix = frame.shadowFix;
-    if ((material.flags & MATERIAL_NORMAL_MAP) && dot(hit.dpds, hit.dpds) > 0.f) {
-        const float3 map = 2.f * sampleTexture(frame, tiles, material.normal.texture, hit.st, hit.footprint) - 1.f;
-        const float3 x = hit.dpds - dot(hit.dpds, hit.n) * hit.n;
-        if (map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f) {
-            const float3 tangent = normalize(x);
-            const float3 mapped = normalize(map.x * tangent + map.y * hit.side * cross(hit.n, tangent) + map.z * hit.n);
-            surface.n = adaptNormal(normalize(mix(hit.n, mapped, material.normal.value.x)), hit.ng, surface.wo);
+    const device Assignment* assignment;
+    if (path.flags & PATH_EXIT) {
+        // Light leaves here like from white paper
+        const device Material& material = frame.materials[walk->material];
+        hit.position = origin;
+        hit.ng = hit.n = direction;
+        hit.distance = 0.f;
+        hit.assignment = path.shadowReceiver;
+        assignment = frame.assignments + hit.assignment;
+        surface.position = origin;
+        surface.ng = surface.n = surface.wo = direction;
+        surface.scatter = {};
+        surface.count = 1;
+        thread Lobe& lobe = surface.lobes[0];
+        lobe = {};
+        lobe.kind = LOBE_LAMBERT;
+        lobe.normal = direction;
+        lobe.color = lobe.weight = 1.f;
+        lobe.under = lobe.pick = lobe.roughness = 1.f;
+        if (material.walkExitIor > 1.f) {
+            lobe.reflected = 1.f;
+            lobe.reflectedRatio = 1.f / material.walkExitIor;
+            lobe.spread = material.walkExitRoughness;
         }
-    }
-    const bool caustic = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
-    buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.entering, path.minRoughness, caustic);
+        path.flags &= ~uint(PATH_EXIT);
+    } else {
+        const float farthest = camera ? frame.farPlane / -dot(direction, float3(frame.viewZ)) : kInfinity;
+        const bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
+                                       origin, direction, farthest, hit);
+        assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
-    if (camera) {
-        path.flags |= PATH_ALPHA;
-        if (path.sample % frame.splits == 0) addToLayers(frame, pixel, layers, hit, material.albedo.value);
+        // Lights on the way. MoonRay lets them overlap without hiding each other.
+        const float limit = found ? hit.distance : kInfinity;
+        const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
+        const uint lightCount = camera ? frame.lightCount : from->lightCount;
+        for (uint i = 0; i < lightCount; ++i) {
+            const device Light& light = frame.lights[camera ? i : frame.lightLists[from->firstLight + i]];
+            if (camera ? !(light.flags & LIGHT_IN_CAMERA)
+                       : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
+            const LightSample s = lightAlong(frame, tiles, light, origin, direction, limit);
+            if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
+            float weight = 1.f;
+            if (!camera) {
+                weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
+                         (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
+            } else if (light.flags & LIGHT_OPAQUE_ALPHA) {
+                path.flags |= PATH_ALPHA;
+            }
+            radiance += clampSample(frame, nonMirror, throughput * s.radiance * weight);
+        }
+        path.radiance = radiance;
+
+        if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
+
+        const device Material& material = frame.materials[assignment->material];
+        surface.position = hit.position;
+        surface.ng = hit.ng;
+        surface.wo = -direction;
+        surface.n = mapNormal(frame, tiles, material, hit, hit.ng, surface.wo);
+        const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
+        const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
+        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.entering, path.minRoughness,
+                     onlyDiffuse, walks);
+
+        if (camera) {
+            path.flags |= PATH_ALPHA;
+            if (path.sample % frame.splits == 0) addToLayers(frame, pixel, layers, hit, material.albedo.value);
+        }
+        radiance += clampSample(frame, nonMirror, throughput * surface.emission);
+        path.radiance = radiance;
     }
-    radiance += clampSample(frame, nonMirror, throughput * surface.emission);
-    path.radiance = radiance;
-    if (!surface.count) return false;
+    if (!surface.count && surface.scatter.pick <= 0.f) return false;
 
     Random random = {path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
                      depths.x * 1024u + 8u};
@@ -302,12 +348,18 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     float3 keptValue = 0.f;
     uint keptLight = 0;
     float total = 0.f, reservoir = camera ? 0.f : random.pair().x;
-    for (uint k = 0; k < lights * repeats; ++k) {
+    bool transmits = false, reflects = false;
+    for (uint i = 0; i < surface.count; ++i) {
+        const bool through = surface.lobes[i].transmits();
+        transmits = transmits || (through && surface.lobes[i].kind != LOBE_CLEAR);
+        reflects = reflects || !through;
+    }
+    for (uint k = 0; k < (surface.count ? lights * repeats : 0u); ++k) {
         const uint order = k / repeats;
         const uint which = frame.lightLists[assignment->firstLight + order];
         const device Light& light = frame.lights[which];
         const LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
-        if (s.pdf <= 0.f || dot(s.direction, hit.ng) <= 0.f) continue;
+        if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         float pdf;
         const float3 f = evalSurface(frame, surface, s.direction, light.diffuseScale, light.specularScale,
                                      light.visibility, pdf);
@@ -350,20 +402,57 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     }
     path.radiance = radiance;
 
-    // One lobe takes the path on
+    // One lobe takes the path on, or the light goes below the surface
+    if (surface.scatter.pick > 0.f) path.flags += 1u << PATH_WALKS_SHIFT;
     float2 pick = random.pair();
+    if (surface.scatter.pick > 0.f && pick.x < surface.scatter.pick) {
+        const device Material& material = frame.materials[assignment->material];
+        const Medium medium = makeMedium(frame, material, surface.scatter.color, surface.scatter.distance);
+        const float epsilon = min(nearest, max(min(1e-3f, .0001f / maxOf(medium.sigma)), 1e-6f * maxOf(abs(hit.position))));
+        throughput *= surface.scatter.weight / (surface.scatter.pick * material.walkExitFlux);
+        const float3 start = hit.position - epsilon * hit.ng;
+        path.origin = start;
+        path.direction = -cosineAround(hit.n, random.pair());
+        path.throughput = throughput;
+        path.flags = (path.flags & ~uint(PATH_WALK_ENTERED)) | PATH_WALKING |
+                     (hit.entering ? PATH_WALK_ENTERED : 0u);
+        path.distance += hit.distance;
+        path.width += path.spread * hit.distance;
+        path.shadowReceiver = hit.assignment;
+        walk->color = surface.scatter.color;
+        walk->distance = surface.scatter.distance;
+        walk->normal = hit.n;
+        walk->material = assignment->material;
+        walk->start = start;
+        walk->footprint = path.width;
+        walk->epsilon = epsilon;
+        walk->shell = 1;
+        walk->count = 0;
+        return true;
+    }
+    if (!surface.count) return false;
+    pick.x -= surface.scatter.pick;
     uint chosen = 0;
     for (; chosen + 1 < surface.count && pick.x >= surface.lobes[chosen].pick; ++chosen) {
         pick.x -= surface.lobes[chosen].pick;
     }
     thread const Lobe& lobe = surface.lobes[chosen];
     if (lobe.pick <= 0.f) return false;
-    const float3 next = sampleLobe(surface, lobe, random.pair());
-    if (dot(next, hit.ng) <= 0.f) return false;
+    bool trapped;
+    float3 f;
     float pdf;
-    const float3 f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
-    if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
-    throughput *= f / pdf;
+    const float3 next = sampleLobe(frame, surface, lobe, random.pair(), trapped, f, pdf);
+    if (!(dot(next, next) > .5f) || (dot(next, hit.ng) <= 0.f) != lobe.transmits()) return false;
+    if (lobe.kind == LOBE_CLEAR) {
+        // No other lobe or light sample can find this direction
+        throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
+        pdf = 1e18f;
+    } else {
+        if (trapped) pdf *= lobe.pick;
+        else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
+        if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
+        throughput *= f / pdf;
+    }
 
     const bool mirror = !lobe.diffuse() && lobe.roughness < kLightEpsilon;
     const uint kind = lobe.diffuse() ? 1 : mirror ? 3 : 2;
@@ -383,7 +472,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.lastPdf = pdf;
     path.lightChoice = choice;
     path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
-    path.flags = (path.flags & PATH_ALPHA) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
+    path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
+                 (lobe.transmits() ? PATH_TRANSMITTED : 0u) |
                  (kind == 1 ? PATH_FROM_DIFFUSE : kind == 2 ? PATH_FROM_GLOSSY : PATH_FROM_MIRROR);
     path.distance += hit.distance;
     path.width += path.spread * hit.distance;
@@ -483,6 +573,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
                  device moonray::native::Pixel* pixels [[buffer(10)]],                                  \
                  device float* layers [[buffer(11)]],                                                   \
                  const device uint2* pixelList [[buffer(12)]],                                          \
+                 device moonray::native::Walk* walks [[buffer(13)]],                                    \
                  uint index [[thread_position_in_grid]])                                                \
 {                                                                                                       \
     using namespace moonray::native;                                                                    \
@@ -494,7 +585,8 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
         tracer = {accel, table};                                                                        \
     device Pixel& pixel = pixels[path.pixel];                                                           \
     const uint packed = pixelList[path.pixel].x;                                                        \
-    if (stepPath(frame, tiles, records, tracer, path, pixel, layers + path.pixel * frame.layerFloats,   \
+    if (stepPath(frame, tiles, records, tracer, path, walks + slot, pixel,                              \
+                 layers + path.pixel * frame.layerFloats,                                               \
                  uint2(packed & 0xffffu, packed >> 16))) {                                              \
         nextLive[atomic_fetch_add_explicit(counts + filling, 1, memory_order_relaxed)] = slot;          \
     } else {                                                                                            \

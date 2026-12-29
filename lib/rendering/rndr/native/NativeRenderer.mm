@@ -6,11 +6,14 @@
 
 #include <moonray/rendering/pbr/core/Aov.h>
 #include <moonray/rendering/pbr/core/Distribution.h>
+#include <moonray/rendering/pbr/integrator/WalkAlbedo.h>
 #include <moonray/rendering/rndr/Film.h>
 #include <moonray/rendering/rt/gpu/GPUAccelerator.h>
 #include <moonray/rendering/rt/gpu/metal/MetalGPUAccelerator.h>
 #include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/shading/bsdf/cook_torrance/energy_compensation/ReflectionAlbedo.h>
+#include <moonray/rendering/shading/bsdf/cook_torrance/energy_compensation/TransmissionAlbedo.h>
+#include <moonray/rendering/shading/bsdf/fabric/VelvetAlbedo.h>
 #include <scene_rdl2/render/logging/logging.h>
 #include <scene_rdl2/render/util/GetEnv.h>
 
@@ -86,8 +89,8 @@ struct NativeRenderer::Impl
 
     NativeScene mScene;
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mGgx, mTileTable;
-    Buffer mPaths, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
+        mDistributions, mInstances, mLayers, mTables, mTileTable;
+    Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
     std::vector<Held<id<MTLTexture>>> mLightTextures;
@@ -481,7 +484,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
         mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mGgx
+        mDistributions, mInstances, mLayers, mTables
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
     std::vector<id<MTLResource>> tiles;
@@ -551,10 +554,13 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         for (size_t i = 0; i < m.mTileOrder.size(); ++i) {
             handles[i] = m.mTileOrder[i] ? m.mTileOrder[i].gpuResourceID : MTLResourceID{0};
         }
-        if (!m.mGgx) {
-            std::vector<float> table(33 * 34);
-            shading::ReflectionAlbedo::copyGgx(table.data());
-            m.upload(m.mGgx, table);
+        if (!m.mTables) {
+            std::vector<float> table(native::TABLE_END);
+            shading::ReflectionAlbedo::copyTo(table.data() + native::TABLE_GGX);
+            shading::TransmissionAlbedo::copyTo(table.data() + native::TABLE_GLASS_ENTER);
+            shading::VelvetAlbedo::copyTo(table.data() + native::TABLE_VELVET);
+            std::copy_n(&pbr::walkRoot[0][0], 14 * 33, table.data() + native::TABLE_WALK);
+            m.upload(m.mTables, table);
         }
         if (!m.upload(m.mAssignments, m.mScene.mAssignments) || !m.upload(m.mMaterials, m.mScene.mMaterials) ||
             !m.upload(m.mTextures, m.mScene.mTextures) || !m.upload(m.mLights, m.mScene.mLights) ||
@@ -573,7 +579,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.distributions = [m.mDistributions.get() gpuAddress];
         frame.instances = [m.mInstances.get() gpuAddress];
         frame.layers = [m.mLayers.get() gpuAddress];
-        frame.ggx = [m.mGgx.get() gpuAddress];
+        frame.tables = [m.mTables.get() gpuAddress];
         if (!m.upload(m.mFrame, std::vector<native::Frame>{frame})) return false;
 
         // Room for every pixel, and for as many paths as run at once
@@ -583,6 +589,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             buffer = Buffer([m.mDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared]);
         };
         allocate(m.mPaths, paths * sizeof(native::Path));
+        allocate(m.mWalks, m.mScene.mWalkWaves ? paths * sizeof(native::Walk) : sizeof(native::Walk));
         allocate(m.mLive[0], paths * sizeof(uint32_t));
         allocate(m.mLive[1], paths * sizeof(uint32_t));
         allocate(m.mCounts, 4 * sizeof(uint32_t));
@@ -590,7 +597,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mPixels, pixels * sizeof(native::Pixel));
         allocate(m.mPixelList, pixels * 2 * sizeof(uint32_t));
         allocate(m.mLayerValues, std::max<size_t>(pixels * frame.layerFloats, 4) * sizeof(float));
-        for (const Buffer* b : { &m.mPaths, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
+        for (const Buffer* b : { &m.mPaths, &m.mWalks, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
                                  &m.mPixelList, &m.mLayerValues }) {
             if (!b->get()) return m.fail("not enough GPU memory");
         }
@@ -661,7 +668,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     compute(encoder, m.mBegin, count);
 
                     // One surface at a time. The last one only looks for lights.
-                    for (uint32_t depth = 0; depth < frame.maxDepth + 2; ++depth) {
+                    for (uint32_t depth = 0; depth < frame.maxDepth + 2 + m.mScene.mWalkWaves; ++depth) {
                         const uint32_t reading = depth & 1, filling = 1 - reading;
                         [encoder setBuffer:m.mCounts offset:0 atIndex:0];
                         [encoder setBuffer:m.mArguments offset:0 atIndex:1];
@@ -678,6 +685,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                         [encoder setBuffer:m.mPixels offset:0 atIndex:10];
                         [encoder setBuffer:m.mLayerValues offset:0 atIndex:11];
                         [encoder setBuffer:m.mPixelList offset:0 atIndex:12];
+                        [encoder setBuffer:m.mWalks offset:0 atIndex:13];
                         [encoder dispatchThreadgroupsWithIndirectBuffer:m.mArguments
                                                    indirectBufferOffset:0
                                                   threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];

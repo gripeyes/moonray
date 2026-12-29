@@ -23,6 +23,8 @@ public:
     static float avg(float roughness);
     /// Returns the Albedo for this specific roughness, cosTheta combo
     static float at(float cosTheta, float roughness);
+    /// 20 roughnesses with 100 albedos each, then the 20 normalizations of the lobe
+    static void copyTo(float* out);
 
 private:
 

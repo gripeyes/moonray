@@ -8,6 +8,9 @@
 
 #include "VelvetAlbedo.h"
 
+#include <moonray/rendering/shading/ispc/bsdf/fabric/BsdfFabricVelvet_ispc_stubs.h>
+#include <algorithm>
+
 using namespace scene_rdl2::math;
 
 namespace moonray {
@@ -28,6 +31,15 @@ VelvetAlbedo::avg(float roughness)
 }
 
 /// Returns the albedo at this theta, roughness
+void
+VelvetAlbedo::copyTo(float* out)
+{
+    const auto* albedo = reinterpret_cast<const float*>(ispc::VelvetAlbedo_getAlbedoTable());
+    const auto* normalization = reinterpret_cast<const float*>(ispc::BsdfFabricVelvet_normalizationTable());
+    out = std::copy_n(albedo, int(ispc::VELVET_ALBEDO_TABLE_SIZE), out);
+    std::copy_n(normalization, int(ispc::VELVET_NORMALIZATION_TABLE_SIZE), out);
+}
+
 float
 VelvetAlbedo::at(float cosTheta, float roughness)
 {

@@ -32,8 +32,19 @@ enum MaterialFlags
     MATERIAL_EON            = 1 << 0,
     MATERIAL_NORMAL_MAP     = 1 << 1,
     MATERIAL_THIN           = 1 << 2,
-    MATERIAL_NO_CAUSTICS    = 1 << 3,   // no highlights seen from diffuse
-    MATERIAL_ADDITIVE_COAT  = 1 << 4
+    MATERIAL_NO_CAUSTICS    = 1 << 3,   // only diffuse is seen from diffuse
+    MATERIAL_LAYERED_COAT   = 1 << 4,   // the coat dims what is below it
+    MATERIAL_BENDING_COAT   = 1 << 5,   // and refracts
+    MATERIAL_BECKMANN       = 1 << 6,
+    MATERIAL_BECKMANN_COAT  = 1 << 7,
+    MATERIAL_LTC_FUZZ       = 1 << 8,
+    MATERIAL_ABSORBING_FUZZ = 1 << 9,
+    MATERIAL_OWN_GLASS_ROUGHNESS = 1 << 10,
+    MATERIAL_COLOR_TRANSLUCENT = 1 << 11,   // translucency dims diffuse per channel
+    MATERIAL_WALK           = 1 << 12,  // random walk below the surface
+    MATERIAL_WALK_SINGLE_ALBEDO = 1 << 14,
+    MATERIAL_WALK_OVERLAPS  = 1 << 15,  // counts the surfaces it is inside of
+    MATERIAL_WALK_NORMAL_MAP = 1 << 16
 };
 
 struct Material
@@ -51,10 +62,42 @@ struct Material
     Slot coatRoughness;
     Slot normal;                // value.x is the dial
     Slot emission;
+    Slot coatThickness;
+    Slot coatColor;             // of the light that passes a unit of the coat
+    Slot fuzz;
+    Slot fuzzColor;
+    Slot fuzzRoughness;
+    Slot transmission;
+    Slot transmissionColor;
+    Slot transmissionRoughness;
+    Slot translucency;
+    Slot translucencyColor;
+    Slot scatterDistance;       // of the random walk, in millimeters
     float ior;
     float coatIor;
     uint flags;
-    float normalScale;
+    float glassIor;             // for refraction
+    float walkAnisotropy;
+    float walkExitIor;
+    float walkExitRoughness;
+    float walkExitFlux;
+    float meters;               // of a scene unit
+    float pad0, pad1, pad2;
+};
+
+// Where the energy tables start in Frame::tables
+enum TableOffsets
+{
+    TABLE_GGX           = 0,                    // 33 x 33 albedos by roughness, 33 averages
+    TABLE_BECKMANN      = TABLE_GGX + 33 * 34,
+    TABLE_GLASS_ENTER   = TABLE_BECKMANN + 33 * 34,     // 33 x 33 x 33
+    TABLE_GLASS_LEAVE   = TABLE_GLASS_ENTER + 33 * 33 * 33,
+    TABLE_GLASS_ENTER_AVERAGE = TABLE_GLASS_LEAVE + 33 * 33 * 33,
+    TABLE_GLASS_LEAVE_AVERAGE = TABLE_GLASS_ENTER_AVERAGE + 33 * 33,
+    TABLE_VELVET        = TABLE_GLASS_LEAVE_AVERAGE + 33 * 33,  // 20 roughnesses x 100
+    TABLE_VELVET_SCALE  = TABLE_VELVET + 2000,
+    TABLE_WALK          = TABLE_VELVET_SCALE + 20,      // 14 anisotropies x 33 colors
+    TABLE_END           = TABLE_WALK + 14 * 33
 };
 
 struct Texture
@@ -199,7 +242,7 @@ struct Frame
     uint layerCount;
     uint layerFloats;
     uint hitGroupCount;
-    uint consistentSamples;
+    uint maxSubsurface;         // walks in one path
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
@@ -213,7 +256,7 @@ struct Frame
     NATIVE_PTR(float) distributions;
     NATIVE_PTR(InstanceTransform) instances;
     NATIVE_PTR(Layer) layers;
-    NATIVE_PTR(float) ggx;      // 33 x 33 albedos, then 33 averages
+    NATIVE_PTR(float) tables;   // of TableOffsets
 };
 
 // What one dispatch renders
@@ -247,7 +290,23 @@ enum PathFlags
     PATH_ONLY_LIGHTS    = 1 << 1,
     PATH_FROM_DIFFUSE   = 1 << 2,
     PATH_FROM_GLOSSY    = 1 << 3,
-    PATH_FROM_MIRROR    = 1 << 4
+    PATH_FROM_MIRROR    = 1 << 4,
+    PATH_TRANSMITTED    = 1 << 5,
+    PATH_WALKING        = 1 << 6,   // below the surface
+    PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
+    PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
+    PATH_WALKS_SHIFT    = 24        // walks so far
+};
+
+// A random walk that is under way
+struct Walk
+{
+    NativeVec3 color;      float footprint;
+    NativeVec3 distance;   uint shell;          // surfaces around the point
+    NativeVec3 normal;     uint material;
+    NativeVec3 start;      uint count;          // flights so far
+    float epsilon;
+    uint pad0, pad1, pad2;
 };
 
 struct Pixel

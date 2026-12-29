@@ -62,6 +62,7 @@ public:
 
     native::Frame mFrame = {};
     std::vector<native::Material> mMaterials;
+    uint32_t mWalkWaves = 0;                // more dispatches for random walks. 0 without any
     std::vector<native::Texture> mTextures;
     std::vector<NativeImage> mImages;       // one per texture
     std::vector<native::Assignment> mAssignments;
