@@ -131,7 +131,8 @@ enum Features
     FEATURE_ANALYTIC        = 1 << 20,
     FEATURE_FACETS          = 1 << 21,
     FEATURE_LEGACY_WALK     = 1 << 22,
-    FEATURE_ALL             = (1 << 23) - 1
+    FEATURE_DIFFUSION       = 1 << 23,
+    FEATURE_ALL             = (1 << 24) - 1
 };
 
 enum MaterialFlags
@@ -224,6 +225,7 @@ struct Material
     float walkExitIor;
     float walkExitRoughness;
     float walkExitFlux;
+    uint diffusion;         // 1 normalized, 2 dipole, 0 for walks
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
