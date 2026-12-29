@@ -138,23 +138,6 @@ varying float PBR_cranleyPattersonRotationMulti(varying float data,
     return data;
 }
 
-export void PBR_cranleyPattersonRotation(uniform unsigned int size,
-                                         uniform float data[],
-                                         uniform int32 seed)
-{
-    const uniform float x = bitsToFloat(useLowOrderBits(seed));
-    assert(x >= 0.0f);
-    assert(x <  1.0f);
-    foreach (i = 0 ... size) {
-        assert(data[i] >= 0.0f);
-        assert(data[i] <  1.0f);
-        data[i] += x;
-        data[i] = (data[i] >= 1.0f) ? data[i] - 1.0f : data[i];
-        assert(data[i] >= 0.0f);
-        assert(data[i] <  1.0f);
-    }
-}
-
 export void PBR_correlatedMultiJitter1D(uniform unsigned int arraySize,
                                         uniform float output[],
                                         uniform unsigned int totalSamples,

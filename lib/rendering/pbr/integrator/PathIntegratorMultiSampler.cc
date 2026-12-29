@@ -14,6 +14,7 @@
 #include "PathIntegratorUtil.h"
 
 #include <moonray/common/time/Timer.h>
+#include <moonray/rendering/mcrt_common/ProfileAccumulator.h>
 #include <moonray/rendering/pbr/core/Aov.h>
 #include <moonray/rendering/pbr/core/Constants.h>
 #include <moonray/rendering/pbr/core/Cryptomatte.h>
@@ -23,7 +24,31 @@
 #include "VolumeTransmittance.h"
 
 // using namespace scene_rdl2::math; // can't use this as it breaks openvdb in clang.
+#ifdef PLATFORM_APPLE
+// Adds the time until it goes out of scope. This runs for every light at every path vertex,
+// where asking the system for the time took several percent of the render.
+class RenderTimer
+{
+public:
+    explicit RenderTimer(moonray::util::AverageDouble& stat):
+        mStat(stat), mStart(moonray::mcrt_common::getProfileAccumulatorTicks()) {}
+    ~RenderTimer()
+    {
+        static const double secondsPerTick = [] {
+            uint64_t frequency;
+            __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(frequency));
+            return 1.0 / static_cast<double>(frequency);
+        }();
+        mStat += static_cast<double>(moonray::mcrt_common::getProfileAccumulatorTicks() - mStart) * secondsPerTick;
+    }
+
+private:
+    moonray::util::AverageDouble& mStat;
+    const uint64_t mStart;
+};
+#else
 using RenderTimer = moonray::time::RAIITimerAverageDouble;
+#endif
 
 namespace moonray {
 namespace pbr {
