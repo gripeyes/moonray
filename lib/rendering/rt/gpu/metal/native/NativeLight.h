@@ -479,6 +479,74 @@ inline float3 filterLocal(const device Frame& frame, const device LightFilter& f
     return float3(dot(v, cross(y, z)), dot(v, cross(z, x)), dot(v, cross(x, y))) / dot(x, cross(y, z));
 }
 
+// Match pbr/core/Util.h quadraticBSplineWarp.
+inline float cookieWarp(float r)
+{
+    if (r < 1.f / 6.f) return pow(6.f * r, 1.f / 3.f) - 1.5f;
+    if (r >= 5.f / 6.f) return 1.5f - pow(6.f * (1.f - r), 1.f / 3.f);
+    float u = (6.f * r - 3.f) * .25f;
+    for (int j = 0; j < 4; ++j) u = (8.f * u * u * u - 12.f * r + 6.f) / (12.f * u * u - 9.f);
+    return u;
+}
+
+inline float3 cookieRGB(const device float* c) { return float3(c[0], c[1], c[2]); }
+
+inline float3 cookieValue(const device Frame& frame, const device Tile* tiles,
+                          const device LightFilter& f, const device float* c, float3 p, float t, Random rng)
+{
+    const float3 v = p - mix(cookieRGB(c), cookieRGB(c + 6), t);
+    const float3 axis = mix(cookieRGB(c + 3), cookieRGB(c + 9), t);
+    const bool sphere = f.mode == 2;
+    const float outside = c[19] == 1.f ? 1.f : 0.f;
+    if (!sphere && dot(v, axis) < 0.f) return outside;
+    const float d = length(v);
+    float radius = c[15];
+    if (d > c[12]) {
+        const int i = d <= c[13] ? 0 : 1;
+        const float span = c[13 + i] - c[12 + i];
+        radius = span > 0.f ? mix(c[15 + i], c[16 + i], saturate((d - c[12 + i]) / span)) : c[16 + i];
+    }
+    float2 offset = 0.f;
+    if (radius != 0.f) {
+        const float2 u = rng.pair();
+        offset = radius * (c[18] == 0.f ? float2(cookieWarp(u.x), cookieWarp(u.y)) : toDisk(u));
+    }
+    const float3 a = rowsTimes(f.toFilter, p, 1.f), b = rowsTimes(f.toScreen, p, 1.f);
+    float2 st;
+    if (sphere) {
+        float3 dir = mix(a, b, t);
+        dir = dot(dir, dir) > 0.f ? normalize(dir) : float3(0.f, 0.f, -1.f);
+        dir = normalize(basisAround(dir).toGlobal(float3(offset, 1.f)));
+        st = float2(fract(atan2(dir.z, dir.x) * (.5f * kInvPi)), 1.f - atan2(length(dir.xz), dir.y) * kInvPi);
+    } else {
+        st = mix(a.xy / a.z, b.xy / b.z, t) + .5f + offset;
+        if (!all(isfinite(st))) return outside;
+        if ((f.mode != 3 || c[19] != 2.f) && (any(st < 0.f) || any(st > 1.f))) return outside;
+    }
+    if (f.mode == 3) {
+        GraphContext ctx = {};
+        ctx.st = st;
+        float3 value(f.color);
+        if (kMapPrograms && f.cookieTexture < -1) value *= evaluateMap(frame, tiles, -2 - f.cookieTexture, ctx);
+        else if (f.cookieTexture >= 0) value *= sampleTexture(frame, tiles, f.cookieTexture, st, float2(0.f));
+        value = mix(float3(1.f), value, f.density);
+        return f.flags & LIGHTFILTER_INVERT ? 1.f - value : value;
+    }
+    st = clamp(st, float2(sphere ? 0.f : .0005f, .0005f), float2(.9995f));
+    float3 value = float3(f.color);
+    const int w = int(c[20]), h = int(c[21]);
+    if (w && h) {
+        const float2 pos = clamp(st * float2(w, h) - .5f, 0.f, float2(w - 1, h - 1));
+        const int2 lo = int2(pos), hi = min(lo + 1, int2(w - 1, h - 1));
+        const device float* row0 = c + 22 + 3 * lo.y * w;
+        const device float* row1 = c + 22 + 3 * hi.y * w;
+        value = mix(mix(cookieRGB(row0 + 3 * lo.x), cookieRGB(row0 + 3 * hi.x), fract(pos.x)),
+                    mix(cookieRGB(row1 + 3 * lo.x), cookieRGB(row1 + 3 * hi.x), fract(pos.x)), fract(pos.y));
+    }
+    value = mix(float3(1.f), value, f.density);
+    return f.flags & LIGHTFILTER_INVERT ? 1.f - value : value;
+}
+
 inline float3 filterValue(const device Frame& frame, const device LightFilter& f, float3 p, thread const LightSample& s,
                           const device Light& light, float t)
 {
@@ -531,8 +599,8 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
     }
 }
 
-inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s,
-                          uint diffuse, uint specular, const device Light& light, float t)
+inline float3 filterLight(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& s,
+                          uint diffuse, uint specular, const device Light& light, float t, Random rng)
 {
     if (!kLightExtras) return 1.f;
     // Host emits a preorder tree with direct child counts. Reduce a group
@@ -556,6 +624,9 @@ inline float3 filterLight(const device Frame& frame, uint first, float3 p, threa
                 const uint count = f.mode <= 2 ? diffuse + specular : f.mode <= 4 ? diffuse : specular;
                 const bool active = (f.mode & 1u) ? count > 0 : count == 1;
                 next = active ? float3(f.color) : float3(1.f);
+            } else if (f.type == LIGHTFILTER_COOKIE) {
+                rng.dimension += 1;
+                next = cookieValue(frame, tiles, f, frame.curves + f.curve, p, t, rng);
             } else {
                 next = filterValue(frame, f, p, s, light, t);
             }

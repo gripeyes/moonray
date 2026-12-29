@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeFilters.h"
+#include "NativeScene.h"
+#include <moonray/rendering/pbr/lightfilter/CookieLightFilter.h>
+#include <moonray/rendering/pbr/lightfilter/CookieLightFilter_v2.h>
 
 #include <moonray/rendering/pbr/light/Light.h>
 #include <moonray/rendering/pbr/lightfilter/BarnDoorLightFilter.h>
@@ -84,6 +87,22 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
     f.density = 1.f;
     f.color = {1.f, 1.f, 1.f};
 
+    auto projection = [&](const auto* cookie) {
+        f.type = native::LIGHTFILTER_COOKIE;
+        f.density = cookie->mDensity;
+        if (cookie->mInvert) f.flags |= native::LIGHTFILTER_INVERT;
+        setRows(cookie->mProjectorR2S[0], f.toFilter, f.mode != SPHERICAL_LATLONG);
+        setRows(cookie->mProjectorR2S[1], f.toScreen, f.mode != SPHERICAL_LATLONG);
+        f.curve = int(curves.size());
+        for (int i = 0; i < 2; ++i) {
+            const auto& p = cookie->mProjectorPos[i];
+            const auto& d = cookie->mProjectorDir[i];
+            curves.insert(curves.end(), {p.x, p.y, p.z, d.x, d.y, d.z});
+        }
+        curves.insert(curves.end(), {cookie->mBlurNearDistance, cookie->mBlurMidpoint, cookie->mBlurFarDistance,
+                      cookie->mBlurNearValue, cookie->mBlurMidValue, cookie->mBlurFarValue,
+                      float(cookie->mBlurType), float(cookie->mOutsideProjection)});
+    };
     if (const auto* intensity = dynamic_cast<const pbr::IntensityLightFilter*>(filter)) {
         if (intensity->mLightPathSelection < LIGHTPATHSELECTION_ALL_PATHS ||
             intensity->mLightPathSelection > LIGHTPATHSELECTION_INDIRECT_SPECULAR_FIRST_BOUNCE) {
@@ -183,6 +202,39 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.range[1] = 1.f / size;
         f.curve = addCurve([&](float t) { return ramp->mColorRamp.eval1D(first + t * size); }, curves);
 
+    } else if (const auto* cookie = dynamic_cast<const pbr::CookieLightFilter*>(filter)) {
+        if (!cookie->mMapShader) {
+            f.type = native::LIGHTFILTER_CONSTANT;
+        } else {
+            const auto* map = reinterpret_cast<const rdl2::Map*>(cookie->mMapShader);
+            const auto slot = mScene.mapSlot(map, sWhite);
+            f.mode = 3;  // map projection retains coordinates outside the unit square in DEFAULT mode
+            f.color = slot.value;
+            f.cookieTexture = slot.texture;
+            projection(cookie);
+        }
+    } else if (const auto* cookie = dynamic_cast<const pbr::CookieLightFilter_v2*>(filter)) {
+        auto cached = mCookies.find(filter);
+        if (cached != mCookies.end()) {
+            const auto copy = filters[cached->second];
+            filters.push_back(copy);
+            return "";
+        }
+        mCookies.emplace(filter, int(filters.size()));
+        f.mode = cookie->mProjectorType;
+        f.color = toNative(cookie->mTextureFallbackColor);
+        projection(cookie);
+        const auto* image = cookie->mDistribution;
+        const int w = image ? image->getWidth() : 0, h = image ? image->getHeight() : 0;
+        if (image && (w <= 0 || h <= 0 || int64_t(w) * h > 16777216 ||
+                      curves.size() + 10 + size_t(w) * h * 3 > 67108864)) return "cookie image storage budget";
+        curves.insert(curves.end(), {float(w), float(h)});
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const auto c = image->eval((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
+                curves.insert(curves.end(), {c.r, c.g, c.b});
+            }
+        }
     } else if (const auto* group = dynamic_cast<const pbr::CombineLightFilter*>(filter)) {
         if (depth >= native::kFilterDepth) return "light filters nested too deeply";
         f.type = native::LIGHTFILTER_COMBINE;
