@@ -969,3 +969,6 @@ __intersection__sphere_im_pm(__gpu_device__ void* hgData [[buffer(0)]],
     if (!instancePathVisible(hgData, prd, instanceIdx)) return {false, true, 0.f};
     return intersectionSphere(hgData, prd, primIdx, rayOriginIn, rayDirIn, rayTmin, rayTmax, instanceIdx[instanceIdx.size() - 1], time);
 }
+
+// The renderer that keeps whole light paths on the GPU
+#include "native/Native.metal.h"

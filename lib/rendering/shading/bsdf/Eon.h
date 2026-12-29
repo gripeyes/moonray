@@ -27,9 +27,17 @@
 
 #pragma once
 
-#ifdef ISPC
+#if defined(ISPC)
 #define MOONRAY_EON_MATH(name) name
 #define MOONRAY_EON_CONSTANT static const uniform float
+#define MOONRAY_EON_OUT
+#elif defined(__METAL_VERSION__)
+namespace moonray {
+namespace shading {
+
+#define MOONRAY_EON_MATH(name) metal::name
+#define MOONRAY_EON_CONSTANT constant constexpr float
+#define MOONRAY_EON_OUT thread
 #else
 #include <algorithm>
 #include <cmath>
@@ -39,6 +47,7 @@ namespace shading {
 
 #define MOONRAY_EON_MATH(name) std::name
 #define MOONRAY_EON_CONSTANT constexpr float
+#define MOONRAY_EON_OUT
 #endif
 
 MOONRAY_EON_CONSTANT eonPi = 3.14159265358979323846f;
@@ -109,7 +118,8 @@ eonEval(float cosOut, float cosIn, float dotProjected, float roughness)
 }
 
 inline void
-eonLtcCoefficients(float mu, float r, float& a, float& b, float& c, float& d)
+eonLtcCoefficients(float mu, float r, MOONRAY_EON_OUT float& a, MOONRAY_EON_OUT float& b,
+                   MOONRAY_EON_OUT float& c, MOONRAY_EON_OUT float& d)
 {
     c = 1.0f + r * (0.20013f + (-0.506373f + 0.261777f * mu) * mu);
     if (mu == 1.0f) {
@@ -174,7 +184,8 @@ eonPdf(float cosOut, float cosIn, float localWiX, float roughness)
 // Samples a unit direction in the frame with wo = (sqrt(1 - cosOut^2), 0, cosOut).
 // cosOut is positive, and roughness and both random numbers lie in [0, 1].
 inline void
-eonSample(float cosOut, float roughness, float u1, float u2, float& x, float& y, float& z)
+eonSample(float cosOut, float roughness, float u1, float u2,
+          MOONRAY_EON_OUT float& x, MOONRAY_EON_OUT float& y, MOONRAY_EON_OUT float& z)
 {
     const float mu = MOONRAY_EON_MATH(min)(cosOut, 1.0f);
     const float phi = 2.0f * eonPi * u2;
@@ -217,6 +228,7 @@ eonSample(float cosOut, float roughness, float u1, float u2, float& x, float& y,
 }
 
 #undef MOONRAY_EON_CONSTANT
+#undef MOONRAY_EON_OUT
 #undef MOONRAY_EON_MATH
 
 #ifndef ISPC

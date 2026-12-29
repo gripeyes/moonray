@@ -7,6 +7,11 @@
 #include <moonray/rendering/shading/Intersection.h>
 #include <moonray/rendering/shading/State.h>
 
+#include <tbb/parallel_for.h>
+
+#include <algorithm>
+#include <functional>
+
 namespace moonray {
 namespace pbr {
 
@@ -183,6 +188,34 @@ void CryptomatteBuffer::addBeautySampleVector(unsigned x, unsigned y,
     addSampleVector(x, y, id, 0.f, scene_rdl2::math::Vec3f(0.f), scene_rdl2::math::Vec3f(0.f), beauty,
                     scene_rdl2::math::Vec3f(0.f), scene_rdl2::math::Vec3f(0.f), scene_rdl2::math::Vec3f(0.f),
                     scene_rdl2::math::Vec2f(0.f), depth, false);
+}
+
+void
+CryptomatteBuffer::snapshot(int layer, const scene_rdl2::fb_util::FloatBuffer& samples,
+                            scene_rdl2::fb_util::PixelBuffer<scene_rdl2::math::Vec4f>& result) const
+{
+    const unsigned width = std::min(mWidth, result.getWidth()), height = std::min(mHeight, result.getHeight());
+    tbb::parallel_for(0u, height, [&](unsigned y) {
+        std::vector<std::pair<float, float>> ranks;     // coverage and id
+        for (unsigned x = 0; x < width; ++x) {
+            ranks.clear();
+            {
+                tbb::mutex::scoped_lock lock(mPixelMutexes[getMutexIdx(x, y)]);
+                for (const Fragment& f : mPixelEntries[CRYPTOMATTE_TYPE_REGULAR][y * mWidth + x].mFragments) {
+                    ranks.emplace_back(f.mCoverage, f.mId);
+                }
+            }
+            std::sort(ranks.begin(), ranks.end(), std::greater<>());
+            const float count = mFinalized ? 1.f : samples.getPixel(x, y);
+            const float scale = count > 0.f ? 1.f / count : 0.f;
+            scene_rdl2::math::Vec4f pixel(0.f);
+            for (size_t i = 0; i < 2 && 2 * layer + i < ranks.size(); ++i) {
+                (&pixel.x)[2 * i] = ranks[2 * layer + i].second;
+                (&pixel.x)[2 * i + 1] = ranks[2 * layer + i].first * scale;
+            }
+            result.setPixel(x, y, pixel);
+        }
+    });
 }
 
 void CryptomatteBuffer::finalize(const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount) 

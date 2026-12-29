@@ -185,6 +185,10 @@ public:
 
     void finalize(const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount);
     void outputFragments(unsigned x, unsigned y, int numLayers, float *dest, const scene_rdl2::rdl2::RenderOutput& ro) const;
+    // Ranks 2 * layer and the next one of every pixel. Leaves the fragments as they are,
+    // so it may run while samples are added.
+    void snapshot(int layer, const scene_rdl2::fb_util::FloatBuffer& samples,
+                  scene_rdl2::fb_util::PixelBuffer<scene_rdl2::math::Vec4f>& result) const;
 
     void unfinalize(const scene_rdl2::fb_util::PixelBuffer<unsigned>& samplesCount);
     void addFragments(unsigned x, unsigned y,

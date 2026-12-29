@@ -2137,7 +2137,8 @@ RenderDriver::flushXPUQueues(mcrt_common::ThreadLocalState *tls, scene_rdl2::all
 {
     unsigned numFlushed = 0;
 
-    if (mFs.mExecutionMode == mcrt_common::ExecutionMode::XPU) {
+    // The native renderer has none
+    if (mFs.mExecutionMode == mcrt_common::ExecutionMode::XPU && mXPURayQueue) {
         numFlushed += mXPUOcclusionRayQueue->flush(tls, arena);
         numFlushed += mXPURayQueue->flush(tls, arena);
     }

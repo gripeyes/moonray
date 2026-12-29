@@ -1,6 +1,8 @@
 // Copyright 2023-2024 DreamWorks Animation LLC and Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+#include <mutex>
+#include <unordered_map>
 #include <scene_rdl2/render/util/GetEnv.h>
 #include <moonray/rendering/geom/prim/NamedPrimitive.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
@@ -48,6 +50,28 @@
 
 namespace moonray {
 namespace rt {
+
+namespace {
+std::mutex sSerialMutex;
+std::unordered_map<const geom::internal::Primitive*, uint64_t> sSerials;
+
+void
+noteTessellated(const geom::internal::Primitive* primitive)
+{
+    static uint64_t last = 0;
+    std::lock_guard<std::mutex> lock(sSerialMutex);
+    if (sSerials.size() > 100000) sSerials.clear();     // most of them are long gone
+    sSerials[primitive] = ++last;
+}
+} // anonymous namespace
+
+uint64_t
+getTessellationSerial(const geom::internal::Primitive* primitive)
+{
+    std::lock_guard<std::mutex> lock(sSerialMutex);
+    const auto it = sSerials.find(primitive);
+    return it == sSerials.end() ? 0 : it->second;
+}
 
 using namespace scene_rdl2::math;
 using namespace scene_rdl2::util;
@@ -502,6 +526,12 @@ private:
     const scene_rdl2::rdl2::Geometry* mGeometry;
     const scene_rdl2::rdl2::Layer* mLayer;
 };
+
+static std::string
+milliseconds(double start)
+{
+    return std::to_string(int(1000. * (scene_rdl2::util::getSeconds() - start) + .5)) + " ms";
+}
 
 GeometryManager::GeometryManager(scene_rdl2::rdl2::SceneContext* sceneContext,
         const GeometryManagerOptions& options):
@@ -969,6 +999,7 @@ GeometryManager::bakeGeometry(scene_rdl2::rdl2::Layer* layer,
                                                                 mVolumeAssignmentTable.get());
 
                 geom::internal::TessellationStats tessStats;
+                noteTessellated(prim);
                 prim->tessellate(params, tessStats);
 
                 // Bake the density map of a volume shader bound to this primitive. This is more
@@ -1403,6 +1434,7 @@ GeometryManager::tessellate(scene_rdl2::rdl2::Layer* layer,
         const geom::MotionBlurParams& motionBlurParams,
         const scene_rdl2::rdl2::Camera* globalDicingCamera)
 {
+    const double start = scene_rdl2::util::getSeconds();
     mOptions.stats.logString(
         "---------- Tessellating Geometry -------------------------");
     size_t statsSize = mOptions.stats.mPerPrimitiveTessellationTime.size();
@@ -1490,6 +1522,7 @@ GeometryManager::tessellate(scene_rdl2::rdl2::Layer* layer,
                                                                     fastGeomUpdate,
                                                                     /* isBaking = */ false,
                                                                     mVolumeAssignmentTable.get());
+                noteTessellated(prim);
                 prim->tessellate(tessParams, tessStats);
 
                 // Bake the density map of a volume shader bound to this primitive. This is more
@@ -1527,7 +1560,7 @@ GeometryManager::tessellate(scene_rdl2::rdl2::Layer* layer,
     malloc_trim(0);
 #endif
 
-    mOptions.stats.logString("Tessellation finished.");
+    mOptions.stats.logString("Tessellation finished in " + milliseconds(start) + ".");
 
     if (tessellationCancelCondition) {
         mOptions.stats.mGeometryManagerExecTracker.finalizeTessellationItem(true); // cancel = true
@@ -1549,6 +1582,7 @@ void GeometryManager::updateAccelerator(const scene_rdl2::rdl2::Layer* layer,
         const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap& g2s,
         OptimizationTarget accelMode)
 {
+    const double start = scene_rdl2::util::getSeconds();
     mOptions.stats.logString(
         "---------- Building BVH ----------------------------------");
     Timer buildBVHTimer(mOptions.stats.mBuildAcceleratorTime);
@@ -1558,10 +1592,10 @@ void GeometryManager::updateAccelerator(const scene_rdl2::rdl2::Layer* layer,
     if (mSceneContext->getSceneVariables().get(
         scene_rdl2::rdl2::SceneVariables::sFastGeomUpdate)) {
         mEmbreeAccelerator->build(accelMode, mChangeStatus, layer,
-            geometrySets, nullptr);
+            geometrySets, nullptr, mDeferAccelerator);
     } else {
         mEmbreeAccelerator->build(accelMode, mChangeStatus, layer,
-            geometrySets, &g2s);
+            geometrySets, &g2s, mDeferAccelerator);
     }
 
 #ifndef __APPLE__
@@ -1570,9 +1604,10 @@ void GeometryManager::updateAccelerator(const scene_rdl2::rdl2::Layer* layer,
     malloc_trim(0);
 #endif
 
-    mOptions.stats.logString("BVH build finished.");
+    mOptions.stats.logString("BVH build finished in " + milliseconds(start) + ".");
 
     buildBVHTimer.stop();
+    if (mDeferAccelerator) return; // the bounds would build it
 
     const BBox3f bounds = mEmbreeAccelerator->getBounds();
     const Vec3f& lower = bounds.lower;
@@ -1599,6 +1634,7 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
     scene_rdl2::rdl2::Layer::GeometryToRootShadersMap g2s;
     const_cast<scene_rdl2::rdl2::Layer*>(layer)->getAllGeometryToRootShaders(g2s);
 
+    const double start = scene_rdl2::util::getSeconds();
     mOptions.stats.logString("---------- Setting up GPU ----------------------------------");
 
     Timer buildGPUBVHTimer(mOptions.stats.mBuildGPUAcceleratorTime);
@@ -1614,6 +1650,10 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
     }
 #endif
     if (!reused) {
+#if MOONRAY_USE_METAL
+        // Meshes that stay the same take these over
+        const std::shared_ptr<void> kept = mGPUAccelerator ? mGPUAccelerator->keepStructures() : nullptr;
+#endif
         mGPUAccelerator.reset();
         mGPUAccelerator.reset(new GPUAccelerator(allowUnsupportedFeatures, numCPUThreads,
                                                  layer, geometrySets, &g2s, warningMsgs, &errorMsg));
@@ -1638,7 +1678,7 @@ void GeometryManager::updateGPUAccelerator(bool allowUnsupportedFeatures,
         mGPUAccelerator->setOcclusionPeer(mEmbreeAccelerator.get());
     }
 #endif
-    mOptions.stats.logString("GPU setup finished.  Using GPU: " +
+    mOptions.stats.logString("GPU setup finished in " + milliseconds(start) + ".  Using GPU: " +
         mGPUAccelerator->getGPUDeviceName());
 }
 

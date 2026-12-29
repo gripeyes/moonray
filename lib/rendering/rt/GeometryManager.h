@@ -36,6 +36,9 @@ class VolumeAssignmentTable;
 
 namespace rt {
 
+/// Changes each time the primitive is tessellated. 0 when that is not known.
+uint64_t getTessellationSerial(const geom::internal::Primitive* primitive);
+
 enum class ChangeFlag;
 
 typedef tbb::concurrent_unordered_map<geom::internal::Primitive *, std::atomic<unsigned int>> PrimitiveReferenceCountMap;
@@ -196,6 +199,9 @@ public:
         return mVolumeAssignmentTable.get();
     }
 
+    /// Leave the CPU ray structure unbuilt until something needs it, for renders on the GPU
+    void setDeferAccelerator(bool defer) { mDeferAccelerator = defer; }
+
     finline const rt::EmbreeAccelerator* getEmbreeAccelerator() const
     {
         return mEmbreeAccelerator.get();
@@ -249,6 +255,7 @@ private:
 
     // The Embree spatial accelerator for ray intersection.
     std::unique_ptr<EmbreeAccelerator> mEmbreeAccelerator;
+    bool mDeferAccelerator = false;
 
     // The GPU spatial accelerator for ray intersection.
     std::unique_ptr<GPUAccelerator> mGPUAccelerator;

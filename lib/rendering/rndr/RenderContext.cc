@@ -5,6 +5,7 @@
 #include <moonray/rendering/pbr/light/Light.h>
 
 #include "RenderContext.h"
+#include "native/NativeRenderer.h"
 
 #include "RenderOutputHelper.h"
 #include "AttributeOverrides.h"
@@ -867,9 +868,12 @@ RenderContext::startFrame(const bool simulationMode)
         mExecutionMode = ExecutionMode::VECTORIZED;
     break;
 
+    case ExecutionMode::METAL:
     case ExecutionMode::XPU:
         // XPU mode inherits the same limitations of vector mode
-        executionModeString = "Executing an xpu render since execution mode was set to xpu.";
+        executionModeString = desiredExecutionMode == ExecutionMode::METAL
+            ? "Native Metal requested. Each frame falls back to xpu if the scene needs it."
+            : "Executing an xpu render since execution mode was set to xpu.";
         if (!vecSupport) {
             executionModeString += "  The following features will be missing: ";
             executionModeString += missingVecFeatures;
@@ -1068,7 +1072,8 @@ RenderContext::startFrame(const bool simulationMode)
     if (frameState.mExecutionMode == mcrt_common::ExecutionMode::XPU) {
         // Free any existing queues.  TODO: be smarter about not recreating these.
         mDriver->freeXPUQueues();
-        mDriver->createXPUQueues(frameState.mGPUAccel);
+        // Native Metal has its own. It makes these when it has to fall back.
+        if (!frameState.mNative) mDriver->createXPUQueues(frameState.mGPUAccel);
     }
 
     if (execResult == RP_RESULT::CANCELED) {
@@ -1355,6 +1360,18 @@ const pbr::CryptomatteBuffer*
 RenderContext::getCryptomatteBuffer() const
 {
     return mDriver->getCryptomatteBuffer();
+}
+
+bool
+RenderContext::snapshotCryptomatte(scene_rdl2::fb_util::VariablePixelBuffer *buffer, int layer) const
+{
+    const pbr::CryptomatteBuffer* cryptomatte = getCryptomatteBuffer();
+    if (!cryptomatte) return false;
+    scene_rdl2::fb_util::FloatBuffer samples;
+    mDriver->snapshotWeightBuffer(&samples, true, true);
+    buffer->init(scene_rdl2::fb_util::VariablePixelBuffer::FLOAT4, samples.getWidth(), samples.getHeight());
+    cryptomatte->snapshot(layer, samples, buffer->getFloat4Buffer());
+    return true;
 }
 
 void
@@ -2516,6 +2533,12 @@ RenderContext::loadGeometries(const rt::ChangeFlag flag)
 
     timer.start();
 
+#if MOONRAY_USE_METAL
+    // Native frames trace on the GPU. Anything else that traces has it built first.
+    mGeometryManager->setDeferAccelerator(
+        mOptions.getDesiredExecutionMode() == mcrt_common::ExecutionMode::METAL);
+#endif
+
     const pbr::Scene * scene = getScene();
 
     // Camera may require per geometry primitive attributes (e.g. the BakeCamera)
@@ -2809,8 +2832,10 @@ RenderContext::reportVectorMemory()
 void
 RenderContext::reportXPUMemory()
 {
-    size_t rayQueueBytes = mDriver->mXPURayQueue->getMemoryUsed();
-    size_t occlusionRayQueueBytes = mDriver->mXPUOcclusionRayQueue->getMemoryUsed();
+    // Native Metal makes these only when it falls back
+    size_t rayQueueBytes = mDriver->mXPURayQueue ? mDriver->mXPURayQueue->getMemoryUsed() : 0;
+    size_t occlusionRayQueueBytes =
+        mDriver->mXPUOcclusionRayQueue ? mDriver->mXPUOcclusionRayQueue->getMemoryUsed() : 0;
     size_t cpuMemoryBytes = mGeometryManager->getGPUAccelerator()->getCPUMemoryUsed();
 
     mRenderStats->logXPUMemoryUsage(rayQueueBytes, occlusionRayQueueBytes, cpuMemoryBytes);
@@ -2996,6 +3021,15 @@ RenderContext::buildFrameState(FrameState *fs, double frameStartTime, const bool
 
     fs->mEmbreeAccel = MNRY_VERIFY(mGeometryManager->getEmbreeAccelerator());
     fs->mGPUAccel = mGeometryManager->getGPUAccelerator(); // may be nullptr if not in xpu mode
+    fs->mNative = nullptr;
+#if MOONRAY_USE_METAL
+    if (mOptions.getDesiredExecutionMode() == mcrt_common::ExecutionMode::METAL && fs->mGPUAccel) {
+        if (!mNative) mNative = std::make_shared<NativeRenderer>();
+        fs->mNative = mNative.get();
+    } else {
+        mNative.reset();
+    }
+#endif
     fs->mLayer = MNRY_VERIFY(mLayer);
     fs->mTextureBlur = vars.get(scene_rdl2::rdl2::SceneVariables::sTextureBlur);
     fs->mFatalColor = vars.get(scene_rdl2::rdl2::SceneVariables::sFatalColor);

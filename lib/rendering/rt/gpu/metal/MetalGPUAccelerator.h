@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <moonray/rendering/geom/prim/Instance.h>
 
 #include "MetalGPUMath.h"
@@ -68,6 +69,8 @@ public:
                   const void* bundledOcclRaysUMA,
                   const size_t bundledOcclRayStride) const;
 
+    std::shared_ptr<void> keepStructures() const;
+
     // False requests a fresh accelerator when worker count or policy changes.
     bool refresh(bool allowUnsupportedFeatures, uint32_t numCPUThreads,
                  const scene_rdl2::rdl2::Layer* layer,
@@ -82,7 +85,41 @@ public:
 
     void* instanceIdToInstancePtr(unsigned int instanceId) const;
 
+    // The scene as the native renderer needs it. Kernels that trace rays must be
+    // linked with this accelerator's intersection functions.
+    struct NativeMesh
+    {
+        uint32_t record;            // index of its hit record
+        uint32_t triangles;
+        const HitGroupData* data;   // on the CPU, but its pointers are the GPU's
+        const int* assignments;
+        const unsigned* indices;
+        const float* vertices;      // 4 floats each
+        std::shared_ptr<void> structure;    // the same one while the points are the same
+    };
+    bool waitUntilReady() const;    // false when the scene did not reach the GPU
+    uint64_t getGeneration() const { return mGeneration; }  // changes with the geometry
+    // Empty unless something here cannot be drawn by the native renderer
+    std::string findNativeObstacle() const;
+    std::vector<NativeMesh> getNativeMeshes() const;
+    uint32_t getRecordCount() const { return mHitGroupRecordBuf.count(); }
+    // Object to world, three rows of four. The identity where there is no instance.
+    void getInstanceRows(uint32_t record, float* rows) const;
+    id<MTLDevice> getDevice() const { return mContext; }
+    id<MTLLibrary> getLibrary() const { return mModule; }
+    // Makes a native kernel for materials with these native::Features, or only loads one that was
+    // made before. It may be called later than the accelerator lives and from any thread.
+    using NativePipelineMaker = std::function<bool(uint32_t features, bool onlySaved,
+                                                   id<MTLComputePipelineState>* pipeline,
+                                                   id<MTLIntersectionFunctionTable>* table, std::string* errorMsg)>;
+    NativePipelineMaker getNativePipelineMaker(const char* kernel, std::string* errorMsg) const;
+    // Buffers 1 to 3 of the kernel
+    void bindNative(id<MTLComputeCommandEncoder> encoder, id<MTLIntersectionFunctionTable> table) const;
+
 private:
+    NSArray* linkedFunctions(std::string* errorMsg) const;
+    uint64_t mGeneration = 0;
+
     bool build(const scene_rdl2::rdl2::Layer *layer,
                const scene_rdl2::rdl2::SceneContext::GeometrySetVector& geometrySets,
                const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
@@ -119,6 +156,7 @@ private:
     MetalGPUPrimitiveGroup* mRootGroup;
     std::thread mUpdate;
     std::atomic<bool> mReady{true};
+    std::atomic<bool> mFailed{false};
     void releaseScene();
     bool finishStructure(std::string* error);
     SharedGroupMap mSharedGroups;

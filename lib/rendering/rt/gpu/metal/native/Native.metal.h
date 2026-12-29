@@ -1,0 +1,779 @@
+// Copyright 2026 DreamWorks Animation LLC
+// SPDX-License-Identifier: Apache-2.0
+
+// The native Metal renderer. Included by MetalGPUPrograms.metal, because the
+// intersection functions there have to be linked into these kernels.
+//
+// nativeBegin makes one camera path per pixel. nativeStep takes every live path
+// to its next surface, adds the light found there and queues what goes on.
+// nativePrepare turns the queue length into the size of the next dispatch.
+
+#pragma once
+
+#include "NativeTypes.h"
+#include "NativeMath.h"
+#include "NativeSurface.h"
+#include "NativeLight.h"
+
+namespace moonray {
+namespace native {
+
+// Ray masks of MoonRay
+constant uint kCameraRay = 1u << 0;
+constant uint kDiffuseRay = 1u << 2;
+constant uint kGlossyRay = 1u << 4;
+constant uint kMirrorRay = 1u << 6;
+
+struct Hit
+{
+    float3 position, ng, n, dpds;
+    float2 st, footprint;
+    float distance;
+    uint mesh;
+    uint corner;
+    float3 weights;
+    int assignment;
+    bool entering;
+    float side;
+};
+
+inline uint rayMask(uint flags)
+{
+    const uint mask = flags & PATH_FROM_DIFFUSE ? kDiffuseRay : flags & PATH_FROM_GLOSSY ? kGlossyRay
+                    : flags & PATH_FROM_MIRROR ? kMirrorRay : kCameraRay;
+    return flags & PATH_TRANSMITTED ? mask << 1 : mask;
+}
+
+template <typename Accel, typename Table, typename Intersector, bool moving>
+struct Tracer
+{
+    Accel accel;
+    Table table;
+
+    typename Intersector::result_type
+    trace(metal::raytracing::ray r, uint mask, bool any, thread PerRayData& prd) const
+    {
+        Intersector query;
+        query.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
+        if (any) query.accept_any_intersection(true);
+        else query.force_opacity(forced_opacity::non_opaque);
+        if constexpr (moving) return query.intersect(r, accel, mask, 0.f, table, prd);
+        else return query.intersect(r, accel, mask, table, prd);
+    }
+};
+
+// What a ray hit, from its raw intersection
+template <typename Found>
+inline void describe(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
+                     float startWidth, float spread, float3 direction, thread Hit& hit)
+{
+    const uint leaf = found.user_instance_id[found.instance_count - 1];
+    const device HitGroupData& record = records[leaf];
+    const device Mesh& mesh = frame.meshes[leaf];
+    const uint first = 3 * found.primitive_id;
+    const device auto* index = record.mMeshIndices + first;
+    const float2 uv = found.triangle_barycentric_coord;
+    hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
+    hit.mesh = leaf;
+    hit.corner = mesh.firstCorner + first;
+
+    const float3 a = record.mMeshVertices[index[0]];
+    const float3 ab = record.mMeshVertices[index[1]] - a, ac = record.mMeshVertices[index[2]] - a;
+    const device Corner* corners = frame.corners + hit.corner;
+    const float2 sa(corners[0].s, corners[0].t);
+    const float2 sb = float2(corners[1].s, corners[1].t) - sa, sc = float2(corners[2].s, corners[2].t) - sa;
+
+    hit.position = a + uv.x * ab + uv.y * ac;
+    hit.ng = cross(ab, ac);
+    hit.n = normalize(unpackNormal(corners[0].normal) * hit.weights.x + unpackNormal(corners[1].normal) * uv.x +
+                      unpackNormal(corners[2].normal) * uv.y);
+    hit.st = sa + uv.x * sb + uv.y * sc;
+
+    const float area = sb.x * sc.y - sb.y * sc.x;
+    float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
+    float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
+    for (int level = int(found.instance_count) - 2; level >= 0; --level) {
+        const device InstanceTransform& m = frame.instances[found.user_instance_id[level]];
+        hit.position = transformPoint(m, hit.position);
+        hit.ng = transformNormal(m, hit.ng);
+        hit.n = normalize(transformNormal(m, hit.n));
+        dpds = transformVector(m, dpds);
+        dpdt = transformVector(m, dpdt);
+    }
+    hit.ng = normalize(hit.ng);
+    hit.dpds = dpds;
+    hit.side = dot(cross(hit.n, dpds), dpdt) < 0.f ? -1.f : 1.f;
+    hit.entering = dot(hit.ng, direction) < 0.f;
+    if (!hit.entering) {
+        hit.ng = -hit.ng;
+        hit.n = -hit.n;
+        hit.side = -hit.side;
+    }
+    hit.distance = found.distance;
+    hit.assignment = record.mAssignmentIds[found.primitive_id];
+    const float width = startWidth + spread * hit.distance;
+    hit.footprint = width / sqrt(max(float2(length_squared(dpds), length_squared(dpdt)), 1e-20f));
+}
+
+// False when the path has to end: nothing hit, or something this renderer
+// does not know, which the host rules out beforehand.
+template <typename Trace>
+inline bool findSurface(const device Frame& frame, thread const Trace& tracer, const device HitGroupData* records,
+                        uint mask, float nearest, float startWidth, float spread,
+                        float3 origin, float3 direction, float farthest, thread Hit& hit)
+{
+    PerRayData prd = {};
+    prd.regular = true;
+    prd.mask = mask;
+    prd.hitGroupCount = frame.hitGroupCount;
+    const auto found = tracer.trace(metal::raytracing::ray(origin, direction, nearest, farthest),
+                                    kMetalRegularRayMask, false, prd);
+    if (prd.badInstancePath || found.type != intersection_type::triangle || !found.instance_count) return false;
+    describe(frame, found, records, startWidth, spread, direction, hit);
+    return true;
+}
+
+inline float presenceAt(const device Frame& frame, const device Tile* tiles, thread const Hit& hit)
+{
+    if (hit.assignment < 0 || frame.assignments[hit.assignment].material < 0) return 1.f;
+    const device Material& material = frame.materials[frame.assignments[hit.assignment].material];
+    if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
+    const float presence = saturate(average(evaluate(frame, tiles, material.presence, hit.st, hit.footprint)));
+    return material.presenceThreshold > 0.f ? (presence >= material.presenceThreshold ? 1.f : 0.f) : presence;
+}
+
+// The normal of the surface with its normal map, or the smooth one.
+// The length tells how much the image pyramid averaged away.
+inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, const device Slot& slot,
+                        thread const Hit& hit, float3 ng, float3 wo, thread float& mapLength)
+{
+    mapLength = 1.f;
+    if (!(dot(hit.dpds, hit.dpds) > 0.f)) return hit.n;
+    float3 map = sampleTexture(frame, tiles, slot.texture, hit.st, hit.footprint);
+    if (!(frame.textures[slot.texture].flags & TEXTURE_DECODED)) map = 2.f * map - 1.f;
+    mapLength = length(map);
+    const float3 x = hit.dpds - dot(hit.dpds, hit.n) * hit.n;
+    if (!(map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f)) return hit.n;
+    const float3 tangent = normalize(x);
+    const float3 mapped = normalize(map.x * tangent + map.y * hit.side * cross(hit.n, tangent) + map.z * hit.n);
+    return adaptNormal(normalize(mix(hit.n, mapped, slot.value.x)), ng, wo);
+}
+
+// How much of the light arrives: 0 or 1, or between them behind cutouts
+template <typename Trace>
+inline float unshadowed(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
+                        thread const Trace& tracer, float3 origin, thread const LightSample& sample, float nearest,
+                        uint receiver, const device Light& light)
+{
+    if (light.flags & LIGHT_NO_SHADOW) return 1.f;
+    PerRayData prd = {};
+    prd.mShadowReceiverId = receiver;
+    prd.mLightId = light.id;
+    nearest = max(nearest, light.shadowStart);
+    float farthest = sample.distance * kShadowEnd;
+    if (light.shadowEnd > 0.f) farthest = min(farthest, light.shadowEnd);
+    if (nearest >= farthest) return 1.f;
+    if (!kSurfaceExtras || !frame.maxPresence || !(light.flags & LIGHT_PRESENCE_SHADOWS)) {
+        return tracer.trace(metal::raytracing::ray(origin, sample.direction, nearest, farthest),
+                            kMetalShadowRayMask, true, prd).type == intersection_type::none ? 1.f : 0.f;
+    }
+    float passes = 1.f;
+    for (uint i = 0; i <= frame.maxPresence; ++i) {
+        const auto found = tracer.trace(metal::raytracing::ray(origin, sample.direction, nearest, farthest),
+                                        kMetalShadowRayMask, false, prd);
+        if (found.type == intersection_type::none) return passes;
+        if (found.type != intersection_type::triangle || !found.instance_count) return 0.f;
+        Hit hit;
+        describe(frame, found, records, 0.f, 0.f, sample.direction, hit);
+        passes *= 1.f - presenceAt(frame, tiles, hit);
+        if (passes < 1e-3f) return 0.f;
+        nearest = hit.distance * (1.f + 1e-5f) + 1e-6f;
+        if (nearest >= farthest) return passes;
+    }
+    return 0.f;
+}
+
+// What gets past an occluder, by the clear radius and shadow colour
+inline float3 shadowScale(const device Light& light, float distance)
+{
+    const float t = light.maxShadowDistance > light.minShadowDistance
+        ? saturate((distance - light.minShadowDistance) / (light.maxShadowDistance - light.minShadowDistance))
+        : (distance > light.minShadowDistance ? 1.f : 0.f);
+    return mix(float3(1.f), float3(light.shadowColor), t);
+}
+
+inline float powerWeight(float a, float b)
+{
+    const float r = b / a;
+    return 1.f / (1.f + r * r);
+}
+
+inline float3 clampSample(const device Frame& frame, uint depth, float3 color)
+{
+    const float largest = maxOf(color);
+    if (!isfinite(largest) || !all(isfinite(color))) return 0.f;
+    return frame.clampValue > 0.f && depth >= frame.clampDepth && largest > frame.clampValue
+        ? color * (frame.clampValue / largest) : color;
+}
+
+// Light that arrived, for the layers whose expression describes the way it took. The last column
+// of the table is emission, the others are the lights.
+inline void addToLightPaths(const device Frame& frame, device float* values, uint state, uint light, float3 value)
+{
+    uint mask = frame.lightLists[frame.lightPathTable + state * frame.lightPathRow + LIGHT_PATH_EVENTS + light];
+    if (!mask || !all(isfinite(value))) return;
+    value /= float(frame.splits);
+    for (uint i = 0; mask && i < frame.layerCount; ++i) {
+        const device Layer& layer = frame.layers[i];
+        if (layer.source != LAYER_LIGHT_PATH || !(mask >> layer.attribute & 1)) continue;
+        mask &= ~(1u << layer.attribute);
+        for (uint c = 0; c < layer.channels; ++c) values[layer.offset + c] += value[c];
+    }
+}
+
+inline uint nextLightPath(const device Frame& frame, uint state, uint event)
+{
+    return frame.lightLists[frame.lightPathTable + state * frame.lightPathRow + event];
+}
+
+inline float3 shareOf(float3 part, float3 whole)
+{
+    return select(float3(0.f), part / whole, whole > 0.f);
+}
+
+// Light of one light by way of a surface, which each kind of lobe takes a share of
+inline void addToLightPaths(const device Frame& frame, device float* values, const device Path& path,
+                            thread const Surface& surface, bool exit, const device Light& light, uint index,
+                            float3 wi, float3 value)
+{
+    if (!kLightPaths || !path.lightPath) return;
+    value *= float3(path.lightPathScale);
+    if (exit) return addToLightPaths(frame, values, path.lightPath, index, value);
+    float3 parts[LIGHT_PATH_STRAIGHT];
+    splitSurface(frame, surface, wi, light.diffuseScale, light.specularScale, light.visibility, parts);
+    float3 whole = 0.f;
+    for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) whole += parts[i];
+    for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) {
+        if (maxOf(parts[i]) <= 0.f) continue;
+        addToLightPaths(frame, values, nextLightPath(frame, path.lightPath, i), index,
+                        value * shareOf(parts[i], whole));
+    }
+}
+
+inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
+{
+    const device Mesh& mesh = frame.meshes[hit.mesh];
+    const device float* attribute = frame.attributes + mesh.firstAttribute + frame.cryptomatteAttribute;
+    if (mesh.attributeStride) attribute += (hit.corner - mesh.firstCorner) * mesh.attributeStride;
+    const uint id = as_type<uint>(attribute[0]);
+    // Without room left the smallest one makes way
+    device float* slot = values + frame.cryptomatteOffset;
+    device float* smallest = slot;
+    for (uint i = 0; i < kCryptomatteIds; ++i, slot += 2) {
+        if (slot[1] == 0.f || as_type<uint>(slot[0]) == id) {
+            slot[0] = as_type<float>(id);
+            slot[1] += 1.f;
+            return;
+        }
+        if (slot[1] < smallest[1]) smallest = slot;
+    }
+    smallest[0] = as_type<float>(id);
+    smallest[1] = 1.f;
+}
+
+inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
+                        thread const Hit& hit, float3 albedo)
+{
+    const bool closest = hit.distance < pixel.depth;
+    for (uint i = 0; i < frame.layerCount; ++i) {
+        const device Layer& layer = frame.layers[i];
+        if (layer.filter == FILTER_CLOSEST && !closest) continue;
+        float3 v = 0.f;
+        switch (layer.source) {
+        case LAYER_POSITION: v = hit.position; break;
+        case LAYER_WORLD_POSITION: {
+            const device float* r = frame.cameraToWorld;
+            const float4 p(hit.position, 1.f);
+            v = float3(dot(p, float4(r[0], r[1], r[2], r[3])), dot(p, float4(r[4], r[5], r[6], r[7])),
+                       dot(p, float4(r[8], r[9], r[10], r[11])));
+            break;
+        }
+        case LAYER_NG: v = hit.ng; break;
+        case LAYER_N: v = hit.n; break;
+        case LAYER_ST: v = float3(hit.st, 0.f); break;
+        case LAYER_DEPTH: v = -dot(hit.position - float3(frame.eye), float3(frame.viewZ)); break;
+        case LAYER_ALBEDO: v = albedo; break;
+        case LAYER_ATTRIBUTE: {
+            const device Mesh& mesh = frame.meshes[hit.mesh];
+            const device float* attribute = frame.attributes + mesh.firstAttribute + layer.attribute;
+            const uint stride = mesh.attributeStride;
+            if (stride) attribute += (hit.corner - mesh.firstCorner) * stride;
+            for (uint c = 0; c < layer.channels; ++c) {
+                const float3 at(attribute[c], attribute[c + stride], attribute[c + 2 * stride]);
+                v[c] = at.x == at.y && at.y == at.z ? at.x : dot(at, hit.weights);
+            }
+            break;
+        }
+        default: break;
+        }
+        device float* out = values + layer.offset;
+        for (uint c = 0; c < layer.channels; ++c) {
+            switch (layer.filter) {
+            case FILTER_MIN: out[c] = min(out[c], v[c]); break;
+            case FILTER_MAX: out[c] = max(out[c], v[c]); break;
+            case FILTER_CLOSEST: out[c] = v[c]; break;
+            default: out[c] += v[c]; break;
+            }
+        }
+    }
+    if (closest) pixel.depth = hit.distance;
+}
+
+inline void finish(const device Frame& frame, const device Path& path, device Pixel& pixel)
+{
+    const float share = 1.f / frame.splits;
+    const float4 value = float4(float3(path.radiance), path.flags & PATH_ALPHA ? 1.f : 0.f) * share;
+    const bool odd = (path.sample / frame.splits) & 1;
+    for (int i = 0; i < 4; ++i) {
+        pixel.sum[i] += value[i];
+        if (odd) pixel.odd[i] += value[i];
+    }
+    pixel.count += share;
+}
+
+} // namespace native
+} // namespace moonray
+
+#include "NativeWalk.h"
+
+namespace moonray {
+namespace native {
+
+// Returns true when the path goes on
+template <typename Trace>
+inline bool stepPath(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
+                     thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
+                     device float* layers, uint2 coordinates)
+{
+    if (kWalk && (path.flags & PATH_WALKING)) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
+
+    const float3 origin(path.origin), direction(path.direction);
+    float3 throughput(path.throughput);
+    float3 radiance(path.radiance);
+    uint4 depths = (uint4(path.depths) >> uint4(0, 8, 16, 24)) & 255u;
+    const bool camera = depths.x == 0;
+    const uint nonMirror = depths.y + depths.z;
+    const uint mask = rayMask(path.flags);
+
+    Hit hit;
+    Surface surface;
+    surface.shadowFix = frame.shadowFix;
+    const device Assignment* assignment;
+    const bool exit = path.flags & PATH_EXIT;
+    if (path.flags & PATH_EXIT) {
+        // Light leaves here like from white paper
+        const device Material& material = frame.materials[walk->material];
+        hit.position = origin;
+        hit.ng = hit.n = direction;
+        hit.distance = 0.f;
+        hit.assignment = path.shadowReceiver;
+        assignment = frame.assignments + hit.assignment;
+        surface.position = origin;
+        surface.ng = surface.n = surface.wo = direction;
+        surface.scatter = {};
+        surface.count = 1;
+        thread Lobe& lobe = surface.lobes[0];
+        lobe = {};
+        lobe.kind = LOBE_LAMBERT;
+        lobe.normal = direction;
+        lobe.color = lobe.weight = 1.f;
+        lobe.under = lobe.pick = lobe.roughness = 1.f;
+        if (material.walkExitIor > 1.f) {
+            lobe.reflected = 1.f;
+            lobe.reflectedRatio = 1.f / material.walkExitIor;
+            lobe.spread = material.walkExitRoughness;
+        }
+        path.flags &= ~uint(PATH_EXIT);
+    } else {
+        const float farthest = camera ? frame.farPlane / -dot(direction, float3(frame.viewZ)) : kInfinity;
+        bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
+                                 origin, direction, farthest, hit);
+        // Cutouts are there or not, by chance. Most lights take them for solid.
+        float solidUntil = kInfinity;
+        for (uint i = 0; found && frame.maxPresence; ++i) {
+            const float presence = presenceAt(frame, tiles, hit);
+            const uint noise = mixBits(path.sample + mixBits(as_type<uint>(hit.distance) +
+                                       mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber)))));
+            if (presence >= 1.f || noise * 0x1p-32f < presence) break;
+            solidUntil = min(solidUntil, hit.distance);
+            if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_STRAIGHT);
+            const float next = hit.distance * (1.f + 1e-5f) + 1e-6f;
+            found = i < frame.maxPresence && next < farthest &&
+                    findSurface(frame, tracer, records, mask, next, path.width, path.spread,
+                                origin, direction, farthest, hit);
+        }
+        assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
+
+        // Lights on the way. MoonRay lets them overlap without hiding each other.
+        const float limit = found ? hit.distance : kInfinity;
+        const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
+        const uint lightCount = camera ? frame.lightCount : from->lightCount;
+        for (uint i = 0; i < lightCount; ++i) {
+            const device Light& light = frame.lights[camera ? i : frame.lightLists[from->firstLight + i]];
+            if (camera ? !(light.flags & LIGHT_IN_CAMERA)
+                       : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
+            LightSample s = lightAlong(frame, tiles, light, origin, direction, limit, camera);
+            if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
+            float weight = 1.f;
+            if (!camera) {
+                if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) continue;
+                if (from->filtered) {
+                    s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i], origin, s);
+                }
+                weight = powerWeight(path.lastPdf, s.pdf * path.lightChoice) *
+                         (path.flags & PATH_FROM_DIFFUSE ? light.diffuseScale : light.specularScale);
+            } else if (light.flags & LIGHT_OPAQUE_ALPHA) {
+                path.flags |= PATH_ALPHA;
+            }
+            const float3 value = clampSample(frame, nonMirror, throughput * s.radiance * weight);
+            radiance += value;
+            if (kLightPaths && path.lightPath) {
+                addToLightPaths(frame, layers, path.lightPath, camera ? i : frame.lightLists[from->firstLight + i],
+                                value * float3(path.lightPathScale));
+            }
+        }
+        path.radiance = radiance;
+
+        if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
+
+        const device Material& material = frame.materials[assignment->material];
+        surface.position = hit.position;
+        surface.ng = hit.ng;
+        surface.wo = -direction;
+        surface.tangent = hit.dpds;
+        surface.n = surface.coatN = surface.fuzzN = hit.n;
+        surface.normalLength = 1.f;
+        float unused;
+        if (material.flags & MATERIAL_NORMAL_MAP) {
+            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength);
+        }
+        if (material.flags & MATERIAL_COAT_NORMAL) {
+            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused);
+        }
+        if (material.flags & MATERIAL_FUZZ_NORMAL) {
+            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, unused);
+        }
+        const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
+        const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
+        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.entering, path.minRoughness,
+                     onlyDiffuse, walks);
+
+        if (camera) {
+            path.flags |= PATH_ALPHA;
+            if (path.sample % frame.splits == 0) {
+                addToLayers(frame, pixel, layers, hit, material.albedo.value);
+                if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
+            }
+        }
+        const float3 emitted = clampSample(frame, nonMirror, throughput * surface.emission);
+        radiance += emitted;
+        if (kLightPaths && path.lightPath && maxOf(emitted) > 0.f) {
+            addToLightPaths(frame, layers, path.lightPath, frame.lightPathRow - LIGHT_PATH_EVENTS - 1,
+                            emitted * float3(path.lightPathScale));
+        }
+        path.radiance = radiance;
+    }
+    if (!surface.count && surface.scatter.pick <= 0.f) return false;
+
+    Random random = {path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
+                     depths.x * 1024u + 8u};
+    const float nearest = 1e-5f * max(path.distance + hit.distance, 1.f);
+
+    // Light samples: a shadow ray to every light at the first surface. Later on all
+    // lights are weighed, and one ray goes to a light picked by what it would add.
+    const uint lights = assignment->lightCount;
+    const uint repeats = camera ? max(1u, (frame.lightSamples + frame.splits - 1) / frame.splits) : 1u;
+    const float choice = float(repeats);
+    LightSample kept;
+    float3 keptValue = 0.f;
+    uint keptLight = 0;
+    float total = 0.f, reservoir = camera ? 0.f : random.pair().x;
+    bool transmits = false, reflects = false;
+    for (uint i = 0; i < surface.count; ++i) {
+        const bool through = surface.lobes[i].transmits();
+        transmits = transmits || (through && surface.lobes[i].kind != LOBE_CLEAR);
+        reflects = reflects || !through;
+    }
+    for (uint k = 0; k < (surface.count ? lights * repeats : 0u); ++k) {
+        const uint order = k / repeats;
+        const uint which = frame.lightLists[assignment->firstLight + order];
+        const device Light& light = frame.lights[which];
+        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair());
+        if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
+        if (assignment->filtered) {
+            s.radiance *= filterLight(frame, frame.lightLists[assignment->firstLight + lights + order], hit.position, s);
+        }
+        float pdf;
+        const float3 f = evalSurface(frame, surface, s.direction, light.diffuseScale, light.specularScale,
+                                     light.visibility, pdf);
+        float3 value = throughput * f * s.radiance *
+            ((light.flags & LIGHT_SAMPLED_ONLY ? 1.f : powerWeight(s.pdf * choice, pdf)) / (s.pdf * choice));
+        if (maxOf(value) <= 0.f) continue;
+        value = clampSample(frame, nonMirror, value);
+        if (!camera) {
+            const float weight = luma(value);
+            if (!(weight > 0.f)) continue;
+            total += weight;
+            const float chance = weight / total;
+            if (reservoir < chance) {
+                kept = s;
+                keptValue = value / weight;
+                keptLight = which;
+                reservoir /= chance;
+            } else {
+                reservoir = (reservoir - chance) / max(1.f - chance, 1e-7f);
+            }
+            continue;
+        }
+        const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, nearest, hit.assignment, light);
+        if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
+        radiance += value;
+        addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value);
+    }
+    if (total > 0.f) {
+        const float keep = nonMirror && frame.rouletteThreshold > 0.f ? min(1.f, total / frame.rouletteThreshold) : 1.f;
+        if (random.pair().x < keep) {
+            const device Light& light = frame.lights[keptLight];
+            float3 value = keptValue * (total / keep);
+            const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, nearest, hit.assignment, light);
+            if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
+            radiance += value;
+            addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction, value);
+        }
+    }
+    path.radiance = radiance;
+
+    // One lobe takes the path on, or the light goes below the surface
+    if (surface.scatter.pick > 0.f) path.flags += 1u << PATH_WALKS_SHIFT;
+    float2 pick = random.pair();
+    if (surface.scatter.pick > 0.f && pick.x < surface.scatter.pick) {
+        const device Material& material = frame.materials[assignment->material];
+        const Medium medium = makeMedium(frame, material, surface.scatter.color, surface.scatter.distance);
+        const float epsilon = min(nearest, max(min(1e-3f, .0001f / maxOf(medium.sigma)), 1e-6f * maxOf(abs(hit.position))));
+        throughput *= surface.scatter.weight / (surface.scatter.pick * material.walkExitFlux);
+        const float3 start = hit.position - epsilon * hit.ng;
+        path.origin = start;
+        path.direction = -cosineAround(hit.n, random.pair());
+        path.throughput = throughput;
+        if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_BELOW);
+        path.flags = (path.flags & ~uint(PATH_WALK_ENTERED)) | PATH_WALKING |
+                     (hit.entering ? PATH_WALK_ENTERED : 0u);
+        path.distance += hit.distance;
+        path.width += path.spread * hit.distance;
+        path.shadowReceiver = hit.assignment;
+        walk->color = surface.scatter.color;
+        walk->distance = surface.scatter.distance;
+        walk->normal = hit.n;
+        walk->material = assignment->material;
+        walk->start = start;
+        walk->footprint = path.width;
+        walk->epsilon = epsilon;
+        walk->shell = 1;
+        walk->count = 0;
+        return true;
+    }
+    if (!surface.count) return false;
+    pick.x -= surface.scatter.pick;
+    uint chosen = 0;
+    for (; chosen + 1 < surface.count && pick.x >= surface.lobes[chosen].pick; ++chosen) {
+        pick.x -= surface.lobes[chosen].pick;
+    }
+    thread const Lobe& lobe = surface.lobes[chosen];
+    if (lobe.pick <= 0.f) return false;
+    bool trapped;
+    float3 f;
+    float pdf;
+    const float3 next = sampleLobe(frame, surface, lobe, random.pair(), trapped, f, pdf);
+    if (!(dot(next, next) > .5f) || (dot(next, hit.ng) <= 0.f) != lobe.transmits()) return false;
+    if (kGlass && lobe.kind == LOBE_CLEAR) {
+        // No other lobe or light sample can find this direction
+        throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
+        pdf = 1e18f;
+    } else {
+        if (trapped) pdf *= lobe.pick;
+        else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
+        if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
+        throughput *= f / pdf;
+    }
+    if (kLightPaths && path.lightPath && !exit) {
+        // The throughput is that of all lobes. The path stands for one kind of them, by chance.
+        uint event = lobe.event();
+        float3 parts[LIGHT_PATH_STRAIGHT];
+        if (lobe.kind != LOBE_CLEAR && !trapped &&
+            splitSurface(frame, surface, next, 1.f, 1.f, ~0u, parts)) {
+            float weights[LIGHT_PATH_STRAIGHT], sum = 0.f;
+            for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) sum += weights[i] = max(luma(parts[i]), 0.f);
+            float at = mixBits(path.sample * 251u + depths.x + mixBits(coordinates.x + mixBits(coordinates.y))) *
+                       0x1p-32f * sum;
+            uint kind = event;
+            for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) {
+                if (weights[i] <= 0.f) continue;
+                kind = i;
+                if (at < weights[i]) break;
+                at -= weights[i];
+            }
+            if (weights[kind] > 0.f) {
+                event = kind;
+                path.lightPathScale = float3(path.lightPathScale) * shareOf(parts[kind], f) * (sum / weights[kind]);
+            }
+        }
+        path.lightPath = nextLightPath(frame, path.lightPath, event);
+    }
+
+    const bool mirror = !lobe.diffuse() && lobe.roughness < kLightEpsilon;
+    const uint kind = lobe.diffuse() ? 1 : mirror ? 3 : 2;
+    const uint limits[4] = {frame.maxDepth, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
+    const bool goesOn = depths.x < limits[0] && depths[kind] < limits[kind];
+    depths.x++;
+    depths[kind]++;
+    if (goesOn && depths.y + depths.z > 0 && frame.rouletteThreshold > 0.f) {
+        const float keep = min(1.f, max(.05f, luma(throughput) / max(frame.rouletteThreshold, .05f)));
+        if (random.pair().x >= keep) return false;
+        throughput /= keep;
+    }
+
+    path.origin = hit.position;
+    path.direction = next;
+    path.throughput = throughput;
+    path.lastPdf = pdf;
+    path.lightChoice = choice;
+    path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
+    path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
+                 (lobe.transmits() ? PATH_TRANSMITTED : 0u) |
+                 (kind == 1 ? PATH_FROM_DIFFUSE : kind == 2 ? PATH_FROM_GLOSSY : PATH_FROM_MIRROR);
+    path.distance += hit.distance;
+    path.width += path.spread * hit.distance;
+    path.spread = max(path.spread, lobe.diffuse() ? .15f : .25f * lobe.alpha);
+    path.minRoughness = max(path.minRoughness, min(1.f, frame.roughnessClamp * lobe.roughness));
+    path.shadowReceiver = hit.assignment;
+    path.tMin = nearest;
+    return true;
+}
+
+} // namespace native
+} // namespace moonray
+
+kernel void nativeClear(const device moonray::native::Frame& frame [[buffer(0)]],
+                        device moonray::native::Pixel* pixels [[buffer(1)]],
+                        device float* layers [[buffer(2)]],
+                        uint index [[thread_position_in_grid]])
+{
+    using namespace moonray::native;
+    pixels[index] = {};
+    pixels[index].depth = kInfinity;
+    device float* values = layers + index * frame.layerFloats;
+    for (uint i = 0; i < frame.layerCount; ++i) {
+        for (uint c = 0; c < frame.layers[i].channels; ++c) {
+            values[frame.layers[i].offset + c] = frame.layers[i].fallback;
+        }
+    }
+    if (frame.cryptomatteAttribute >= 0) {
+        for (uint i = 0; i < 2 * kCryptomatteIds; ++i) values[frame.cryptomatteOffset + i] = 0.f;
+    }
+}
+
+kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]],
+                        constant moonray::native::Wave& wave [[buffer(1)]],
+                        const device uint2* pixelList [[buffer(2)]],
+                        device moonray::native::Path* paths [[buffer(3)]],
+                        device uint* live [[buffer(4)]],
+                        device uint* counts [[buffer(5)]],
+                        uint index [[thread_position_in_grid]])
+{
+    using namespace moonray::native;
+    if (index == 0) {
+        counts[0] = wave.pixelCount;
+        counts[1] = 0;
+    }
+    const uint slot = wave.firstPixel + index;
+    const uint2 pixel(pixelList[slot].x & 0xffffu, pixelList[slot].x >> 16);
+    const uint sample = pixelList[slot].y + wave.sample;
+    // The camera ray belongs to the sample, so its splits share it
+    Random random = {sample, mixBits(pixel.x + mixBits(pixel.y + mixBits(frame.frameNumber))), 0};
+    const float2 raster = float2(pixel) + filterOffset(frame, random.pair());
+
+    float3 origin(frame.eye);
+    float3 direction = float3(frame.through) + raster.x * float3(frame.right) + raster.y * float3(frame.up);
+    const float3 forward = -float3(frame.viewZ);
+    if (frame.lensRadius > 0.f) {
+        const float2 lens = toDisk(random.pair()) * frame.lensRadius;
+        const float3 focus = origin + direction * (frame.focusDistance / dot(direction, forward));
+        origin += lens.x * float3(frame.viewX) + lens.y * float3(frame.viewY);
+        direction = focus - origin;
+    }
+    direction = normalize(direction);
+
+    device Path& path = paths[index];
+    path = {};
+    path.origin = origin;
+    path.direction = direction;
+    path.throughput = float3(1.f);
+    path.lightPathScale = float3(1.f);
+    path.lightPath = frame.lightPathStart;
+    path.pixel = slot;
+    path.spread = frame.pixelAngle;
+    path.sample = sample * frame.splits + wave.split;
+    path.tMin = frame.nearPlane / dot(direction, forward);
+    live[index] = index;
+}
+
+// The queue that was filled becomes the next dispatch
+kernel void nativePrepare(device uint* counts [[buffer(0)]],
+                          device uint* arguments [[buffer(1)]],
+                          constant uint& filled [[buffer(2)]],
+                          uint index [[thread_position_in_grid]])
+{
+    // The last argument is set by the CPU to drop a picture that is out of date
+    const uint count = *(volatile device uint*)(arguments + 3) ? 0 : counts[filled];
+    arguments[0] = (count + 63) / 64;
+    arguments[1] = arguments[2] = 1;
+    counts[2] = count;
+    counts[1 - filled] = 0;
+}
+
+#define NATIVE_STEP(suffix, moving, table_type, query_type, ...)                                        \
+kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buffer(0)]],                \
+                 acceleration_structure<instancing __VA_ARGS__> accel [[buffer(1)]],                    \
+                 table_type table [[buffer(2)]],                                                        \
+                 const device void* recordData [[buffer(3)]],                                           \
+                 const device moonray::native::Tile* tiles [[buffer(4)]],                               \
+                 device moonray::native::Path* paths [[buffer(5)]],                                     \
+                 const device uint* live [[buffer(6)]],                                                 \
+                 device uint* nextLive [[buffer(7)]],                                                   \
+                 device atomic_uint* counts [[buffer(8)]],                                              \
+                 constant uint& filling [[buffer(9)]],                                                  \
+                 device moonray::native::Pixel* pixels [[buffer(10)]],                                  \
+                 device float* layers [[buffer(11)]],                                                   \
+                 const device uint2* pixelList [[buffer(12)]],                                          \
+                 device moonray::native::Walk* walks [[buffer(13)]],                                    \
+                 uint index [[thread_position_in_grid]])                                                \
+{                                                                                                       \
+    using namespace moonray::native;                                                                    \
+    if (index >= atomic_load_explicit(counts + 2, memory_order_relaxed)) return;                        \
+    const device auto* records = static_cast<const device HitGroupData*>(recordData);                   \
+    const uint slot = live[index];                                                                      \
+    device Path& path = paths[slot];                                                                    \
+    const Tracer<acceleration_structure<instancing __VA_ARGS__>, table_type, query_type, moving>        \
+        tracer = {accel, table};                                                                        \
+    device Pixel& pixel = pixels[path.pixel];                                                           \
+    const uint packed = pixelList[path.pixel].x;                                                        \
+    if (stepPath(frame, tiles, records, tracer, path, walks + slot, pixel,                              \
+                 layers + path.pixel * frame.layerFloats,                                               \
+                 uint2(packed & 0xffffu, packed >> 16))) {                                              \
+        nextLive[atomic_fetch_add_explicit(counts + filling, 1, memory_order_relaxed)] = slot;          \
+    } else {                                                                                            \
+        finish(frame, path, pixel);                                                                     \
+    }                                                                                                   \
+}
+
+NATIVE_STEP(, false, ift_type_base, intersector_type_base)

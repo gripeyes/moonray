@@ -11,6 +11,8 @@
 
 using namespace simd;
 
+#include <array>
+#include <memory>
 #include <vector>
 
 namespace moonray {
@@ -55,6 +57,30 @@ public:
 // have been tessellated into tris.
 // Triangle meshes are hardware accelerated and do not have intersection programs.
 
+// The structure of a mesh, found again by what is in the mesh
+struct MetalGPUTriangleStructure
+{
+    using Key = std::array<uint64_t, 4>;
+
+    MetalGPUTriangleStructure(id<MTLAccelerationStructure> accel) : mAccel([accel retain]) {}
+    ~MetalGPUTriangleStructure() { [mAccel release]; }
+    MetalGPUTriangleStructure(const MetalGPUTriangleStructure&) = delete;
+    MetalGPUTriangleStructure& operator=(const MetalGPUTriangleStructure&) = delete;
+
+    static std::shared_ptr<MetalGPUTriangleStructure> find(const Key& key);
+    /// One in use with the same faces but other points, best one that can be moved
+    static std::shared_ptr<MetalGPUTriangleStructure> findShape(const Key& key);
+
+    /// Some points of the mesh the boxes were made for
+    static std::vector<float3> samplePoints(const float3* vertices, size_t count);
+    /// Whether the points are where the boxes still fit them: moved, but not turned or bent much
+    bool canMoveTo(const std::vector<float3>& points) const;
+    static void add(const Key& key, const std::shared_ptr<MetalGPUTriangleStructure>& structure);
+
+    const id<MTLAccelerationStructure> mAccel;
+    std::vector<float3> mPoints;    // empty if it cannot be moved
+};
+
 class MetalGPUTriMesh : public MetalGPUPrimitive
 {
 public:
@@ -74,6 +100,10 @@ public:
 
     bool mQuad = false;
     bool                       mEnableMotionBlur;
+
+    MetalGPUTriangleStructure::Key getKey() const;
+    std::shared_ptr<MetalGPUTriangleStructure> mStructure;
+    std::vector<float3> mStructurePoints;      // for mStructure, while it is made
 };
 
 // Linear or BSpline round curves.  This is supported as a built-in type by Optix 7.1,
@@ -170,7 +200,7 @@ public:
     void freeHostMemory() override;
 
     unsigned int mSegmentsPerCurve;
-    unsigned int mBasis;  // BEZIER, BSPLINE, LINEAR
+    unsigned int mBasis;  // CURVE_BEZIER, CURVE_BSPLINE, CURVE_LINEAR
 
     // Number of motion samples for motion blur.  1 = no motion blur.
     int mMotionSamplesCount;

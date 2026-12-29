@@ -1,0 +1,1154 @@
+// Copyright 2026 DreamWorks Animation LLC
+// SPDX-License-Identifier: Apache-2.0
+
+// Surface scattering of the native Metal renderer: the lobes MoonRay's
+// BsdfBuilder makes for Dwa Base and the USD preview surface.
+
+#pragma once
+
+#include "../../../../shading/bsdf/Eon.h"
+#include "../../../../shading/bsdf/GgxLayer.h"
+#include "../../../../shading/bsdf/LayeredTransport.h"
+#include "../../../../shading/bsdf/LtcSheen.h"
+#include "../../../../shading/bsdf/VmfDiffuse.h"
+
+namespace moonray {
+namespace native {
+
+// ---- images
+
+struct Tile
+{
+    texture2d<float> image;
+};
+
+inline float4 sampleTile(const device Tile* tiles, int index, float2 st, float mip, bool wrap)
+{
+    constexpr sampler repeating(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
+    constexpr sampler edge(coord::normalized, address::clamp_to_edge, filter::linear, mip_filter::linear);
+    return wrap ? tiles[index].image.sample(repeating, st, level(mip))
+                : tiles[index].image.sample(edge, st, level(mip));
+}
+
+inline float3 sampleTexture(const device Frame& frame, const device Tile* tiles,
+                            int index, float2 st, float2 footprint)
+{
+    const device Texture& map = frame.textures[index];
+    int tile = map.firstTile;
+    if (map.tileCount) {
+        const int2 cell = int2(floor(st));
+        const int udim = cell.x + 10 * cell.y;
+        if (cell.x < 0 || cell.x > 9 || udim < 0 || udim >= map.tileCount) return float3(map.fallback);
+        tile += udim;
+        st -= float2(cell);
+        if (is_null_texture(tiles[tile].image)) return float3(map.fallback);
+    }
+    st -= float2(map.centerX, map.centerY);
+    st = float2(st.x * map.rotationCos - st.y * map.rotationSin,
+                st.x * map.rotationSin + st.y * map.rotationCos);
+    st += float2(map.centerX, map.centerY);
+    st = st * float2(map.scaleX, map.scaleY) + float2(map.offsetX, map.offsetY);
+    st.y = 1.f - st.y;
+
+    const float2 texels = footprint * abs(float2(map.scaleX, map.scaleY)) * float2(map.width, map.height);
+    const float mip = max(0.f, log2(max(max(texels.x, texels.y), 1e-8f)) + map.mipBias);
+    const float4 value = sampleTile(tiles, tile, st, mip, !map.tileCount && (map.flags & TEXTURE_WRAP));
+    float3 color = map.flags & TEXTURE_ALPHA_ONLY ? float3(value.w) : value.xyz;
+    if (map.flags & TEXTURE_ONE_CHANNEL) color = value[(map.flags >> TEXTURE_CHANNEL_SHIFT) & 3u];
+    if (map.flags & TEXTURE_COLOR) {
+        const float3 exponent = float3(map.exponent);
+        color = select(pow(max(color, 0.f), exponent), color, exponent == 1.f);
+        color = color * float3(map.gain) + float3(map.offset);
+    }
+    return color;
+}
+
+inline float3 evaluate(const device Frame& frame, const device Tile* tiles,
+                       const device Slot& slot, float2 st, float2 footprint)
+{
+    const float3 value(slot.value);
+    return slot.texture < 0 ? value : value * sampleTexture(frame, tiles, slot.texture, st, footprint);
+}
+
+// ---- Fresnel
+
+inline float3 conductorFresnel(float c, float3 eta, float3 k)
+{
+    const float c2 = c * c;
+    const float3 factor = eta * eta + k * k;
+    const float3 t = factor * c2;
+    const float3 e = 2.f * eta * c;
+    return .5f * ((t - e + 1.f) / (t + e + 1.f) + (factor - e + c2) / (factor + e + c2));
+}
+
+// ratio is incident / transmitted
+inline float dielectricFresnel(float c, float ratio)
+{
+    c = clamp(c, -1.f, 1.f);
+    const float sin2 = ratio * ratio * (1.f - c * c);
+    if (sin2 >= 1.f) return 1.f;
+    const float ct = sqrt(1.f - sin2);
+    c = abs(c);
+    const float parallel = (c - ratio * ct) / (c + ratio * ct);
+    const float perpendicular = (ratio * c - ct) / (ratio * c + ct);
+    return .5f * (parallel * parallel + perpendicular * perpendicular);
+}
+
+inline float dielectricAverage(float neta)
+{
+    if (neta > 1.f) return (neta - 1.f) / (4.08567f + 1.00071f * neta);
+    if (neta < 1.f) return (1.f / neta - 1.f) / (4.08567f + 1.00071f / neta);
+    return 0.f;
+}
+
+// What light hits from the denser side loses
+inline float dielectricAverageInside(float neta)
+{
+    if (neta == 1.f) return 0.f;
+    const float n = min(neta, 1.f / neta);
+    return .997118f + n * (.1014f - n * (.965241f + .130607f * n));
+}
+
+// Reflection of a measured or filmed metal, as in evalFilmResponse
+inline float3 filmFresnel(const device float* table, float c)
+{
+    const float mu = saturate(abs(c));
+    const float position = mu < .03125f ? sqrt(2048.f * mu) : 8.f + (mu - .03125f) * (1792.f / 31.f);
+    const int low = min(int(position), 63);
+    const float part = low < 8 ? (2048.f * mu - low * low) / (2 * low + 1) : position - low;
+    const device float* v = table + 3 * low;
+    return mix(float3(v[0], v[1], v[2]), float3(v[3], v[4], v[5]), part);
+}
+
+inline float3 conductorAverage(float3 r, float3 e)
+{
+    const float3 r2 = r * r, e2 = e * e;
+    return .087237f + .0230685f * e - .0864902f * e2 + .0774594f * e2 * e + .782654f * r -
+           .136432f * r2 + .278708f * r2 * r + .19744f * e * r + .0360605f * e2 * r - .2586f * e * r2;
+}
+
+// ---- energy lost between microfacets, by ReflectionAlbedo and TransmissionAlbedo
+
+inline float reflectionAlbedo(const device float* table, float c, float roughness)
+{
+    const float r = roughness * 32.f;
+    const int low = int(r);
+    const int high = min(low + 1, 32);
+    const float column = saturate(c) * 32.f;
+    const int last = 33 * 33 - 1;
+    return mix(table[min(int(ceil(low * 33 + column)), last)],
+               table[min(int(ceil(high * 33 + column)), last)], r - low);
+}
+
+inline float reflectionOneMinusAverage(const device float* table, float roughness)
+{
+    const float r = roughness * 32.f;
+    const int low = int(r);
+    return mix(table[33 * 33 + low], table[33 * 33 + min(low + 1, 32)], r - low);
+}
+
+inline float glassRange(float neta) { return (neta - 1.05f) / 2.f; }
+
+inline float glassRow(float neta, float roughness)
+{
+    return int(clamp(glassRange(neta), 0.f, 1.f) * 32.f) * 33 + roughness * 32.f;
+}
+
+// neta is transmitted / incident
+inline float glassAlbedo(const device Frame& frame, float neta, float c, float roughness)
+{
+    const device float* table = frame.tables + (neta < 1.f ? TABLE_GLASS_LEAVE : TABLE_GLASS_ENTER);
+    const float row = glassRow(neta < 1.f ? 1.f / neta : neta, roughness);
+    const int low = int(row);
+    const int high = min(low + 1, 33 * 33 - 1);
+    const int column = int(ceil(saturate(c) * 32.f));
+    return mix(table[low * 33 + column], table[high * 33 + column], row - low);
+}
+
+inline float glassOneMinusAverage(const device Frame& frame, float neta, float roughness)
+{
+    const device float* table = frame.tables +
+        (neta < 1.f ? TABLE_GLASS_LEAVE_AVERAGE : TABLE_GLASS_ENTER_AVERAGE);
+    const float row = glassRow(neta < 1.f ? 1.f / neta : neta, roughness);
+    const int low = int(row);
+    return mix(table[low], table[min(low + 1, 33 * 33 - 1)], row - low);
+}
+
+// How the lost energy is split between both sides
+inline float glassFactor(const device Frame& frame, float neta, float roughness)
+{
+    const float n = neta < 1.f ? 1.f / neta : neta;
+    const float divisor = glassOneMinusAverage(frame, n, roughness);
+    if (divisor == 0.f) return 1.f;
+    const float y = glassOneMinusAverage(frame, 1.f / n, roughness) / divisor * n * n;
+    const float t = y * (1.f - dielectricAverageInside(n)) / (1.f - dielectricAverage(n));
+    return max(0.f, t / (1.f + t));
+}
+
+inline float glassReflected(const device Frame& frame, float neta, float roughness, float co, float ci)
+{
+    const float divisor = glassOneMinusAverage(frame, neta, roughness);
+    if (divisor == 0.f) return 0.f;
+    const float factor = glassFactor(frame, neta, roughness);
+    const float ratio = neta > 1.f ? 1.f - (1.f - dielectricAverage(neta)) * factor
+                                   : 1.f - (1.f - dielectricAverageInside(neta)) * (1.f - factor);
+    return max(0.f, ratio * ci * kInvPi / divisor * (1.f - glassAlbedo(frame, neta, co, roughness)) *
+                    (1.f - glassAlbedo(frame, neta, ci, roughness)));
+}
+
+inline float glassTransmitted(const device Frame& frame, float neta, float roughness, float co, float ci)
+{
+    const float divisor = glassOneMinusAverage(frame, 1.f / neta, roughness);
+    if (divisor == 0.f) return 0.f;
+    const float factor = glassFactor(frame, neta, roughness);
+    const float ratio = neta > 1.f ? (1.f - dielectricAverage(neta)) * factor
+                                   : (1.f - dielectricAverageInside(neta)) * (1.f - factor) * neta * neta;
+    return max(0.f, ratio * ci * kInvPi / divisor * (1.f - glassAlbedo(frame, neta, co, roughness)) *
+                    (1.f - glassAlbedo(frame, 1.f / neta, ci, roughness)));
+}
+
+inline float velvetAlbedo(const device Frame& frame, float c, float roughness)
+{
+    const int column = int(saturate(c) * 100.f - 1.f);
+    const float row = roughness * 20.f - 1.f;
+    const device float* table = frame.tables + TABLE_VELVET;
+    const float part = roughness - int(roughness);
+    return mix(table[clamp(int(floor(row)) * 100 + column, 0, 1999)],
+               table[clamp(int(ceil(row)) * 100 + column, 0, 1999)], part);
+}
+
+// ---- lobes
+
+constant uint kFeatures [[function_constant(0)]];
+constant bool kLayered = kFeatures & FEATURE_LAYERS;
+constant bool kGlass = kFeatures & FEATURE_GLASS;
+constant bool kCoat = kFeatures & FEATURE_COAT;
+constant bool kFuzz = kFeatures & FEATURE_FUZZ;
+constant bool kWalk = kFeatures & FEATURE_WALK;
+constant bool kTranslucent = kFeatures & FEATURE_TRANSLUCENCY;
+constant bool kSurfaceExtras = kFeatures & FEATURE_SURFACE_EXTRAS;
+constant bool kBrushed = kLayered || kSurfaceExtras;
+constant bool kLightExtras = kFeatures & FEATURE_LIGHT_EXTRAS;
+constant bool kLightPaths = kFeatures & FEATURE_LIGHT_PATHS;
+
+enum LobeKind : uint
+{
+    LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
+    LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
+    LOBE_LAMBERT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
+    LOBE_LAYERS                         // what comes out of the physical layers
+};
+
+enum LobeFlags : uint
+{
+    LOBE_BECKMANN   = 1 << 0,
+    LOBE_COUPLED    = 1 << 1,           // shares its energy with a glass lobe
+    LOBE_COATED     = 1 << 2,
+    LOBE_BRUSHED    = 1 << 3            // Beckmann with two widths
+};
+
+struct Lobe
+{
+    float3 normal;
+    uint kind;
+    float3 color;       // eta of metal, albedo of diffuse, tint of glass
+    float roughness;
+    float3 k;           // of metal. Color of the grains of porous diffuse
+    float alpha;
+    float3 average;     // of the Fresnel. Black turns compensation off
+    float ratio;        // of the dielectric, incident / transmitted
+    float3 weight;      // of the single bounce lobe
+    float under;        // what the lobes above let through
+    float pick;         // chance of being sampled
+    float oneMinusAverage;
+    uint flags;
+    float reflected;    // glass: weight of its Fresnel reflection
+    float reflectedRatio;
+    float spread;       // glass: how far that Fresnel is blurred
+    float3 tangent;     // brushed
+    float alphaV;       // across the tangent. Until addSpecular() the anisotropy
+    const device float* film;   // measured or filmed reflection, or null
+
+    bool diffuse() const thread { return kind >= LOBE_LAMBERT; }
+    bool transmits() const thread
+    {
+        return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
+    }
+    uint event() const thread
+    {
+        return (transmits() ? LIGHT_PATH_BELOW : 0) +
+               (diffuse() ? LIGHT_PATH_DIFFUSE : roughness < kLightEpsilon ? LIGHT_PATH_MIRROR : LIGHT_PATH_GLOSSY);
+    }
+    // The ray mask of what it sends out
+    uint mask() const thread { return (diffuse() ? 1u << 2 : 1u << 4) << uint(transmits()); }
+};
+
+constant uint kMaxLobes = 9;
+
+// The coat, for what lies below it
+struct Coat
+{
+    float3 normal;
+    float ratio;        // air / coat. 1 does not bend
+    float3 color;       // of the light that passes a unit
+    float thickness;
+    float weight;
+    float through;      // of the view direction
+    float exit;         // Fresnel reflection of the view direction from inside
+    float cosine;       // of the bent view direction
+    float3 wo;          // bent
+};
+
+// The light that goes below the surface
+struct Scatter
+{
+    float3 weight, color, distance;
+    float pick;
+};
+
+
+struct Surface
+{
+    float3 position, ng, n, wo;
+    float3 coatN, fuzzN;    // may have maps of their own
+    float3 tangent;         // of s, not normalized
+    float normalLength;     // of the filtered normal map, below 1 where bumps were lost
+    float3 emission;
+    uint shadowFix;
+    uint count;
+    Coat coat;
+    Scatter scatter;
+    Lobe lobes[kMaxLobes];
+    float layers[LT_FLOATS];    // see LayeredTransport.h, around the normal
+};
+
+// Points away from o. False when all light is reflected
+inline bool refracted(float3 n, float3 o, float ratio, thread float3& i, thread float& co, thread float& ci)
+{
+    co = dot(n, o);
+    if (co < 0.f) n = -n;
+    co = abs(co);
+    ci = 1.f - ratio * ratio * (1.f - co * co);
+    if (ci < 0.f) return false;
+    ci = sqrt(ci);
+    i = (ratio * co - ci) * n - ratio * o;
+    return true;
+}
+
+inline float3 coatAbsorption(thread const Coat& coat, float a, float b)
+{
+    if (coat.thickness == 0.f) return 1.f;
+    const float distance = coat.thickness * ((a != 0.f ? 1.f / abs(a) : 0.f) + (b != 0.f ? 1.f / abs(b) : 0.f));
+    return mix(float3(1.f), pow(coat.color, distance), coat.weight);
+}
+
+inline float shadowTerminator(uint mode, float3 ng, float3 n, float3 wi)
+{
+    switch (mode) {
+    case 1: {
+        const float d = mix(.14944f, .01999f, saturate(dot(n, ng)));
+        const float t = saturate(dot(ng, wi) / d);
+        return t * t * (3.f - 2.f * t);
+    }
+    case 2:
+    case 4: {
+        const float other = mode == 2 ? length(cross(ng, n)) : dot(ng, n);
+        const float g = saturate(min(1.f, dot(ng, wi) / (max(kLightEpsilon, dot(n, wi)) * max(kLightEpsilon, other))));
+        return g * (1.f + g * (1.f - g));
+    }
+    case 3: {
+        const float d = min(abs(dot(ng, n)), 1.f);
+        const float alpha2 = saturate(.125f * (1.f - d * d) / (d * d));
+        const float c = max(abs(dot(ng, wi)), kLightEpsilon);
+        return 2.f / (1.f + sqrt(1.f + alpha2 * (1.f - c * c) / (c * c)));
+    }
+    default: return 1.f;
+    }
+}
+
+// Bends a normal so that the mirror direction stays above the surface
+inline float3 adaptNormal(float3 n, float3 ng, float3 wo)
+{
+    const float3 r = 2.f * dot(n, wo) * n - wo;
+    const float d = dot(r, ng);
+    if (d >= .001f) return n;
+    return normalize(wo + normalize(r + (.001f - d) * ng));
+}
+
+inline float3 lobeFresnel(thread const Lobe& lobe, float c)
+{
+    if (kSurfaceExtras && lobe.film) return filmFresnel(lobe.film, c);
+    return lobe.kind == LOBE_CONDUCTOR ? conductorFresnel(c, lobe.color, lobe.k)
+                                       : float3(dielectricFresnel(c, lobe.ratio));
+}
+
+inline float blurredFresnel(float c, float ratio, float weight, float roughness)
+{
+    const float spread = saturate(1.f - pow(1.f - roughness * roughness, 3.f));
+    return mix(1.f - weight * dielectricFresnel(c, ratio), 1.f - weight * dielectricFresnel(1.f, ratio), spread);
+}
+
+inline float beckmann(float c2, float alpha2)
+{
+    return exp((c2 - 1.f) / c2 / alpha2) / (kPi * alpha2 * c2 * c2);
+}
+
+inline float beckmannSmith(float c, float alpha)
+{
+    const float a = c / (alpha * sqrt(max(1.f - c * c, 1e-12f)));
+    return a < 1.6f ? (3.535f * a + 2.181f * a * a) / (1.f + 2.276f * a + 2.577f * a * a) : 1.f;
+}
+
+inline float widened(float alpha, float co) { return (1.2f - .2f * sqrt(max(co, 0.f))) * alpha; }
+
+inline float brushed(float2 m, float c2, float2 alpha)
+{
+    return exp(-length_squared(m / alpha) / c2) / (kPi * alpha.x * alpha.y * c2 * c2);
+}
+
+inline float brushedSmith(float c, float2 v, float2 alpha)
+{
+    const float a = c / max(length(v * alpha), 1e-12f);
+    return a < 1.6f ? (3.535f * a + 2.181f * a * a) / (1.f + 2.276f * a + 2.577f * a * a) : 1.f;
+}
+
+// Chance of sampling the energy lost between microfacets
+inline float lostEnergyShare(thread const Lobe& lobe)
+{
+    if (lobe.oneMinusAverage <= 0.f) return 0.f;
+    return max(0.f, lobe.roughness - (lobe.flags & LOBE_COUPLED && lobe.ratio > 1.f ? .3f : .5f));
+}
+
+inline float3 evalGlass(const device Frame& frame, thread const Lobe& lobe, float3 wo, float3 wi, thread float& pdf)
+{
+    const float3 n = lobe.normal;
+    const float co = min(dot(n, wo), 1.f - 6e-8f), ci = min(-dot(n, wi), 1.f - 6e-8f);
+    if (co <= kLightEpsilon || ci <= kLightEpsilon) return 0.f;
+    const float3 sum = lobe.ratio * wo + wi;
+    if (dot(sum, sum) < 1e-12f) return 0.f;
+    const float3 m = normalize(sum) * (lobe.ratio > 1.f ? 1.f : -1.f);
+    const float cm = dot(m, n), cmi = -dot(m, wi), cmo = dot(m, wo);
+    if (cm <= kLightEpsilon || cmi <= kLightEpsilon || cmo <= kLightEpsilon) return 0.f;
+    const float c2 = min(cm * cm, 1.f);
+    const float inverse = 1.f / square(lobe.ratio * cmo - cmi);
+    const float straight = 1.f - lobe.reflected * dielectricFresnel(cmo, lobe.reflectedRatio);
+    const float fresnel = mix(straight, 1.f - lobe.reflected * dielectricFresnel(1.f, lobe.reflectedRatio), lobe.spread);
+    const float g = beckmannSmith(co, lobe.alpha) * beckmannSmith(ci, lobe.alpha);
+    const float3 f = cmo * cmi * inverse * g * beckmann(c2, square(lobe.alpha)) / co * fresnel * lobe.weight +
+                     glassTransmitted(frame, 1.f / lobe.ratio, lobe.roughness, co, ci);
+    pdf = beckmann(c2, square(widened(lobe.alpha, co))) * cm * cmi * inverse;
+    return f * lobe.color * lobe.under;
+}
+
+// Without what lies above, and with the cosine
+inline shading::LtVec layerLocal(Basis basis, float3 v)
+{
+    const float3 l = basis.toLocal(v);
+    return shading::ltVec(l.x, l.y, l.z);
+}
+
+inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
+                       float3 wo, float3 wi, thread float& pdf)
+{
+    pdf = 0.f;
+    if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
+    if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
+    const float3 n = lobe.normal;
+    const float co = dot(n, wo), ci = dot(n, wi);
+    if (kTranslucent && lobe.kind == LOBE_TRANSLUCENT) {
+        if (ci >= 0.f) return 0.f;
+        pdf = -ci * kInvPi;
+        return lobe.color * lobe.weight * (lobe.under * pdf);
+    }
+    if (ci <= 0.f || (co <= 0.f && lobe.kind != LOBE_LAMBERT)) return 0.f;
+    if (kFuzz && lobe.kind == LOBE_VELVET) {
+        const float3 sum = wo + wi;
+        if (dot(sum, sum) < 1e-12f) return 0.f;
+        const float h = clamp(dot(n, normalize(sum)), -.99f, .99f);
+        pdf = ci * kInvPi;
+        return lobe.color * lobe.weight * (lobe.under * lobe.oneMinusAverage * ci * ci *
+                                           pow(sqrt(1.f - h * h), 1.f / lobe.roughness));
+    }
+    if (kFuzz && lobe.kind == LOBE_SHEEN) {
+        const float3 side = cross(n, wo);
+        const float3 x = dot(side, side) > 1e-12f ? normalize(cross(side, n)) : basisAround(n).x;
+        return lobe.color * lobe.weight * (lobe.under * ci * shading::ltcEval(co, ci, dot(x, wi), lobe.roughness, pdf));
+    }
+    const float fix = shadowTerminator(surface.shadowFix, surface.ng, n, wi);
+
+    if (kLayered && lobe.kind == LOBE_LAYERS) {
+        const Basis basis = basisAround(n);
+        const shading::LtVec o = layerLocal(basis, wo), i = layerLocal(basis, wi);
+        pdf = shading::ltPdf(surface.layers, o, i);
+        const shading::LtColor f = shading::ltReflection(surface.layers, o, i);
+        return float3(f.r, f.g, f.b) * fix;
+    }
+    if (lobe.kind == LOBE_LAMBERT) {
+        pdf = ci * kInvPi;
+        // The way out of a random walk may have a Fresnel boundary
+        const float leaves = lobe.reflected > 0.f ? blurredFresnel(ci, lobe.reflectedRatio, 1.f, lobe.spread) : 1.f;
+        return lobe.color * lobe.weight * (lobe.under * leaves * fix * ci * kInvPi);
+    }
+    if (kSurfaceExtras && lobe.kind == LOBE_POROUS) {
+        shading::VmfDiffuse porous;
+        shading::vmfInit(porous, lobe.roughness);
+        pdf = shading::vmfPdf(porous, ci);
+        const shading::VmfSide from = shading::vmfSide(porous, co), to = shading::vmfSide(porous, ci);
+        const shading::VmfValue v = shading::vmfEval(porous, from, to, dot(wo - co * n, wi - ci * n));
+        float3 f;
+        for (int i = 0; i < 3; ++i) f[i] = shading::vmfTint(v, shading::vmfBounces(porous, lobe.k[i]));
+        return f * lobe.weight * (lobe.under * fix * ci);
+    }
+    if (lobe.kind == LOBE_EON) {
+        const float3 side = cross(n, wo);
+        const float3 x = dot(side, side) > 1e-12f ? normalize(cross(side, n)) : basisAround(n).x;
+        pdf = shading::eonPdf(co, ci, dot(wi, x), lobe.roughness);
+        const auto response = shading::eonEval(co, ci, dot(wo - co * n, wi - ci * n), lobe.roughness);
+        return float3(shading::eonTint(response, lobe.color.x), shading::eonTint(response, lobe.color.y),
+                      shading::eonTint(response, lobe.color.z)) * lobe.weight * (lobe.under * fix * ci);
+    }
+
+    const float3 sum = wo + wi;
+    if (dot(sum, sum) < 1e-12f) return 0.f;
+    const float3 m = normalize(sum);
+    const float cmi = dot(m, wi), cm = dot(m, n);
+    if (cmi <= 0.f || cm <= 0.f) return 0.f;
+
+    const float c2 = min(cm * cm, 1.f);
+    const float alpha2 = lobe.alpha * lobe.alpha, wide2 = square(widened(lobe.alpha, co));
+    float d, g;
+    if (kBrushed && (lobe.flags & LOBE_BRUSHED)) {
+        const float3 x = lobe.tangent, y = cross(n, x);
+        const float2 alpha(lobe.alpha, lobe.alphaV), wide(widened(alpha.x, co), widened(alpha.y, co));
+        const float2 across(dot(m, x), dot(m, y));
+        d = .25f * brushed(across, c2, alpha);
+        g = brushedSmith(co, float2(dot(wo, x), dot(wo, y)), alpha) *
+            brushedSmith(ci, float2(dot(wi, x), dot(wi, y)), alpha);
+        pdf = .25f * brushed(across, c2, wide) * cm / cmi;
+    } else if (lobe.flags & LOBE_BECKMANN) {
+        d = .25f * beckmann(c2, alpha2);
+        g = beckmannSmith(co, lobe.alpha) * beckmannSmith(ci, lobe.alpha);
+        pdf = .25f * beckmann(c2, wide2) * cm / cmi;
+    } else {
+        const float tan2 = (1.f - c2) / c2;
+        d = .25f * alpha2 / (kPi * c2 * c2 * square(alpha2 + tan2));
+        g = 4.f / ((1.f + sqrt(1.f + alpha2 * (1.f - co * co) / (co * co))) *
+                   (1.f + sqrt(1.f + alpha2 * (1.f - ci * ci) / (ci * ci))));
+        pdf = .25f * wide2 / (kPi * c2 * c2 * square(wide2 + tan2)) * cm / cmi;
+    }
+    float3 f = lobeFresnel(lobe, cmi) * lobe.weight * (g * d / co);
+
+    const float w = lostEnergyShare(lobe);
+    if (w > 0.f) {
+        const float missing = lobe.oneMinusAverage;
+        if (kGlass && (lobe.flags & LOBE_COUPLED)) {
+            const float neta = 1.f / lobe.ratio;
+            f += glassReflected(frame, neta, lobe.roughness, co, ci);
+            pdf = mix(pdf, ci * (1.f - glassAlbedo(frame, neta, ci, lobe.roughness)) * kInvPi / missing, w);
+        } else {
+            const device float* table = frame.tables + (lobe.flags & LOBE_BECKMANN ? TABLE_BECKMANN : TABLE_GGX);
+            const float ei = 1.f - reflectionAlbedo(table, ci, lobe.roughness);
+            const float eo = 1.f - reflectionAlbedo(table, co, lobe.roughness);
+            const float3 a = lobe.average;
+            f += a * a * ((1.f - missing) * eo * ei * ci * kInvPi / missing) / (1.f - a * missing);
+            pdf = mix(pdf, ci * ei * kInvPi / missing, w);
+        }
+    }
+    return f * (lobe.under * fix);
+}
+
+inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo);
+
+// The cosine is included
+inline float3 evalLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
+                       float3 wi, thread float& pdf)
+{
+    if (!kCoat || !(lobe.flags & LOBE_COATED)) return evalBare(frame, surface, lobe, surface.wo, wi, pdf);
+    pdf = 0.f;
+    thread const Coat& coat = surface.coat;
+    if (coat.ratio == 1.f) {
+        const float3 f = evalBare(frame, surface, lobe, surface.wo, wi, pdf);
+        return f * coat.through * coatAbsorption(coat, max(dot(coat.normal, surface.wo), 0.f),
+                                                 max(dot(coat.normal, wi), 0.f));
+    }
+    float3 inside;
+    float ci, bent;
+    if (coat.cosine <= 0.f || !refracted(coat.normal, wi, coat.ratio, inside, ci, bent) || ci <= kLightEpsilon) {
+        return 0.f;
+    }
+    float3 f = evalBare(frame, surface, lobe, coat.wo, -inside, pdf);
+    const float3 passed = coatAbsorption(coat, coat.cosine, bent);
+    f *= coat.through * passed * (1.f - coat.exit) / max(1.f - passed * coat.exit * lobeAlbedo(lobe, coat.wo), .01f);
+    const float jacobian = ci / max(bent, .01f) * (lobe.diffuse() ? 1.f : coat.ratio * coat.ratio);
+    pdf *= jacobian;
+    return f * jacobian;
+}
+
+inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
+{
+    const float3 n = lobe.normal;
+    const Basis basis = basisAround(n);
+    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
+        const float2 p = toDisk(u);
+        const float z = sqrt(max(0.f, 1.f - dot(p, p)));
+        return basis.toGlobal(float3(p, lobe.kind == LOBE_TRANSLUCENT ? -z : z));
+    }
+    const float co = dot(n, wo);
+    if (kGlass && (lobe.kind == LOBE_CLEAR || lobe.kind == LOBE_GLASS)) {
+        float3 m = n;
+        if (lobe.kind == LOBE_GLASS) {
+            const float tan2 = -square(widened(lobe.alpha, abs(co))) * log(1.f - u.x);
+            const float c = 1.f / sqrt(1.f + tan2), s = c * sqrt(tan2), phi = 2.f * kPi * u.y;
+            m = basis.toGlobal(float3(s * cos(phi), s * sin(phi), c));
+        }
+        float3 wi;
+        float a, b;
+        return refracted(m, wo, lobe.ratio, wi, a, b) ? normalize(wi) : float3(0.f);
+    }
+    if (kSurfaceExtras && lobe.kind == LOBE_POROUS) {
+        shading::VmfDiffuse porous;
+        shading::vmfInit(porous, lobe.roughness);
+        float dx, dy, dz;
+        shading::vmfSample(porous, u.x, u.y, dx, dy, dz);
+        return normalize(basis.toGlobal(float3(dx, dy, dz)));
+    }
+    if (lobe.kind == LOBE_EON || lobe.kind == LOBE_SHEEN) {
+        const float3 side = cross(n, wo);
+        const float3 x = dot(side, side) > 1e-12f ? normalize(cross(side, n)) : basis.x;
+        float dx, dy, dz;
+        if (lobe.kind == LOBE_EON) shading::eonSample(co, lobe.roughness, u.x, u.y, dx, dy, dz);
+        else shading::ltcSample(co, lobe.roughness, u.x, u.y, dx, dy, dz);
+        return normalize(dx * x + dy * cross(n, x) + dz * n);
+    }
+    if (kBrushed && (lobe.flags & LOBE_BRUSHED)) {
+        const float2 wide(widened(lobe.alpha, co), widened(lobe.alphaV, co));
+        const float turn = 2.f * kPi * u.y;
+        const float2 way = normalize(wide * float2(cos(turn), sin(turn)));
+        const float slope = length_squared(way / wide);
+        const float c2 = slope / (slope - log(max(u.x, 1e-7f)));
+        const float3 x = lobe.tangent;
+        const float2 across = sqrt(max(0.f, 1.f - c2)) * way;
+        const float3 m = across.x * x + across.y * cross(n, x) + sqrt(c2) * n;
+        return normalize(2.f * dot(m, wo) * m - wo);
+    }
+    const float w = lostEnergyShare(lobe);
+    float c;
+    const bool compensation = u.x < w;
+    if (compensation) {
+        const float r = lobe.roughness;
+        float power;
+        if (kGlass && (lobe.flags & LOBE_COUPLED)) {
+            const float x = glassRange(max(lobe.ratio, 1.f / lobe.ratio));
+            power = lobe.ratio < 1.f ? (.133f * x + 3.02f) * r * r - (.66f * x + 5.12f) * r + 3.009f
+                                     : (.38f * x + 2.4f) * r * r - (.68f * x + 4.34f) * r + 2.57f;
+        } else {
+            power = lobe.flags & LOBE_BECKMANN ? 2.767f * r * r - 5.4f * r + 2.99412f
+                                               : 1.1933f * r * r - 2.0969f * r + 1.3698f;
+        }
+        c = pow(u.x / w, power);
+    } else {
+        const float r1 = (u.x - w) / (1.f - w), alpha = widened(lobe.alpha, co);
+        c = 1.f / sqrt(1.f + alpha * alpha * (lobe.flags & LOBE_BECKMANN ? -log(max(1.f - r1, 1e-7f))
+                                                                        : r1 / max(1.f - r1, 1e-7f)));
+    }
+    const float s = sqrt(max(0.f, 1.f - c * c)), phi = 2.f * kPi * u.y;
+    const float3 m = basis.toGlobal(float3(s * cos(phi), s * sin(phi), c));
+    return compensation ? m : normalize(2.f * dot(m, wo) * m - wo);
+}
+
+// A black direction means that nothing goes on. Light that the coat would
+// keep inside leaves without bending, as on the CPU: then f and pdf are set,
+// because evalLobe() knows nothing about it.
+inline float3 sampleLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe, float2 u,
+                         thread bool& trapped, thread float3& f, thread float& pdf)
+{
+    trapped = false;
+    if (kLayered && lobe.kind == LOBE_LAYERS) {
+        const Basis basis = basisAround(lobe.normal);
+        const shading::LtVec d = shading::ltSample(surface.layers, layerLocal(basis, surface.wo), u.x, u.y);
+        return normalize(basis.toGlobal(float3(d.x, d.y, d.z)));
+    }
+    thread const Coat& coat = surface.coat;
+    if (!kCoat || !(lobe.flags & LOBE_COATED) || coat.ratio == 1.f) return sampleBare(lobe, surface.wo, u);
+    const float3 inside = sampleBare(lobe, coat.wo, u);
+    float3 wi;
+    float a, b;
+    const float c = dot(inside, coat.normal);
+    if (coat.cosine <= 0.f || c <= 0.f) return 0.f;
+    if (refracted(coat.normal, inside, 1.f / coat.ratio, wi, a, b)) return normalize(-wi);
+    trapped = true;
+    const float3 passed = coatAbsorption(coat, coat.cosine, c);
+    const float jacobian = lobe.diffuse() ? 1.f : coat.ratio * coat.ratio;
+    f = evalBare(frame, surface, lobe, coat.wo, inside, pdf) * coat.through * passed * (1.f - coat.exit) * jacobian /
+        max(1.f - passed * coat.exit * lobeAlbedo(lobe, coat.wo), .01f);
+    pdf *= jacobian;
+    return inside;
+}
+
+inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
+{
+    const float c = saturate(dot(lobe.normal, wo));
+    switch (lobe.kind) {
+    case LOBE_LAMBERT:
+    case LOBE_EON:
+    case LOBE_POROUS:
+    case LOBE_LAYERS:
+    case LOBE_TRANSLUCENT: return lobe.color * lobe.weight * lobe.under;
+    case LOBE_VELVET:
+    case LOBE_SHEEN: return lobe.color * lobe.weight * (lobe.under * lobe.alpha);
+    case LOBE_GLASS:
+    case LOBE_CLEAR: {
+        const float straight = 1.f - lobe.reflected * dielectricFresnel(c, lobe.reflectedRatio);
+        return lobe.color * lobe.weight * (lobe.under *
+            mix(straight, 1.f - lobe.reflected * dielectricFresnel(1.f, lobe.reflectedRatio), lobe.spread));
+    }
+    default: return (lobeFresnel(lobe, c) * lobe.weight +
+                     lobe.average * lobe.average * max(0.f, lobe.roughness - .5f)) * lobe.under;
+    }
+}
+
+// How much light passes the attenuator under a dielectric lobe. With EON it
+// belongs to the view direction above a coat, otherwise to the bent one.
+inline float underDielectric(float c, float bent, float ratio, float roughness, float weight, bool directional)
+{
+    return directional && ratio < 1.f
+        ? shading::ggxLayerTransmission(c, roughness, 1.f / ratio, blurredFresnel(c, ratio, weight, roughness), weight)
+        : blurredFresnel(bent, ratio, weight, roughness);
+}
+
+inline void addSpecular(thread Surface& surface, const device Frame& frame, thread const Lobe& start,
+                        float roughness, float3 weight, float minRoughness)
+{
+    if (maxOf(weight) < kLightEpsilon || surface.count >= kMaxLobes) return;
+    Lobe lobe = start;
+    lobe.weight = weight;
+    lobe.roughness = clamp(roughness, minRoughness, 1.f);
+    lobe.alpha = max(.001f, lobe.roughness * lobe.roughness);
+    if (kBrushed && (lobe.flags & LOBE_BRUSHED)) {
+        const float a = lobe.alphaV;
+        const float2 widths = max(roughness * float2(1.f - max(a, 0.f), 1.f - max(-a, 0.f)), minRoughness);
+        lobe.alpha = max(.001f, widths.x * widths.x);
+        lobe.alphaV = max(.001f, widths.y * widths.y);
+        lobe.roughness = .5f * (widths.x + widths.y);
+        lobe.average = 0.f;
+    }
+    lobe.oneMinusAverage = 0.f;
+    if (maxOf(lobe.average) > 0.f && lobe.roughness > .3f) {
+        lobe.oneMinusAverage = lobe.flags & LOBE_COUPLED
+            ? glassOneMinusAverage(frame, 1.f / lobe.ratio, lobe.roughness)
+            : reflectionOneMinusAverage(frame.tables + (lobe.flags & LOBE_BECKMANN ? TABLE_BECKMANN : TABLE_GGX),
+                                        lobe.roughness);
+    }
+    surface.lobes[surface.count++] = lobe;
+}
+
+inline void packInterface(thread float* p, float3 normal, float3 tangent, float2 width, bool buried)
+{
+    // A buried mirror gets a little blur, one walk cannot connect two mirrors
+    if (buried) width = max(width, .1f);
+    p[0] = normal.x, p[1] = normal.y, p[2] = normal.z;
+    p[3] = tangent.x, p[4] = tangent.y, p[5] = tangent.z;
+    width = min(width * width, 1.f);
+    p[6] = width.x, p[7] = width.y;
+}
+
+// Adds the visible interfaces and one lobe for all light from below them.
+// Returns the share of the surface that no layer covers. In step with
+// PhysicalLayers.h and LayerFlux.h of Dwa Base.
+inline float addPhysicalLayers(thread Surface& surface, const device Frame& frame, const device Tile* tiles,
+                               const device Material& material, float2 st, float2 footprint, float minRoughness)
+{
+    if (dot(surface.n, surface.wo) <= 0.f) return 1.f;
+    const device PhysicalLayers& set = frame.physicalLayers[material.layers];
+#define AMOUNT(slot) average(evaluate(frame, tiles, slot, st, footprint))
+    thread float* table = surface.layers;
+    const float3 mirror = adaptNormal(surface.n, surface.ng, surface.wo);
+    const Basis basis = basisAround(surface.n);
+    const float3 n = basis.toLocal(mirror), dp = basis.toLocal(surface.tangent);
+
+    float3 along = dp - dot(dp, n) * n;
+    along = dot(along, along) > 1e-12f ? normalize(along) : basisAround(n).x;
+    int count = 0;
+    float gaps = 1.f;
+    for (int i = 0; i < kPhysicalLayers; ++i) {
+        const device auto& layer = set.layer[i];
+        const float mask = saturate(AMOUNT(layer.mask));
+        if (mask <= 0.f) continue;
+        const float givenIor = AMOUNT(layer.ior), thickness = max(0.f, AMOUNT(layer.thickness));
+        const float3 passes = evaluate(frame, tiles, layer.absorption, st, footprint);
+        const float3 scatter = max(evaluate(frame, tiles, layer.scattering, st, footprint), 0.f);
+        // The first layer may be nothing but air
+        if (!count && givenIor <= 1.f && (thickness <= 0.f || (all(passes >= 1.f) && all(scatter <= 0.f)))) continue;
+        const float ior = clamp(givenIor, 1.f, 3.f);
+        const float roughness = clamp(AMOUNT(layer.roughness), 0.f, 1.f);
+        const float anisotropy = clamp(AMOUNT(layer.anisotropy), -.99f, .99f);
+        const float2 stretch = sqrt(float2(1.f + anisotropy, 1.f - anisotropy));
+
+        if (ior != 1.f && gaps > 0.f) {
+            Lobe lobe = {};
+            lobe.kind = LOBE_DIELECTRIC;
+            lobe.normal = mirror;
+            lobe.ratio = 1.f / ior;
+            lobe.weight = mask * gaps;
+            lobe.under = 1.f;
+            lobe.roughness = max(roughness, minRoughness);
+            lobe.alpha = max(.001f, lobe.roughness * lobe.roughness);
+            if (anisotropy != 0.f && lobe.roughness > 0.f) {
+                const float2 widths = max(min(roughness * stretch, 1.f), minRoughness);
+                lobe.flags = LOBE_BRUSHED | LOBE_BECKMANN;
+                lobe.tangent = basis.toGlobal(along);
+                lobe.roughness = .5f * (widths.x + widths.y);
+                lobe.alpha = max(.001f, widths.x * widths.x);
+                lobe.alphaV = max(.001f, widths.y * widths.y);
+            }
+            surface.lobes[surface.count++] = lobe;
+        }
+        gaps *= 1.f - mask;
+
+        thread float* p = table + LT_HEADER + count * LT_STRIDE;
+        packInterface(p, n, along, max(roughness, minRoughness) * stretch, count > 0);
+        p[8] = mask;
+        p[9] = ior;
+        p[10] = min(thickness, 1e6f);
+        const float3 axis = layer.particles == 2 ? along : n;
+        for (int c = 0; c < 3; ++c) {
+            p[11 + c] = passes[c] <= 0.f ? 1e30f : -log(min(1.f, passes[c]));
+            p[14 + c] = min(scatter[c], 1e6f);
+            p[19 + c] = axis[c];
+        }
+        p[17] = clamp(AMOUNT(layer.phase), -.95f, .95f);
+        p[18] = layer.particles;
+        p[22] = AMOUNT(layer.particleRoughness);
+        p[23] = 0.f;
+        ++count;
+    }
+    if (!count) return 1.f;
+
+    table[LT_COUNT] = count;
+    table[LT_METAL] = set.metal;
+    const float3 r = set.metal ? clamp(evaluate(frame, tiles, material.metallicColor, st, footprint), 0.f, .999f)
+                               : saturate(evaluate(frame, tiles, material.albedo, st, footprint));
+    float3 eta = 1.f, k = 0.f;
+    if (set.metal) {
+        const float3 edge = clamp(evaluate(frame, tiles, material.metallicEdgeColor, st, footprint), 0.f, .999f);
+        const float3 root = sqrt(r);
+        eta = edge * (1.f - r) / (1.f + r) + (1.f - edge) * (1.f + root) / (1.f - root);
+        k = sqrt(max(float3(0.f), r * (eta + 1.f) * (eta + 1.f) - (eta - 1.f) * (eta - 1.f)) / (1.f - r));
+    }
+    for (int c = 0; c < 3; ++c) {
+        table[LT_ALBEDO + c] = r[c];
+        table[LT_ETA + c] = eta[c];
+        table[LT_K + c] = k[c];
+    }
+    const float3 x = length_squared(dp.xy) > 1e-12f ? float3(normalize(dp.xy), 0.f) : float3(1.f, 0.f, 0.f);
+    const float3 way = material.tangentX * x + material.tangentY * float3(-x.y, x.x, 0.f);
+    const float base = max(saturate(AMOUNT(material.roughness)), minRoughness);
+    const float a = clamp(AMOUNT(material.anisotropy), -1.f, 1.f);
+    packInterface(table + LT_BASE, float3(0.f, 0.f, 1.f), way,
+                  base * float2(1.f - max(a, 0.f), 1.f - max(-a, 0.f)), true);
+#undef AMOUNT
+
+    if (surface.count < kMaxLobes) {
+        Lobe lobe = {};
+        lobe.kind = LOBE_LAYERS;
+        lobe.normal = surface.n;
+        lobe.color = max(r, .1f);       // only for its chance
+        lobe.weight = 1.f - gaps;
+        lobe.under = 1.f;
+        lobe.roughness = 1.f;
+        surface.lobes[surface.count++] = lobe;
+    }
+    return gaps;
+}
+
+inline void buildSurface(thread Surface& surface, const device Frame& frame,
+                         const device Tile* tiles, const device Material& material,
+                         float2 st, float2 footprint, float3 smooth, bool entering, float minRoughness,
+                         bool diffuseOnly, bool walks)
+{
+    surface.count = 0;
+    surface.emission = evaluate(frame, tiles, material.emission, st, footprint);
+    surface.scatter = {};
+#define VALUE(name) evaluate(frame, tiles, material.name, st, footprint)
+#define AMOUNT(name) saturate(average(VALUE(name)))
+
+    // What the physical layers leave open
+    const float bare = kLayered && material.layers >= 0 && entering && !diffuseOnly
+        ? addPhysicalLayers(surface, frame, tiles, material, st, footprint, minRoughness) : 1.f;
+    const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
+    const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
+    float transmission = diffuseOnly || !kGlass ? 0.f : AMOUNT(transmission);
+    if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) transmission = 1.f - transmission;
+    const float second = AMOUNT(secondarySpecular);
+    float roughness = AMOUNT(roughness);
+    float secondRoughness = second > 0.f ? AMOUNT(secondaryRoughness) : 0.f;
+    float lostBumps = 0.f;
+    if (material.normalFiltering > 0.f && surface.normalLength != 1.f) {
+        // Toksvig: the bumps the image pyramid lost become roughness
+        const float remains = clamp(mix(1.f, surface.normalLength, material.normal.value.x), .01f, 1.f);
+        lostBumps = (1.f - remains) / remains;
+        roughness = mix(roughness, sqrt(lostBumps + roughness * roughness), material.normalFiltering);
+        secondRoughness = mix(secondRoughness, sqrt(lostBumps + secondRoughness * secondRoughness), material.normalFiltering);
+    }
+    const float3 mirror = adaptNormal(surface.n, surface.ng, surface.wo);
+    const float c = max(0.f, dot(mirror, surface.wo));
+    const float cn = max(0.f, dot(material.flags & MATERIAL_WALK_NORMAL_MAP ? surface.n : smooth, surface.wo));
+    const bool eon = material.flags & MATERIAL_EON;
+    const bool thin = material.flags & MATERIAL_THIN;
+    const bool outside = entering || thin;
+    float above = bare;             // passes the fuzz
+    float walkUnder = 1.f;          // the walk sees every layer with one normal
+
+    const float fuzz = !kFuzz || diffuseOnly || !entering ? 0.f : AMOUNT(fuzz);
+    if (kFuzz && fuzz > 0.f) {
+        const bool ltc = material.flags & MATERIAL_LTC_FUZZ;
+        const float given = AMOUNT(fuzzRoughness);
+        if (ltc || given > 0.f) {
+            Lobe lobe = {};
+            lobe.kind = ltc ? LOBE_SHEEN : LOBE_VELVET;
+            lobe.normal = surface.fuzzN;
+            lobe.color = saturate(VALUE(fuzzColor));
+            const float blur = ltc ? given : saturate(.05f + given);
+            lobe.roughness = clamp(blur, .05f, 1.f);
+            const float co = max(0.f, dot(surface.fuzzN, surface.wo));
+            lobe.weight = fuzz;
+            lobe.under = 1.f;
+            lobe.alpha = ltc ? shading::ltcAlbedo(co, given) : velvetAlbedo(frame, co, lobe.roughness);
+            if (ltc) lobe.roughness = given;
+            else lobe.oneMinusAverage = 1.f / frame.tables[TABLE_VELVET_SCALE + clamp(int(lobe.roughness * 20.f - 1.f), 0, 19)];
+            surface.lobes[surface.count++] = lobe;
+            const float covers = fuzz * (material.flags & MATERIAL_ABSORBING_FUZZ ? 1.f : maxOf(lobe.color));
+            above = 1.f - covers * (ltc ? lobe.alpha : velvetAlbedo(frame, co, blur));
+            walkUnder = 1.f - covers * (ltc ? shading::ltcAlbedo(cn, given) : velvetAlbedo(frame, cn, blur));
+        }
+    }
+
+    Lobe lobe = {};
+    lobe.normal = mirror;
+    lobe.under = above;
+
+    uint coated = 0;
+    float bent = c;                 // cosine of the view direction below the coat
+    surface.coat = {};
+    surface.coat.ratio = 1.f;
+    const bool layered = material.flags & MATERIAL_LAYERED_COAT;
+    const float coat = !kCoat || diffuseOnly || (layered && !entering) ? 0.f : AMOUNT(coat);
+    if (kCoat && coat > 0.f) {
+        const float coatRoughness = clamp(AMOUNT(coatRoughness), minRoughness, 1.f);
+        lobe.kind = LOBE_DIELECTRIC;
+        lobe.ratio = outside ? 1.f / material.coatIor : material.coatIor;
+        lobe.average = dielectricAverage(1.f / lobe.ratio);
+        lobe.flags = material.flags & MATERIAL_BECKMANN_COAT ? LOBE_BECKMANN : 0;
+        if (layered) {
+            thread Coat& top = surface.coat;
+            lobe.normal = adaptNormal(surface.coatN, surface.ng, surface.wo);
+            top.normal = lobe.normal;
+            top.weight = coat;
+            top.thickness = max(0.f, average(VALUE(coatThickness)));
+            top.color = saturate(VALUE(coatColor));
+            const bool absorbs = top.thickness > 0.f && any(top.color != 1.f);
+            const bool bends = (material.flags & MATERIAL_BENDING_COAT) && !thin && material.coatIor != 1.f;
+            if (((material.flags & MATERIAL_BENDING_COAT) && !thin) || absorbs) lobe.average = 0.f;
+            if (!absorbs) top.thickness = 0.f;
+            top.through = blurredFresnel(max(0.f, dot(top.normal, surface.wo)), lobe.ratio, coat, coatRoughness);
+            walkUnder *= blurredFresnel(cn, lobe.ratio, coat, coatRoughness);
+            if (bends) {
+                top.ratio = lobe.ratio;
+                float3 wo;
+                float co;
+                if (!refracted(top.normal, surface.wo, top.ratio, wo, co, top.cosine) || co <= kLightEpsilon) {
+                    top.cosine = 0.f;
+                }
+                top.wo = -wo;
+                top.exit = dielectricFresnel(top.cosine, 1.f / top.ratio);
+                bent = max(0.f, dot(mirror, top.wo));
+            }
+            coated = LOBE_COATED;
+        }
+        addSpecular(surface, frame, lobe, coatRoughness, coat, minRoughness);
+        lobe.normal = mirror;
+    }
+
+    lobe.flags = coated | (material.flags & MATERIAL_BECKMANN ? LOBE_BECKMANN : 0);
+    const float anisotropy = clamp(average(VALUE(anisotropy)), -1.f, 1.f);
+    if (kBrushed && anisotropy != 0.f) {
+        const float3 side = surface.tangent - dot(surface.tangent, surface.n) * surface.n;
+        const float3 along = dot(side, side) > 1e-20f ? normalize(side) : basisAround(surface.n).x;
+        const float3 way = material.tangentX * along + material.tangentY * cross(surface.n, along);
+        const float3 flat = way - dot(way, mirror) * mirror;
+        if (dot(flat, flat) > 1e-12f) {
+            lobe.tangent = normalize(flat);
+            lobe.alphaV = anisotropy;
+            lobe.flags |= LOBE_BRUSHED | LOBE_BECKMANN;
+        }
+    }
+    float through = 1.f;
+    const float metal = specular * metallic;
+    if (metal > kLightEpsilon) {
+        const float3 r = clamp(VALUE(metallicColor), 0.f, .999f);
+        const float3 edge = clamp(VALUE(metallicEdgeColor), 0.f, .999f);
+        const float3 root = sqrt(r);
+        const float3 eta = edge * (1.f - r) / (1.f + r) + (1.f - edge) * (1.f + root) / (1.f - root);
+        lobe.kind = LOBE_CONDUCTOR;
+        lobe.color = eta;
+        lobe.k = sqrt(max(float3(0.f), r * (eta + 1.f) * (eta + 1.f) - (eta - 1.f) * (eta - 1.f)) / (1.f - r));
+        lobe.average = conductorAverage(r, edge);
+        if (kSurfaceExtras && material.metalFilm >= 0) {
+            lobe.film = frame.curves + material.metalFilm;
+            lobe.average = float3(lobe.film[195], lobe.film[196], lobe.film[197]);
+        }
+        addSpecular(surface, frame, lobe, roughness, metal * (1.f - second), minRoughness);
+        addSpecular(surface, frame, lobe, secondRoughness, metal * second, minRoughness);
+        lobe.film = nullptr;
+        through = 1.f - metal;
+        if (through < kLightEpsilon) through = 0.f;
+    }
+
+    if (through > 0.f) {
+        float under = above;
+        if (max(specular, transmission) > kLightEpsilon) {
+            // From the inside both use the index of refraction, as light is lost otherwise
+            const float reflecting = entering ? 1.f / material.ior : thin ? 1.f / material.glassIor : material.glassIor;
+            const float bending = outside ? 1.f / material.glassIor : material.glassIor;
+            const bool ownRoughness = material.flags & MATERIAL_OWN_GLASS_ROUGHNESS;
+            for (int i = 0; i < 2; ++i) {
+                const float share = i ? second : 1.f - second;
+                const float reflected = specular * share, transmitted = transmission * share;
+                if (reflected + transmitted <= 0.f) continue;
+                const float blur = clamp(i ? secondRoughness : roughness, minRoughness, 1.f);
+                const float glassBlur = ownRoughness && blur >= kLightEpsilon
+                    ? clamp(mix(AMOUNT(transmissionRoughness),
+                                sqrt(lostBumps + square(AMOUNT(transmissionRoughness))), material.normalFiltering),
+                            minRoughness, 1.f) : blur;
+                lobe.kind = LOBE_DIELECTRIC;
+                lobe.color = 0.f;
+                lobe.ratio = reflecting;
+                lobe.average = dielectricAverage(1.f / bending);
+                lobe.under = above;
+                const uint flags = lobe.flags;
+                if (transmitted > 0.f) lobe.flags |= LOBE_COUPLED;
+                addSpecular(surface, frame, lobe, blur, reflected * through, minRoughness);
+                lobe.flags = flags;
+                if (transmitted > kLightEpsilon && surface.count < kMaxLobes) {
+                    Lobe glass = lobe;
+                    glass.normal = surface.n;
+                    glass.color = saturate(VALUE(transmissionColor));
+                    glass.weight = transmitted * through;
+                    glass.ratio = thin ? 1.f : bending;
+                    glass.kind = blur < kLightEpsilon || glass.ratio == 1.f ? LOBE_CLEAR : LOBE_GLASS;
+                    glass.roughness = glass.kind == LOBE_CLEAR ? 0.f : glassBlur;
+                    glass.alpha = max(.001f, glassBlur * glassBlur);
+                    glass.reflected = reflected;
+                    glass.reflectedRatio = reflecting;
+                    glass.spread = ownRoughness && reflected > 0.f ? saturate(1.f - pow(1.f - blur * blur, 3.f)) : 0.f;
+                    surface.lobes[surface.count++] = glass;
+                }
+                if (reflected > kLightEpsilon && transmitted < 1.f) {
+                    const bool directional = eon && transmitted == 0.f && !(lobe.flags & LOBE_BECKMANN) &&
+                                             material.ior == material.glassIor;
+                    under *= underDielectric(c, bent, reflecting, directional ? blur : glassBlur, reflected, directional);
+                    walkUnder *= underDielectric(c, cn, reflecting, directional ? blur : glassBlur, reflected, directional);
+                }
+            }
+            through *= 1.f - transmission;
+            if (through < kLightEpsilon) through = 0.f;
+        }
+
+        const float3 translucent = kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f);
+        const float3 stays = 1.f - (material.flags & MATERIAL_COLOR_TRANSLUCENT ? translucent : float3(maxOf(translucent)));
+        const float3 albedo = saturate(VALUE(albedo));
+        const float3 distance = kWalk && walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
+        lobe = {};
+        lobe.normal = surface.n;
+        lobe.weight = through;
+        lobe.under = under;
+        lobe.flags = coated;
+        if (kWalk && through > 0.f && any(distance != 0.f)) {
+            thread Scatter& scatter = surface.scatter;
+            scatter.weight = through * walkUnder * stays;
+            scatter.color = albedo;
+            scatter.distance = distance;
+        } else if (through > 0.f && maxOf(albedo * stays) > 0.f && surface.count < kMaxLobes) {
+            lobe.kind = eon ? LOBE_EON : LOBE_LAMBERT;
+            lobe.color = albedo * stays;
+            lobe.roughness = eon ? AMOUNT(diffuseRoughness) : 1.f;
+            if (kSurfaceExtras && (material.flags & MATERIAL_POROUS)) {
+                lobe.kind = LOBE_POROUS;
+                shading::VmfDiffuse porous;
+                shading::vmfInit(porous, lobe.roughness);
+                for (int i = 0; i < 3; ++i) lobe.k[i] = shading::vmfColor(porous, lobe.color[i]).c1;
+            }
+            surface.lobes[surface.count++] = lobe;
+        }
+        if (kTranslucent && through > 0.f && maxOf(translucent) > 0.f && surface.count < kMaxLobes) {
+            lobe.kind = LOBE_TRANSLUCENT;
+            lobe.color = translucent;
+            lobe.roughness = 1.f;
+            surface.lobes[surface.count++] = lobe;
+        }
+    }
+#undef AMOUNT
+#undef VALUE
+
+    surface.scatter.pick = maxOf(surface.scatter.weight) > 0.f
+        ? max(luma(surface.scatter.weight * max(surface.scatter.color, .05f)), 1e-4f) : 0.f;
+    float total = surface.scatter.pick;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread Lobe& l = surface.lobes[i];
+        l.pick = 0.f;
+        if (l.under <= 0.f) continue;
+        if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;
+        float3 strength;
+        if (kCoat && (l.flags & LOBE_COATED)) {
+            strength = lobeAlbedo(l, surface.coat.ratio == 1.f ? surface.wo : surface.coat.wo) * surface.coat.through;
+        } else {
+            strength = lobeAlbedo(l, surface.wo);
+        }
+        l.pick = max(luma(strength), 1e-4f);
+        total += l.pick;
+    }
+    total = max(total, 1e-20f);
+    for (uint i = 0; i < surface.count; ++i) surface.lobes[i].pick /= total;
+    surface.scatter.pick /= total;
+}
+
+// Sum of all lobes. diffuseScale and specularScale belong to the light. The
+// density is that of picking a lobe and then this direction.
+// The same by light path event. True if there is more than one.
+inline bool splitSurface(const device Frame& frame, thread const Surface& surface, float3 wi, float diffuseScale,
+                         float specularScale, uint visibility, thread float3* parts)
+{
+    for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) parts[i] = 0.f;
+    const bool below = dot(wi, surface.ng) <= 0.f;
+    uint seen = 0;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread const Lobe& lobe = surface.lobes[i];
+        if (lobe.pick <= 0.f || lobe.transmits() != below || !(visibility & lobe.mask())) continue;
+        float p;
+        const uint event = lobe.event();
+        seen |= 1u << event;
+        parts[event] += evalLobe(frame, surface, lobe, wi, p) * (lobe.diffuse() ? diffuseScale : specularScale);
+    }
+    return popcount(seen) > 1;
+}
+
+inline float3 evalSurface(const device Frame& frame, thread const Surface& surface, float3 wi,
+                          float diffuseScale, float specularScale, uint visibility, thread float& pdf)
+{
+    pdf = 0.f;
+    float3 f = 0.f;
+    const bool below = dot(wi, surface.ng) <= 0.f;
+    for (uint i = 0; i < surface.count; ++i) {
+        thread const Lobe& lobe = surface.lobes[i];
+        if (lobe.pick <= 0.f || lobe.transmits() != below) continue;
+        float p;
+        const float3 value = evalLobe(frame, surface, lobe, wi, p);
+        pdf += lobe.pick * p;
+        if (!(visibility & lobe.mask())) continue;
+        f += value * (lobe.diffuse() ? diffuseScale : specularScale);
+    }
+    return f;
+}
+
+} // namespace native
+} // namespace moonray

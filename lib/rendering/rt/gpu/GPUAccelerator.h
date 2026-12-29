@@ -110,6 +110,8 @@ buffer in its destructor which helps prevent GPU memory leaks.
 #include <scene_rdl2/scene/rdl2/Layer.h>
 #include <scene_rdl2/scene/rdl2/SceneContext.h>
 
+#include <memory>
+
 namespace moonray {
 namespace rt {
 
@@ -156,6 +158,11 @@ public:
     // output intersect results are placed in here
     GPURayIsect* getOutputIsectBuf(const uint32_t queueIdx) const;
 
+#ifdef MOONRAY_USE_METAL
+    // The structures of the meshes, for the next accelerator to find
+    std::shared_ptr<void> keepStructures() const;
+#endif
+
     // False leaves the entire batch with the caller for CPU tracing.
     bool occluded(const uint32_t queueIdx,
                   const uint32_t numRays,
@@ -184,6 +191,8 @@ public:
                  const scene_rdl2::rdl2::Layer::GeometryToRootShadersMap* g2s,
                  std::vector<std::string>& warnings, std::string* error);
     void setOcclusionPeer(const EmbreeAccelerator* peer);
+    // For the native renderer, which traces from its own kernels
+    const MetalGPUAccelerator* metal() const { return mImpl.get(); }
 #endif
 
     void* instanceIdToInstancePtr(unsigned int instanceId) const;

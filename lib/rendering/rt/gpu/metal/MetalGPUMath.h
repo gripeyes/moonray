@@ -310,9 +310,9 @@ OptixAabb combineAabbs(const OptixAabb __gpu_thread__& bb0, const OptixAabb __gp
 
 enum CurveType
 {
-    BEZIER,
-    BSPLINE,
-    LINEAR
+    CURVE_BEZIER,
+    CURVE_BSPLINE,
+    CURVE_LINEAR
 };
 
 // https://en.wikipedia.org/wiki/B%C3%A9zier_curve

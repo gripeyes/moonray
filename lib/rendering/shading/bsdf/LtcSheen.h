@@ -13,19 +13,28 @@
 #define LTC_SHEEN_MATH(function) function
 #define LTC_SHEEN_UNIFORM uniform
 #define LTC_SHEEN_VARYING varying
+#define LTC_SHEEN_TABLE static const uniform
+#elif defined(__METAL_VERSION__)
+#define LTC_SHEEN_MATH(function) metal::function
+#define LTC_SHEEN_UNIFORM
+#define LTC_SHEEN_VARYING thread
+#define LTC_SHEEN_TABLE constant
+namespace moonray {
+namespace shading {
 #else
 #include <algorithm>
 #include <cmath>
 #define LTC_SHEEN_MATH(function) std::function
 #define LTC_SHEEN_UNIFORM
 #define LTC_SHEEN_VARYING
+#define LTC_SHEEN_TABLE static const
 namespace moonray {
 namespace shading {
 #endif
 
 // Row-major 32 x 32 grid indexed by roughness and cos(theta_o). Each entry
 // contains the inverse transform's scale A, shear B, and directional albedo R.
-static const LTC_SHEEN_UNIFORM float ltcSheenTable[32 * 32][3] = {
+LTC_SHEEN_TABLE float ltcSheenTable[32 * 32][3] = {
     {0.10027f, 0.00000f, 0.33971f}, {0.10760f, 0.00000f, 0.35542f}, {0.11991f, 0.00001f, 0.30888f},
     {0.13148f, 0.00001f, 0.23195f}, {0.14227f, 0.00001f, 0.15949f}, {0.15231f, 0.00000f, 0.10356f},
     {0.16168f, 0.00000f, 0.06466f}, {0.17044f, 0.00000f, 0.03925f}, {0.17867f, 0.00001f, 0.02334f},
@@ -493,3 +502,4 @@ ltcSample(float cosOut, float roughness, float u1, float u2,
 #undef LTC_SHEEN_MATH
 #undef LTC_SHEEN_UNIFORM
 #undef LTC_SHEEN_VARYING
+#undef LTC_SHEEN_TABLE

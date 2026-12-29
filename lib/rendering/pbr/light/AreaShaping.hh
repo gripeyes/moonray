@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#if defined(__METAL_VERSION__)
+#define MOONRAY_SHAPING_OUT thread
+#else
+#define MOONRAY_SHAPING_OUT
+#endif
+
 #ifndef ISPC
+#ifndef __METAL_VERSION__
 #include <cmath>
+#endif
 namespace moonray {
 namespace pbr {
 #endif
@@ -12,7 +20,7 @@ namespace pbr {
 static inline bool
 areaDiskFits(float x, float y, float radius, float halfWidth, float halfHeight)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
 #endif
     return radius > 0.f && abs(x)+radius <= halfWidth && abs(y)+radius <= halfHeight;
@@ -22,9 +30,9 @@ areaDiskFits(float x, float y, float radius, float halfWidth, float halfHeight)
 // The sampling proposal may include points where this weight is zero.
 static inline float
 areaEmissionWeight(float x, float y, float z, float focus, float angle, float softness,
-                   float& tintWeight, bool fullSphere = false)
+                   MOONRAY_SHAPING_OUT float& tintWeight, bool fullSphere = false)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::atan2;
     using std::pow;
@@ -49,3 +57,5 @@ areaEmissionWeight(float x, float y, float z, float focus, float angle, float so
 } // namespace pbr
 } // namespace moonray
 #endif
+
+#undef MOONRAY_SHAPING_OUT

@@ -77,6 +77,8 @@ void initGlobalDriver(const RenderOptions &initOptions, bool hostOwnsTbb = false
 /// global dtor stage (make sure nothing else is holding a ref to it).
 void cleanUpGlobalDriver();
 
+class NativeRenderer;
+
 /**
  * The RenderContext is the top level access point to rendering services
  * provided by the MOONRAY renderer. To do rendering, you create a RenderContext.
@@ -394,6 +396,12 @@ public:
     void snapshotWeightBuffer(scene_rdl2::fb_util::VariablePixelBuffer *outputBuffer, bool untile, bool parallel) const;
 
     /**
+     * Two ranks of Cryptomatte ids and coverages per pixel, as id, coverage, id, coverage.
+     * Layer 0 has the ids that cover most. Safe while rendering. False without Cryptomatte.
+     */
+    bool snapshotCryptomatte(scene_rdl2::fb_util::VariablePixelBuffer *buffer, int layer) const;
+
+    /**
      * Snapshots the contents of the weight buffer only if renderOutputDriver has weightAOV.
      * The passed in buffer is automatically resized if needed and any extrapolation and/or untiling
      * logic is handled internally.
@@ -695,6 +703,9 @@ private:
     /// structures for ray intersection queries.
     /// !!! Make sure this object is deleted before mSceneContext.
     std::unique_ptr<rt::GeometryManager> mGeometryManager;
+
+    // Whole light paths on the GPU, while that is wanted. Null without Metal.
+    mutable std::shared_ptr<NativeRenderer> mNative;
 
     // The RDL scene data lives in the SceneContext.
     std::unique_ptr<scene_rdl2::rdl2::SceneContext> mSceneContext;

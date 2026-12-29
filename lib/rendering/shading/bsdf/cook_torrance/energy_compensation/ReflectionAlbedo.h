@@ -77,6 +77,15 @@ public:
         return e;
     }
 
+    /// 33 x 33 albedos by roughness, then 33 averages, of GGX and then of Beckmann
+    static void copyTo(float* out)
+    {
+        for (size_t i = 0; i < COMP * COMP; ++i) *out++ = mGGXE[i];
+        for (size_t i = 0; i < COMP; ++i) *out++ = mGGXOneMinusEavg[i];
+        for (size_t i = 0; i < COMP * COMP; ++i) *out++ = mBeckmannE[i];
+        for (size_t i = 0; i < COMP; ++i) *out++ = mBeckmannOneMinusEavg[i];
+    }
+
 private:
     static void index(float cosTheta,
                         float roughness,

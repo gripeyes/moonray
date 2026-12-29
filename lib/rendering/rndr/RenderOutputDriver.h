@@ -182,6 +182,10 @@ public:
                     const std::vector<scene_rdl2::fb_util::VariablePixelBuffer> &displayFilterBuffers,
                     ImageWriteCache *cache) const;
 
+    /// Write only the files with deep outputs, for a host that keeps the others itself.
+    /// Errors are checked via errors()
+    void writeDeep(const pbr::DeepBuffer& deepBuffer) const;
+
     /// Write the checkpoint outputs
     /// Errors are checked via errors()
     /// renderBuffer, aovBuffer, heatMap can be null if no output requires them

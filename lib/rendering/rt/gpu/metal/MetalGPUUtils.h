@@ -45,7 +45,10 @@ createMetalRaygenKernel(id<MTLDevice> context,
                         NSArray* linkedFunctions,
                         const char* functionName,
                         id<MTLComputePipelineState>* pso,
-                        std::string* errorMsg);
+                        std::string* errorMsg,
+                        MTLFunctionConstantValues* constants = nil,
+                        const char* savedAs = nullptr,
+                        bool onlySaved = false);
 
 bool
 createIntersectionFunctionTables(NSArray* linkedFunctions,
@@ -63,7 +66,8 @@ createMetalAccel(id<MTLDevice> context,
                  bool compact,
                  id<MTLAccelerationStructure>* accelHandle,
                  id<MTLBuffer> tempBufferToFree,
-                 std::string* errorMsg);
+                 std::string* errorMsg,
+                 id<MTLAccelerationStructure> moved = nil);     // one to adjust instead of a new build
 
 // GAS == Geometry Acceleration Structure (a BVH)
 bool

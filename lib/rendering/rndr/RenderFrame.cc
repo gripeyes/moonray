@@ -26,6 +26,7 @@
 #include "TileSampleSpecialEvent.h"
 #include "PathVisualizerManager.h"
 
+#include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <moonray/rendering/shading/ShadingTLState.h>
 
 #include <tbb/task_arena.h>
@@ -189,7 +190,20 @@ RenderDriver::renderFrame(RenderDriver *driver, const FrameState &fs)
 
     bool canceled = false;
 
-    switch(fs.mRenderMode) {
+    bool rendered = false;
+#if MOONRAY_USE_METAL
+    if (fs.mNative) {
+        const NativeResult result = nativeRenderFrame(driver, fs);
+        rendered = result != NativeResult::UNSUPPORTED;
+        canceled = result == NativeResult::CANCELED;
+        if (!rendered) {
+            driver->createXPUQueues(fs.mGPUAccel);
+            fs.mEmbreeAccel->finish();
+        }
+    }
+#endif
+
+    if (!rendered) switch(fs.mRenderMode) {
     case RenderMode::BATCH:
         canceled = !batchRenderFrame(driver, fs);
         break;

@@ -26,6 +26,7 @@ namespace ispc {
 
 
 namespace moonray {
+namespace rndr { class NativeFilters; }
 namespace pbr {
 
 class PathVertex;
@@ -286,6 +287,8 @@ public:
                            : mSidedness == LIGHT_SIDEDNESS_REVERSE;
     }
 
+    finline bool isMb() const { return mMb; }
+
     /// Get/set the light's index in the scene's light list
     uint32_t getSceneIndex() const { return mSceneIndex; }
     void setSceneIndex(uint32_t sceneIndex) { mSceneIndex = sceneIndex; }
@@ -316,7 +319,6 @@ protected:
     void updateMinShadowDistance();
 
     /// See Light.hh for details
-    finline bool isMb() const { return mMb; }
 
     static const scene_rdl2::math::Mat4f sIdentity;
     static const scene_rdl2::math::Mat4f sRotateX180;
@@ -342,6 +344,8 @@ private:
 ///
 class LocalParamLight : public Light
 {
+    friend class rndr::NativeFilters;
+
 public:
     /// Constructor / Destructor
     LocalParamLight(const scene_rdl2::rdl2::Light* rdlLight);

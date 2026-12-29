@@ -78,6 +78,15 @@ public:
         return e;
     }
 
+    /// Albedos of 33 x 33 x 33 entering and leaving, then 33 x 33 averages of both
+    static void copyTo(float* out)
+    {
+        for (const float value : mE) *out++ = value;
+        for (const float value : mEExit) *out++ = value;
+        for (const float value : mOneMinusEavg) *out++ = value;
+        for (const float value : mOneMinusEavgExit) *out++ = value;
+    }
+
     static float netaRange(float eta)
     {
         // IOR has been calculated for the range [1.05, 3.0]

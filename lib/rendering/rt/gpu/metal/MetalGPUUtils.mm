@@ -3,6 +3,8 @@
 
 #include "MetalGPUUtils.h"
 
+#include <scene_rdl2/render/logging/logging.h>
+
 #include "MetalGPUBuffer.h"
 #include "MetalGPUPrimitive.h"
 
@@ -105,19 +107,82 @@ createMetalLibrary(id<MTLDevice> device,
     return true;
 }
 
+namespace {
+
+NSURL*
+savedPrograms(const char* name)
+{
+    NSURL* caches = [[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory
+                                                           inDomains:NSUserDomainMask].firstObject;
+    return [[caches URLByAppendingPathComponent:@"MoonRay" isDirectory:YES]
+        URLByAppendingPathComponent:[@(name) stringByAppendingString:@".metalarchive"]];
+}
+
+id<MTLComputePipelineState>
+loadPrograms(id<MTLDevice> device, MTLComputePipelineDescriptor* pipeline, NSURL* url)
+{
+    if (![url checkResourceIsReachableAndReturnError:nil]) return nil;
+    MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    desc.url = url;
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:nil];
+    [desc release];
+    if (!archive) return nil;
+    pipeline.binaryArchives = @[archive];
+    id<MTLComputePipelineState> state =
+        [device newComputePipelineStateWithDescriptor:pipeline
+                                              options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                           reflection:nullptr
+                                                error:nil];
+    pipeline.binaryArchives = nil;
+    [archive release];
+    return state;
+}
+
+// Without a place to save them they are only made again next time
+void
+savePrograms(id<MTLDevice> device, MTLComputePipelineDescriptor* pipeline, NSURL* url)
+{
+    MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:desc error:nil];
+    [desc release];
+    if (!archive) return;
+    NSFileManager* files = [NSFileManager defaultManager];
+    [files createDirectoryAtURL:url.URLByDeletingLastPathComponent
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    // Other processes may read or write it at the same time
+    NSURL* fresh = [url URLByAppendingPathExtension:[NSUUID UUID].UUIDString];
+    NSError* error = nil;
+    if ([archive addComputePipelineFunctionsWithDescriptor:pipeline error:&error] &&
+        [archive serializeToURL:fresh error:&error]) {
+        if (rename(fresh.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
+            [files removeItemAtURL:fresh error:nil];
+        }
+    }
+    if (error) {
+        scene_rdl2::logging::Logger::info("GPU programs were not saved: ", [[error localizedDescription] UTF8String]);
+    }
+    [archive release];
+}
+
+} // anonymous namespace
+
 bool
 createMetalRaygenKernel(id<MTLDevice> device,
                         id<MTLLibrary> library,
                         NSArray* linkedFunctions,
                         const char* functionName,
                         id<MTLComputePipelineState>* pso,
-                        std::string* errorMsg)
+                        std::string* errorMsg,
+                        MTLFunctionConstantValues* constants,
+                        const char* savedAs,
+                        bool onlySaved)
 {
     NSString *entryPointName = [@(functionName) copy];
 
     NSError *error = nil;
     MTLFunctionDescriptor *desc = [MTLFunctionDescriptor functionDescriptor];
     desc.name = entryPointName;
+    if (constants) desc.constantValues = constants;
     id<MTLFunction> function = [library newFunctionWithDescriptor:desc
                                                             error:&error];
 
@@ -141,6 +206,24 @@ createMetalRaygenKernel(id<MTLDevice> device,
     computePipelineStateDescriptor.threadGroupSizeIsMultipleOfThreadExecutionWidth = true;
     computePipelineStateDescriptor.computeFunction = function;
 
+    // Large programs take the driver many seconds. Every process of this user shares
+    // the finished ones. Metal ignores those of other versions.
+    NSURL* saved = savedAs ? savedPrograms(savedAs) : nil;
+    if (saved) {
+        *pso = loadPrograms(device, computePipelineStateDescriptor, saved);
+        if (*pso != nil) {
+            [function release];
+            [computePipelineStateDescriptor release];
+            return true;
+        }
+    }
+    if (onlySaved) {
+        *errorMsg = "not saved";
+        [function release];
+        [computePipelineStateDescriptor release];
+        return false;
+    }
+
     *pso = [device newComputePipelineStateWithDescriptor:computePipelineStateDescriptor
                                                  options:pipelineOptions
                                               reflection:nullptr
@@ -150,6 +233,8 @@ createMetalRaygenKernel(id<MTLDevice> device,
             (error ? [[error localizedDescription] UTF8String] : "unknown");
     }
     
+    if (*pso != nil && saved) savePrograms(device, computePipelineStateDescriptor, saved);
+
     [function release];
     [computePipelineStateDescriptor release];
     computePipelineStateDescriptor = nil;
@@ -194,7 +279,8 @@ createMetalAccel(id<MTLDevice> context,
                  bool compact,
                  id<MTLAccelerationStructure>* accelHandle,
                  id<MTLBuffer> tempBufferToFree,
-                 std::string* errorMsg)
+                 std::string* errorMsg,
+                 id<MTLAccelerationStructure> moved)
 {
     MTLAccelerationStructureSizes accelSizes = [context
                                                 accelerationStructureSizesWithDescriptor:input];
@@ -216,7 +302,8 @@ createMetalAccel(id<MTLDevice> context,
     id<MTLAccelerationStructure> accel_uncompressed = [context
                                                        newAccelerationStructureWithSize:accelSizes.accelerationStructureSize];
     [accel_uncompressed setLabel:[NSString stringWithFormat:@"%@ - Uncompressed", aLabel]];
-    id<MTLBuffer> scratchBuf = [context newBufferWithLength:accelSizes.buildScratchBufferSize
+    id<MTLBuffer> scratchBuf = [context newBufferWithLength:std::max<NSUInteger>(16,
+                                                    moved ? accelSizes.refitScratchBufferSize : accelSizes.buildScratchBufferSize)
                                                     options:MTLResourceStorageModePrivate];
     [scratchBuf setLabel:[NSString stringWithFormat:@"%@ - Scratch Buffer", aLabel]];
     id<MTLBuffer> sizeBuf = [context newBufferWithLength:8 options:MTLResourceStorageModeShared];
@@ -233,14 +320,24 @@ createMetalAccel(id<MTLDevice> context,
         *errorMsg = "Metal acceleration structure allocation or encoding failed";
         return false;
     }
-    [accelEnc buildAccelerationStructure:accel_uncompressed
-                              descriptor:input
-                           scratchBuffer:scratchBuf
-                     scratchBufferOffset:0];
-    [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
-                                             toBuffer:sizeBuf
-                                               offset:0
-                                         sizeDataType:MTLDataTypeULong];
+    if (moved) {
+        [accelEnc refitAccelerationStructure:moved
+                                  descriptor:input
+                                 destination:accel_uncompressed
+                               scratchBuffer:scratchBuf
+                         scratchBufferOffset:0];
+    } else {
+        [accelEnc buildAccelerationStructure:accel_uncompressed
+                                  descriptor:input
+                               scratchBuffer:scratchBuf
+                         scratchBufferOffset:0];
+    }
+    if (compact) {
+        [accelEnc writeCompactedAccelerationStructureSize:accel_uncompressed
+                                                 toBuffer:sizeBuf
+                                                   offset:0
+                                             sizeDataType:MTLDataTypeULong];
+    }
     [accelEnc endEncoding];
     [accelCommands addCompletedHandler:^(id<MTLCommandBuffer> command_buffer) {
         /* free temp resources */
@@ -257,6 +354,12 @@ createMetalAccel(id<MTLDevice> context,
         
         /* Compact the accel structure */
         uint64_t compressed_size = *(uint64_t*)sizeBuf.contents;
+        if (!compact) {
+            [sizeBuf release];
+            *accelHandle = accel_uncompressed;
+            structuresBuilding--;
+            return;
+        }
         [sizeBuf release];
         
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -317,6 +420,25 @@ createTrianglesGAS(id<MTLDevice> context,
     int accelIndex = 0;
     for (auto& tm : triMeshes) {
         
+        bool edited = false;
+        std::shared_ptr<MetalGPUTriangleStructure> moved;
+        tm->mStructurePoints.clear();
+        if (!enableMotionBlur) {
+            const auto key = tm->getKey();
+            if ((tm->mStructure = MetalGPUTriangleStructure::find(key))) {
+                accels.push_back([tm->mStructure->mAccel retain]);
+                ++accelIndex;
+                continue;
+            }
+            // The next edit replaces it again, so making it small is not worth the wait
+            moved = MetalGPUTriangleStructure::findShape(key);
+            edited = moved != nullptr;
+            if (edited) {
+                tm->mStructurePoints = MetalGPUTriangleStructure::samplePoints(tm->mVertices.cpu_ptr(), tm->mNumVertices);
+                if (moved->canMoveTo(tm->mStructurePoints)) tm->mStructurePoints = moved->mPoints;
+                else moved = nullptr;
+            }
+        }
         scene_rdl2::logging::Logger::info("GPU: Creating AccelStruct for GPUMesh: ", tm->mName.c_str());
         MTLAccelerationStructureGeometryDescriptor *geomDesc;
         
@@ -369,16 +491,18 @@ createTrianglesGAS(id<MTLDevice> context,
             accelDesc.motionEndBorderMode = MTLMotionBorderModeClamp;
             accelDesc.motionKeyframeCount = 2;
         }
+        if (edited) accelDesc.usage = MTLAccelerationStructureUsageRefit;
         accels.push_back(nil);
         if (!createMetalAccel(context,
                               queue,
                               structuresBuilding,
                               accelDesc,
                               @"GPUMesh: Accel Struct",
-                              true,
+                              !edited,
                               &accels[accelIndex++],
                               nil,
-                              errorMsg)) {
+                              errorMsg,
+                              moved ? moved->mAccel : nil)) {
             return false;
         }
     }

@@ -793,6 +793,18 @@ public:
     // when various things happen.  They are convenience wrappers that call
     // mLpeStateMachine.transition().
 
+    // any transition, for those who make a table of them
+    int transition(int lpeStateId, lpe::EventType event, lpe::EventScatteringType scattering, int labelId) const
+    {
+        return hasEntries() && lpeStateId >= 0 ?
+            mLpeStateMachine.transition(lpeStateId, event, scattering, labelId) : -1;
+    }
+
+    bool accepts(int lpeStateId, int aovSchemaId) const
+    {
+        return hasEntries() && lpeStateId >= 0 && mLpeStateMachine.isValid(lpeStateId, aovSchemaId);
+    }
+
     // transition the LPE state machine to a ray leaves camera event
     // this is the initial event and requires no lpeStateId.
     int cameraEventTransition(pbr::TLState *pbrTls) const;
