@@ -20,6 +20,7 @@
 #include <moonray/rendering/pbr/lightfilter/LightFilter.h>
 #include <moonray/rendering/pbr/sampler/PixelFilter.h>
 #include <moonray/rendering/shading/Intersection.h>
+#include <moonray/rendering/shading/Ior.h>
 #include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/shading/bsdf/FilmOptics.h>
 #include <moonray/rendering/shading/bsdf/Fresnel.h>
@@ -28,6 +29,7 @@
 #include <scene_rdl2/scene/rdl2/rdl2.h>
 
 #include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -494,6 +496,51 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
 }
 
 int
+NativeScene::addNormalVarianceTexture(const rdl2::SceneObject* map)
+{
+    const auto known = mTextureIndices.find(map);
+    if (known != mTextureIndices.end()) return known->second;
+
+    MaterialReader read(*this, map);
+    read.requireOff("texture_coordinates", "normal variance coordinates other than st");
+    NativeImage image;
+    image.mFile = read.get<rdl2::String>("texture", "");
+    image.mRaw = true;
+
+    native::Texture texture = {};
+    texture.scaleX = texture.scaleY = texture.rotationCos = 1.f;
+    if (read.get<rdl2::Bool>("wrap_around", true)) texture.flags = native::TEXTURE_WRAP;
+    if (image.mFile.find("<UDIM>") == std::string::npos) {
+        read.requireUnbound("scale");
+        read.requireUnbound("offset");
+        const Vec2f scale = read.get<rdl2::Vec2f>("scale", Vec2f(1.f, 1.f));
+        const Vec2f offset = read.get<rdl2::Vec2f>("offset", Vec2f(0.f, 0.f));
+        const Vec2f center = read.get<rdl2::Vec2f>("rotation_center", Vec2f(.5f, .5f));
+        const float angle = -deg2rad(read.get<rdl2::Float>("rotation_angle", 0.f));
+        texture.scaleX = scale.x;
+        texture.scaleY = scale.y;
+        texture.offsetX = offset.x;
+        texture.offsetY = offset.y;
+        texture.centerX = center.x;
+        texture.centerY = center.y;
+        texture.rotationSin = scene_rdl2::math::sin(angle);
+        texture.rotationCos = scene_rdl2::math::cos(angle);
+    }
+
+    // maketx --bumpslopes writes height, slope U and V, U², V², and UV.
+    const int first = mTextures.size();
+    image.mFirstChannel = 1;
+    image.mChannelCount = 3;
+    mImages.push_back(image);
+    image.mFirstChannel = 4;
+    image.mChannelCount = 2;
+    mImages.push_back(image);
+    mTextures.push_back(texture);
+    mTextures.push_back(texture);
+    return mTextureIndices[map] = first;
+}
+
+int
 NativeScene::addUsdTexture(const rdl2::SceneObject* map)
 {
     MaterialReader read(*this, map);
@@ -533,28 +580,53 @@ NativeScene::addUsdTexture(const rdl2::SceneObject* map)
     return mTextureIndices[map] = index;
 }
 
-// The reflection of a measured metal, with a thin film on it if there is one,
-// in the table that Dwa Base makes too
-int
-NativeScene::addMetal(const rdl2::Material* object)
+using FilmTable = std::array<float, native::kFilmTableSize>;
+constexpr size_t kFilmCacheFloats = 4 * 1024 * 1024;
+
+static void
+appendFilmKnot(std::vector<float>& atlas, float nm, const FilmTable& response)
+{
+    atlas.push_back(nm);
+    atlas.insert(atlas.end(), response.begin(), response.end());
+}
+
+static float
+filmInterpolationError(const FilmTable& probe, const FilmTable& a, const FilmTable& b, float t)
+{
+    float error = 0.f;
+    for (size_t i = 0; i < probe.size(); ++i) {
+        error = std::max(error, std::abs(probe[i] - (a[i] + t * (b[i] - a[i]))));
+    }
+    return error;
+}
+
+static bool
+refineFilmInterval(std::vector<float>& atlas, film::Medium& sample, const film::Matrix& matrix,
+                   float start, const FilmTable& a, float end, const FilmTable& b,
+                   const FilmTable& middle, int depth)
+{
+    const float mid = (start + end) * .5f;
+    FilmTable left, right;
+    sample.thickness = (start + mid) * .5f;
+    film::build(sample, matrix, left.data());
+    sample.thickness = (mid + end) * .5f;
+    film::build(sample, matrix, right.data());
+    constexpr float tolerance = .00075f;
+    if (filmInterpolationError(middle, a, b, .5f) <= tolerance &&
+        filmInterpolationError(left, a, b, .25f) <= tolerance &&
+        filmInterpolationError(right, a, b, .75f) <= tolerance) return true;
+    if (depth >= 8 || atlas.size() >= kFilmCacheFloats ||
+        !refineFilmInterval(atlas, sample, matrix, start, a, mid, middle, left, depth + 1)) return false;
+    appendFilmKnot(atlas, mid, middle);
+    return refineFilmInterval(atlas, sample, matrix, mid, middle, end, b, right, depth + 1);
+}
+
+static int
+addFilmResponse(std::vector<float>& curves, const film::Medium& medium, bool mapped)
 {
     using namespace shading::texture_color_management;
-    MaterialReader read(*this, object);
-    film::Medium metal;
-    metal.metal = std::clamp(read.get<rdl2::Int>("metal_optics", 0), 0, 6);
-    if (!metal.metal) return -1;
-    const Vec3f eta = read.get<rdl2::Vec3f>("metal_eta", Vec3f(.2f, .9f, 1.1f));
-    const Vec3f k = read.get<rdl2::Vec3f>("metal_k", Vec3f(3.9f, 2.45f, 2.14f));
-    for (int c = 0; c < 3; ++c) {
-        metal.n[c] = std::clamp(eta[c], .001f, 100.f);
-        metal.k[c] = std::clamp(k[c], 0.f, 100.f);
-    }
-    metal.index = std::clamp(read.get<rdl2::Float>("film_ior", 1.4f), 1.f, 3.f);
-    if (read.get<rdl2::Int>("film_target", 0) == 1) {
-        metal.thickness = std::clamp(read.get<rdl2::Float>("film_thickness_nm", 0.f), 0.f, 2000.f);
-    }
     film::Matrix matrix;
-    const auto transform = createTextureProcessor("native metal", "lin_rec709");
+    const auto transform = createTextureProcessor("native metal and film", "lin_rec709");
     if (transform.mProcessor) {
         for (int j = 0; j < 3; ++j) {
             float rgb[3] = {};
@@ -564,24 +636,109 @@ NativeScene::addMetal(const rdl2::Material* object)
         }
     }
 
-    // Edits of other things ask for the same few again
-    using Table = std::array<float, 198>;
-    std::vector<double> key = {double(metal.metal), metal.thickness, metal.index};
-    key.insert(key.end(), metal.n, metal.n + 3);
-    key.insert(key.end(), metal.k, metal.k + 3);
-    key.insert(key.end(), &matrix.m[0][0], &matrix.m[0][0] + 9);
+    // The GPU interpolates knots in nanometres for a bound thickness.
+    // Uniform responses retain exactly the same integration as DwaBase.
+    using Table = std::vector<float>;
+    std::vector<double> key = {double(medium.metal), medium.incident, mapped ? 0. : medium.thickness,
+                               medium.index, double(mapped)};
+    key.insert(key.end(), medium.n, medium.n + 3);
+    key.insert(key.end(), medium.k, medium.k + 3);
+    for (const auto& row : matrix.m) key.insert(key.end(), row, row + 3);
     static std::mutex mutex;
     static std::map<std::vector<double>, Table> tables;
-    std::lock_guard<std::mutex> lock(mutex);
+    static size_t cachedFloats = 0;
+    std::unique_lock<std::mutex> lock(mutex);
     auto found = tables.find(key);
     if (found == tables.end()) {
-        if (tables.size() > 64) tables.clear();
-        found = tables.emplace(key, Table()).first;
-        film::build(metal, matrix, found->second.data());
+        lock.unlock();
+        Table table;
+        if (mapped) {
+            table.resize(native::kFilmBins + 1);
+            // Independent bins can be integrated concurrently. Share endpoint
+            // samples and concatenate in thickness order for stable offsets.
+            std::vector<FilmTable> endpoints(native::kFilmBins + 1);
+            std::vector<Table> bins(native::kFilmBins);
+            std::atomic<size_t> size{table.size() + 1 + native::kFilmTableSize};
+            std::atomic<bool> failed{false};
+            tbb::task_arena arena(4);
+            arena.execute([&] {
+                tbb::parallel_for(0, int(native::kFilmBins) + 1, [&](int i) {
+                    auto sample = medium;
+                    sample.thickness = i * native::kFilmStepNm;
+                    film::build(sample, matrix, endpoints[i].data());
+                });
+                tbb::parallel_for(0, int(native::kFilmBins), [&](int i) {
+                    if (failed.load()) return;
+                    auto sample = medium;
+                    const float start = i * native::kFilmStepNm, end = start + native::kFilmStepNm;
+                    appendFilmKnot(bins[i], start, endpoints[i]);
+                    sample.thickness = (start + end) * .5f;
+                    FilmTable middle;
+                    film::build(sample, matrix, middle.data());
+                    if (!refineFilmInterval(bins[i], sample, matrix, start, endpoints[i], end,
+                                            endpoints[i + 1], middle, 0) ||
+                        (size += bins[i].size()) > kFilmCacheFloats) failed.store(true);
+                });
+            });
+            if (failed.load()) return -1;
+            table.reserve(size.load());
+            for (int i = 0; i < native::kFilmBins; ++i) {
+                table[i] = float(table.size());
+                table.insert(table.end(), bins[i].begin(), bins[i].end());
+            }
+            table[native::kFilmBins] = float(table.size());
+            appendFilmKnot(table, native::kFilmMaxNm, endpoints.back());
+        } else {
+            table.resize(native::kFilmTableSize);
+            film::build(medium, matrix, table.data());
+        }
+        lock.lock();
+        if (cachedFloats + table.size() > kFilmCacheFloats || tables.size() >= 64) {
+            tables.clear();
+            cachedFloats = 0;
+        }
+        const auto inserted = tables.emplace(std::move(key), std::move(table));
+        found = inserted.first;
+        if (inserted.second) cachedFloats += found->second.size();
     }
-    const int first = mCurves.size();
-    mCurves.insert(mCurves.end(), found->second.begin(), found->second.end());
+    const int first = curves.size();
+    curves.insert(curves.end(), found->second.begin(), found->second.end());
     return first;
+}
+
+static film::Medium
+conductorMedium(const MaterialReader& read, const native::Material* artistMaterial = nullptr)
+{
+    film::Medium metal;
+    metal.metal = std::clamp(read.get<rdl2::Int>("metal_optics", 0), 0, 6);
+    if (metal.metal == 0 && artistMaterial) {
+        const auto color = artistMaterial->metallicColor.value;
+        const auto edge = artistMaterial->metallicEdgeColor.value;
+        const auto artist = shading::ShaderComplexIor::createComplexIorFromColor(
+            Color(color.x, color.y, color.z), Color(edge.x, edge.y, edge.z));
+        metal.metal = 1;
+        for (int c = 0; c < 3; ++c) {
+            metal.n[c] = std::max(.001f, artist.getEta()[c]);
+            metal.k[c] = artist.getAbsorption()[c];
+        }
+    } else {
+        const Vec3f eta = read.get<rdl2::Vec3f>("metal_eta", Vec3f(.2f, .9f, 1.1f));
+        const Vec3f k = read.get<rdl2::Vec3f>("metal_k", Vec3f(3.9f, 2.45f, 2.14f));
+        for (int c = 0; c < 3; ++c) {
+            metal.n[c] = std::clamp(eta[c], .001f, 100.f);
+            metal.k[c] = std::clamp(k[c], 0.f, 100.f);
+        }
+    }
+    return metal;
+}
+
+int
+NativeScene::addMetal(const rdl2::Material* object)
+{
+    const MaterialReader read(*this, object);
+    if (!read.get<rdl2::Int>("metal_optics", 0)) return -1;
+    const auto metal = conductorMedium(read);
+    return metal.metal ? addFilmResponse(mCurves, metal, false) : -1;
 }
 
 // Layers that the CPU follows photon by photon, over pigment or metal. It
@@ -657,7 +814,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.normal = m.coatNormal = m.fuzzNormal = {{1.f, 1.f, 1.f}, -1};
     m.anisotropy = off;
     m.presence = on;
-    m.metalFilm = m.layers = -1;
+    m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
+    m.filmThickness = off;
     m.tangentX = 1.f;
     const auto normalMap = [&](native::Slot& slot, const char* name, const char* dialName, uint32_t flag) {
         const float dial = read.get<rdl2::Float>(dialName, 1.f);
@@ -757,10 +915,40 @@ NativeScene::addMaterial(const rdl2::Material* object)
         read.requireOff("diffuse_lightset", "light sets on lobes");
         read.requireOff("specular_lightset", "light sets on lobes");
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
-        const int film = read.get<rdl2::Int>("film_target", 0);
-        if (film && (film != 1 || !allMetal || m.metalFilm < 0 || read.binding("film_thickness_nm") ||
-                     read.binding("film_ior"))) {
-            refuse("thin films on anything but measured metal");
+        m.filmTarget = read.get<rdl2::Int>("film_target", 0);
+        if (m.filmTarget < 0 || m.filmTarget > 2) {
+            refuse("thin film on a physical layer");
+        } else if (m.filmTarget != 0) {
+            read.requireUnbound("film_ior");
+            m.filmThickness = read.scalar("film_thickness_nm", 0.f);
+            const bool mapped = m.filmThickness.texture != -1;
+            const auto& thickness = m.filmThickness.value;
+            const float nm = std::clamp((thickness.x + thickness.y + thickness.z) * (1.f / 3.f),
+                                        0.f, float(native::kFilmMaxNm));
+            const float index = std::clamp(read.get<rdl2::Float>("film_ior", 1.4f), 1.f, 3.f);
+            if (mapped || nm > 0.f) {
+                if (m.filmTarget == 1 && showSpecular && (metallic != 0.f || read.binding("metallic"))) {
+                    if (m.metalFilm < 0 && (m.metallicColor.texture != -1 || m.metallicEdgeColor.texture != -1)) {
+                        refuse("textured artist metal colours under a thin film");
+                    } else {
+                        auto metal = conductorMedium(read, &m);
+                        metal.index = index;
+                        metal.thickness = nm;
+                        m.conductorFilm = addFilmResponse(mCurves, metal, mapped);
+                        if (m.conductorFilm < 0) refuse("thin film thickness response needs a finer conductor table");
+                    }
+                }
+                if ((m.filmTarget == 1 && !allMetal) || (m.filmTarget == 2 && coat)) {
+                    film::Medium dielectric;
+                    dielectric.index = index;
+                    dielectric.thickness = nm;
+                    for (double& n : dielectric.n) {
+                        n = std::clamp(m.filmTarget == 2 ? m.coatIor : m.ior, 1.f, 10.f);
+                    }
+                    m.dielectricFilm = addFilmResponse(mCurves, dielectric, mapped);
+                    if (m.dielectricFilm < 0) refuse("thin film thickness response needs a finer dielectric table");
+                }
+            }
         }
         if (showSpecular) {
             const rdl2::SceneObject* brushed = read.binding("anisotropy");
@@ -841,10 +1029,34 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_PRESENCE;
         }
         normalMap(m.normal, "input_normal", "input_normal_dial", native::MATERIAL_NORMAL_MAP);
-        if (m.flags & native::MATERIAL_NORMAL_MAP) {
-            const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
-            if (filtering == 1) m.normalFiltering = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
-            else if (filtering && read.binding("normal_variance")) refuse("directional normal map filtering");
+        const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
+        const float filterDial = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
+        if (filtering == 1 && (m.flags & native::MATERIAL_NORMAL_MAP)) m.normalFiltering = filterDial;
+        if (filtering == 2 && filterDial > 0.f) {
+            const auto* map = read.binding("normal_variance");
+            const Vec3f variance = read.get<rdl2::Vec3f>("normal_variance", Vec3f(0.f));
+            const float dial = read.get<rdl2::Float>("input_normal_dial", 1.f);
+            if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
+                (dial != 0.f || read.binding("input_normal_dial"))) {
+                read.requireUnbound("input_normal_dial");
+                if (!allMetal || !showSpecular || read.get<rdl2::Float>("specular", 1.f) != 1.f ||
+                    read.binding("specular") || coat || (!zero("fuzz") && read.get<rdl2::Bool>("show_fuzz", false)) ||
+                    read.get<rdl2::Bool>("physical_layers", false)) {
+                    refuse("directional normal filtering outside standalone metal specular");
+                } else {
+                    m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
+                    m.normalVarianceDial = filterDial * dial * dial;
+                    m.normalVarianceMoments = -1;
+                    if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
+                        const int first = addNormalVarianceTexture(map);
+                        m.normalVariance = {toNative(sWhite), first};
+                        m.normalVarianceMoments = first + 1;
+                    } else {
+                        m.normalVariance = map ? mapSlot(map, sWhite)
+                            : native::Slot{{variance.x, variance.y, variance.z}, -1};
+                    }
+                }
+            }
         }
         if (eon || porous) m.flags |= native::MATERIAL_EON;
         if (porous) m.flags |= native::MATERIAL_POROUS;
@@ -1416,7 +1628,8 @@ NativeScene::features() const
         if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
         if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
         if (used(m.translucency)) features |= native::FEATURE_TRANSLUCENCY;
-        if (used(m.anisotropy) || m.metalFilm >= 0 || (m.flags & (native::MATERIAL_POROUS | native::MATERIAL_PRESENCE))) {
+        if (used(m.anisotropy) || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0 ||
+            (m.flags & (native::MATERIAL_POROUS | native::MATERIAL_PRESENCE | native::MATERIAL_DIRECTIONAL_NORMAL))) {
             features |= native::FEATURE_SURFACE_EXTRAS;
         }
     }

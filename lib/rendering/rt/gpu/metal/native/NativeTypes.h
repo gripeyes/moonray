@@ -71,7 +71,7 @@ enum Features
     FEATURE_FUZZ            = 1 << 3,
     FEATURE_WALK            = 1 << 4,
     FEATURE_TRANSLUCENCY    = 1 << 5,
-    FEATURE_SURFACE_EXTRAS  = 1 << 6,   // filmed and brushed metal, porous diffuse, presence
+    FEATURE_SURFACE_EXTRAS  = 1 << 6,   // optical films, brushed metal, porous diffuse, presence
     FEATURE_LIGHT_EXTRAS    = 1 << 7,   // filters, shaping, spread, spots and cylinders
     FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
     FEATURE_MAP_PROGRAMS    = 1 << 9,   // procedural maps on material slots
@@ -101,7 +101,16 @@ enum MaterialFlags
     MATERIAL_COAT_NORMAL    = 1 << 18,  // maps of their own
     MATERIAL_FUZZ_NORMAL    = 1 << 19,
     MATERIAL_OPACITY        = 1 << 20,  // transmission holds its opposite
-    MATERIAL_POROUS         = 1 << 21   // with MATERIAL_EON, whose layering it shares
+    MATERIAL_POROUS         = 1 << 21,  // with MATERIAL_EON, whose layering it shares
+    MATERIAL_DIRECTIONAL_NORMAL = 1 << 22
+};
+
+enum {
+    kFilmTableSize = 198,
+    kFilmKnotSize = kFilmTableSize + 1,
+    kFilmStepNm = 5,
+    kFilmMaxNm = 2000,
+    kFilmBins = kFilmMaxNm / kFilmStepNm
 };
 
 struct Material
@@ -118,6 +127,7 @@ struct Material
     Slot coat;
     Slot coatRoughness;
     Slot normal;                // value.x is the dial
+    Slot normalVariance;        // covariance, or the first three slope moments
     Slot emission;
     Slot coatThickness;
     Slot coatColor;             // of the light that passes a unit of the coat
@@ -145,7 +155,13 @@ struct Material
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
-    int metalFilm;              // first entry in Frame::curves of measured or filmed metal, -1 is none
+    float normalVarianceDial;   // normal strength squared, times the AA dial
+    int normalVarianceMoments;  // remaining slope moments, -1 for a direct covariance
+    int metalFilm;              // bare optical conductor, -1 is artist reflectivity
+    int conductorFilm;          // filmed conductor table or thickness series in Frame::curves
+    int dielectricFilm;         // filmed dielectric table or thickness series
+    int filmTarget;             // 1 base, 2 clearcoat
+    Slot filmThickness;         // in nanometres
     float tangentX, tangentY;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
 };

@@ -531,7 +531,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.entering, path.minRoughness,
+        buildSurface(surface, frame, tiles, material, hit.st, hit.footprint, hit.n, hit.side, hit.entering, path.minRoughness,
                      onlyDiffuse, walks);
 
         if (camera) {
