@@ -1321,9 +1321,10 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
     }
     if (!used) return -1;
 
-    if (base.metalFilm >= 0 || read.get<rdl2::Int>("film_target", 0)) {
-        refuse("film or measured optical data in a physical layer stack");
-    }
+    // The CPU chooses LayerFlux per hit when the base supplies a
+    // spectral table. A zero mapped thickness can restore accurate transport.
+    if (base.metalFilm >= 0 || base.conductorFilm >= 0 || base.dielectricFilm >= 0 || base.iridescenceTarget)
+        layers.mayUseFlux = 1;
     layers.accurate = read.get<rdl2::Bool>("layer_walk", false) && !(base.flags & native::MATERIAL_THIN);
     layers.complexBase = (base.flags & native::MATERIAL_WALK) || read.get<rdl2::Int>("walk_mode", 0);
     const bool simple = !layers.complexBase && is(base.coat, 0.f) && is(base.transmission, 0.f) &&
@@ -1793,20 +1794,18 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
                 (dial != 0.f || read.binding("input_normal_dial"))) {
                 read.requireUnbound("input_normal_dial");
-                if (read.get<rdl2::Bool>("physical_layers", false)) {
-                    refuse("directional normal filtering on physical layer interfaces");
+                // LayerExit adds the visible interfaces before DwaBase
+                // installs normal variance. Only the surviving base uses it.
+                m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
+                m.normalVarianceDial = filterDial * dial * dial;
+                m.normalVarianceMoments = -1;
+                if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
+                    const int first = addNormalVarianceTexture(map);
+                    m.normalVariance = {toNative(sWhite), first};
+                    m.normalVarianceMoments = first + 1;
                 } else {
-                    m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
-                    m.normalVarianceDial = filterDial * dial * dial;
-                    m.normalVarianceMoments = -1;
-                    if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
-                        const int first = addNormalVarianceTexture(map);
-                        m.normalVariance = {toNative(sWhite), first};
-                        m.normalVarianceMoments = first + 1;
-                    } else {
-                        m.normalVariance = map ? mapSlot(map, sWhite)
-                            : native::Slot{{variance.x, variance.y, variance.z}, -1};
-                    }
+                    m.normalVariance = map ? mapSlot(map, sWhite)
+                        : native::Slot{{variance.x, variance.y, variance.z}, -1};
                 }
             }
         }

@@ -1628,19 +1628,22 @@ constant bool kLegacyLayers = kFeatures & FEATURE_LEGACY_LAYERS;
 // Return RGB transmission to the original base lobes. The visible interfaces
 // and the volume return are additive, so neither receives this transmission.
 inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& frame, const device Tile* tiles,
-                               const device Material& material, thread const GraphContext& ctx, float minRoughness)
+                               const device Material& material, thread const GraphContext& ctx, float minRoughness,
+                               const device float* optical, float blend, bool dielectricTable)
 {
     if (dot(ctx.normal, surface.wo) <= 0.f) return 1.f;
     const device PhysicalLayers& set = frame.physicalLayers[material.layers];
 #define AMOUNT(slot) average(evaluate(frame, tiles, slot, ctx))
+    const bool quality = set.accurate && !optical && !dielectricTable;
     const bool metal = AMOUNT(material.metallic) == 1.f && AMOUNT(material.specular) == 1.f &&
-        AMOUNT(material.secondarySpecular) == 0.f && (set.accurate ||
+        AMOUNT(material.secondarySpecular) == 0.f && (quality ||
         (AMOUNT(material.roughness) >= .1f && AMOUNT(material.anisotropy) == 0.f));
-    const bool complexBase = set.complexBase || AMOUNT(material.coat) != 0.f ||
+    const bool complexBase = set.complexBase ||
+        (kIridescence && material.iridescenceTarget && surface.iris.amount > 0.f) || AMOUNT(material.coat) != 0.f ||
         AMOUNT(material.transmission) != 0.f || AMOUNT(material.fuzz) != 0.f ||
         AMOUNT(material.translucency) != 0.f || length_squared(ctx.normal - surface.n) > 1e-12f;
     const bool pigment = !complexBase && AMOUNT(material.specular) == 0.f && AMOUNT(material.diffuseRoughness) == 0.f;
-    bool accurate = set.accurate && !complexBase && (pigment || metal);
+    bool accurate = quality && !complexBase && (pigment || metal);
     float2 roughAniso[kPhysicalLayers];
     thread float* table = surface.layers;
     const Basis basis = basisAround(ctx.normal);
@@ -1747,7 +1750,7 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
             if (surface.lobes[j].roughness > 0.f) surface.lobes[j].flags |= LOBE_BRUSHED | LOBE_BECKMANN;
         }
         float3 back, transmission;
-        layerFlux(table, basis.toLocal(surface.wo), roughAniso, back, transmission);
+        layerFlux(table, basis.toLocal(surface.wo), roughAniso, optical, blend, back, transmission);
         if (maxOf(back) > 0.f && surface.count < kMaxLobes) {
             Lobe scatter = {};
             scatter.kind = LOBE_LAMBERT;
@@ -1823,10 +1826,6 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
     }
 
-    // What the physical layers leave open
-    const float3 layerTransmission = kLayered && material.layers >= 0 && entering && !diffuseOnly
-        ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness) : float3(1.f);
-    const uint firstBase = surface.count;
     const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     const float nm = kSurfaceExtras && entering && !diffuseOnly &&
@@ -1838,6 +1837,22 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         ? filmSlice(frame.curves + material.dielectricFilm, mappedFilm, nm, dielectricBlend) : nullptr;
     float transmission = diffuseOnly || !kGlass ? 0.f : AMOUNT(transmission);
     if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) transmission = 1.f - transmission;
+    // Use the same response for the base lobe and the refraction
+    // correction inside each covered column, including zero-thickness gaps.
+    float conductorBlend = 0.f;
+    const device float* conductor = nullptr;
+    if (kSurfaceExtras && specular * metallic > 0.f) {
+        if (nm > 0.f && material.conductorFilm >= 0)
+            conductor = filmSlice(frame.curves + material.conductorFilm, mappedFilm, nm, conductorBlend);
+        else if (material.metalFilm >= 0)
+            conductor = frame.curves + material.metalFilm;
+    }
+    const bool coatedBase = dielectricFilm && (material.filmTarget == 2 ? AMOUNT(coat) > 0.f :
+                            metallic < 1.f && max(specular, transmission) > 0.f);
+    const float3 layerTransmission = kLayered && material.layers >= 0 && entering && !diffuseOnly
+        ? addPhysicalLayers(surface, frame, tiles, material, ctx, minRoughness, conductor, conductorBlend, coatedBase)
+        : float3(1.f);
+    const uint firstBase = surface.count;
     const float second = AMOUNT(secondarySpecular);
     float roughness = AMOUNT(roughness);
     float secondRoughness = second > 0.f ? AMOUNT(secondaryRoughness) : 0.f;
@@ -2044,13 +2059,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         lobe.color = eta;
         lobe.k = sqrt(max(float3(0.f), r * (eta + 1.f) * (eta + 1.f) - (eta - 1.f) * (eta - 1.f)) / (1.f - r));
         lobe.average = conductorAverage(r, edge);
-        if (kSurfaceExtras && nm > 0.f && material.conductorFilm >= 0) {
-            lobe.film = filmSlice(frame.curves + material.conductorFilm, mappedFilm, nm, lobe.filmBlend);
-            lobe.average = filmRow(lobe.film, kFilmTableSize - 3, lobe.filmBlend);
-        } else if (kSurfaceExtras && material.metalFilm >= 0) {
-            lobe.film = frame.curves + material.metalFilm;
-            lobe.filmBlend = 0.f;
-            lobe.average = filmRow(lobe.film, kFilmTableSize - 3);
+        if (conductor) {
+            lobe.film = conductor;
+            lobe.filmBlend = conductorBlend;
+            lobe.average = filmRow(conductor, kFilmTableSize - 3, conductorBlend);
         }
         addSpecular(surface, frame, lobe, roughness, metal * (1.f - second), minRoughness, variance, smooth);
         addSpecular(surface, frame, lobe, secondRoughness, metal * second, minRoughness, variance, smooth);
@@ -2191,7 +2203,16 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     }
     if (kLayered && material.layers >= 0) {
         if (all(layerTransmission == 0.f)) surface.count = firstBase;
-        for (uint i = firstBase; i < surface.count; ++i) surface.lobes[i].under *= layerTransmission;
+        for (uint i = firstBase; i < surface.count; ++i) {
+            thread Lobe& base = surface.lobes[i];
+            // BsdfBuilder applies layer coverage to the scale. Both scalar
+            // and ISPC Cook-Torrance then add compensation outside that
+            // scale. Keep this legacy convention for existing scenes.
+            if (base.kind == LOBE_CONDUCTOR || base.kind == LOBE_DIELECTRIC || base.kind == LOBE_GLASS)
+                base.weight *= layerTransmission;
+            else
+                base.under *= layerTransmission;
+        }
         surface.scatter.weight *= layerTransmission;
     }
     surface.scatter.pick = maxOf(surface.scatter.weight) > 0.f
