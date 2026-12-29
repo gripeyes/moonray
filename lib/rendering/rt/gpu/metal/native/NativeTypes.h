@@ -27,6 +27,21 @@ struct Slot
     int texture;                // -1 is a constant
 };
 
+// What the materials of a scene use. The GPU program leaves the rest out.
+enum Features
+{
+    FEATURE_LAYERS          = 1 << 0,   // physical ones
+    FEATURE_GLASS           = 1 << 1,
+    FEATURE_COAT            = 1 << 2,
+    FEATURE_FUZZ            = 1 << 3,
+    FEATURE_WALK            = 1 << 4,
+    FEATURE_TRANSLUCENCY    = 1 << 5,
+    FEATURE_SURFACE_EXTRAS  = 1 << 6,   // filmed and brushed metal, porous diffuse, presence
+    FEATURE_LIGHT_EXTRAS    = 1 << 7,   // filters, shaping, spread, spots and cylinders
+    FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
+    FEATURE_ALL             = (1 << 9) - 1
+};
+
 enum MaterialFlags
 {
     MATERIAL_EON            = 1 << 0,

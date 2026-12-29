@@ -219,6 +219,18 @@ inline float velvetAlbedo(const device Frame& frame, float c, float roughness)
 
 // ---- lobes
 
+constant uint kFeatures [[function_constant(0)]];
+constant bool kLayered = kFeatures & FEATURE_LAYERS;
+constant bool kGlass = kFeatures & FEATURE_GLASS;
+constant bool kCoat = kFeatures & FEATURE_COAT;
+constant bool kFuzz = kFeatures & FEATURE_FUZZ;
+constant bool kWalk = kFeatures & FEATURE_WALK;
+constant bool kTranslucent = kFeatures & FEATURE_TRANSLUCENCY;
+constant bool kSurfaceExtras = kFeatures & FEATURE_SURFACE_EXTRAS;
+constant bool kBrushed = kLayered || kSurfaceExtras;
+constant bool kLightExtras = kFeatures & FEATURE_LIGHT_EXTRAS;
+constant bool kLightPaths = kFeatures & FEATURE_LIGHT_PATHS;
+
 enum LobeKind : uint
 {
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
@@ -258,7 +270,10 @@ struct Lobe
     const device float* film;   // measured or filmed reflection, or null
 
     bool diffuse() const thread { return kind >= LOBE_LAMBERT; }
-    bool transmits() const thread { return kind == LOBE_GLASS || kind == LOBE_CLEAR || kind == LOBE_TRANSLUCENT; }
+    bool transmits() const thread
+    {
+        return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
+    }
     uint event() const thread
     {
         return (transmits() ? LIGHT_PATH_BELOW : 0) +
@@ -291,8 +306,6 @@ struct Scatter
     float pick;
 };
 
-// Set when any material has physical layers
-constant bool kLayered [[function_constant(0)]];
 
 struct Surface
 {
@@ -364,7 +377,7 @@ inline float3 adaptNormal(float3 n, float3 ng, float3 wo)
 
 inline float3 lobeFresnel(thread const Lobe& lobe, float c)
 {
-    if (lobe.film) return filmFresnel(lobe.film, c);
+    if (kSurfaceExtras && lobe.film) return filmFresnel(lobe.film, c);
     return lobe.kind == LOBE_CONDUCTOR ? conductorFresnel(c, lobe.color, lobe.k)
                                        : float3(dielectricFresnel(c, lobe.ratio));
 }
@@ -438,17 +451,17 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
                        float3 wo, float3 wi, thread float& pdf)
 {
     pdf = 0.f;
-    if (lobe.kind == LOBE_CLEAR) return 0.f;
-    if (lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
+    if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
+    if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
     const float3 n = lobe.normal;
     const float co = dot(n, wo), ci = dot(n, wi);
-    if (lobe.kind == LOBE_TRANSLUCENT) {
+    if (kTranslucent && lobe.kind == LOBE_TRANSLUCENT) {
         if (ci >= 0.f) return 0.f;
         pdf = -ci * kInvPi;
         return lobe.color * lobe.weight * (lobe.under * pdf);
     }
     if (ci <= 0.f || (co <= 0.f && lobe.kind != LOBE_LAMBERT)) return 0.f;
-    if (lobe.kind == LOBE_VELVET) {
+    if (kFuzz && lobe.kind == LOBE_VELVET) {
         const float3 sum = wo + wi;
         if (dot(sum, sum) < 1e-12f) return 0.f;
         const float h = clamp(dot(n, normalize(sum)), -.99f, .99f);
@@ -456,7 +469,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         return lobe.color * lobe.weight * (lobe.under * lobe.oneMinusAverage * ci * ci *
                                            pow(sqrt(1.f - h * h), 1.f / lobe.roughness));
     }
-    if (lobe.kind == LOBE_SHEEN) {
+    if (kFuzz && lobe.kind == LOBE_SHEEN) {
         const float3 side = cross(n, wo);
         const float3 x = dot(side, side) > 1e-12f ? normalize(cross(side, n)) : basisAround(n).x;
         return lobe.color * lobe.weight * (lobe.under * ci * shading::ltcEval(co, ci, dot(x, wi), lobe.roughness, pdf));
@@ -476,7 +489,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         const float leaves = lobe.reflected > 0.f ? blurredFresnel(ci, lobe.reflectedRatio, 1.f, lobe.spread) : 1.f;
         return lobe.color * lobe.weight * (lobe.under * leaves * fix * ci * kInvPi);
     }
-    if (lobe.kind == LOBE_POROUS) {
+    if (kSurfaceExtras && lobe.kind == LOBE_POROUS) {
         shading::VmfDiffuse porous;
         shading::vmfInit(porous, lobe.roughness);
         pdf = shading::vmfPdf(porous, ci);
@@ -504,7 +517,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
     const float c2 = min(cm * cm, 1.f);
     const float alpha2 = lobe.alpha * lobe.alpha, wide2 = square(widened(lobe.alpha, co));
     float d, g;
-    if (lobe.flags & LOBE_BRUSHED) {
+    if (kBrushed && (lobe.flags & LOBE_BRUSHED)) {
         const float3 x = lobe.tangent, y = cross(n, x);
         const float2 alpha(lobe.alpha, lobe.alphaV), wide(widened(alpha.x, co), widened(alpha.y, co));
         const float2 across(dot(m, x), dot(m, y));
@@ -528,7 +541,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
     const float w = lostEnergyShare(lobe);
     if (w > 0.f) {
         const float missing = lobe.oneMinusAverage;
-        if (lobe.flags & LOBE_COUPLED) {
+        if (kGlass && (lobe.flags & LOBE_COUPLED)) {
             const float neta = 1.f / lobe.ratio;
             f += glassReflected(frame, neta, lobe.roughness, co, ci);
             pdf = mix(pdf, ci * (1.f - glassAlbedo(frame, neta, ci, lobe.roughness)) * kInvPi / missing, w);
@@ -550,7 +563,7 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo);
 inline float3 evalLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wi, thread float& pdf)
 {
-    if (!(lobe.flags & LOBE_COATED)) return evalBare(frame, surface, lobe, surface.wo, wi, pdf);
+    if (!kCoat || !(lobe.flags & LOBE_COATED)) return evalBare(frame, surface, lobe, surface.wo, wi, pdf);
     pdf = 0.f;
     thread const Coat& coat = surface.coat;
     if (coat.ratio == 1.f) {
@@ -581,7 +594,7 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         return basis.toGlobal(float3(p, lobe.kind == LOBE_TRANSLUCENT ? -z : z));
     }
     const float co = dot(n, wo);
-    if (lobe.kind == LOBE_CLEAR || lobe.kind == LOBE_GLASS) {
+    if (kGlass && (lobe.kind == LOBE_CLEAR || lobe.kind == LOBE_GLASS)) {
         float3 m = n;
         if (lobe.kind == LOBE_GLASS) {
             const float tan2 = -square(widened(lobe.alpha, abs(co))) * log(1.f - u.x);
@@ -592,7 +605,7 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         float a, b;
         return refracted(m, wo, lobe.ratio, wi, a, b) ? normalize(wi) : float3(0.f);
     }
-    if (lobe.kind == LOBE_POROUS) {
+    if (kSurfaceExtras && lobe.kind == LOBE_POROUS) {
         shading::VmfDiffuse porous;
         shading::vmfInit(porous, lobe.roughness);
         float dx, dy, dz;
@@ -607,7 +620,7 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         else shading::ltcSample(co, lobe.roughness, u.x, u.y, dx, dy, dz);
         return normalize(dx * x + dy * cross(n, x) + dz * n);
     }
-    if (lobe.flags & LOBE_BRUSHED) {
+    if (kBrushed && (lobe.flags & LOBE_BRUSHED)) {
         const float2 wide(widened(lobe.alpha, co), widened(lobe.alphaV, co));
         const float turn = 2.f * kPi * u.y;
         const float2 way = normalize(wide * float2(cos(turn), sin(turn)));
@@ -624,7 +637,7 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
     if (compensation) {
         const float r = lobe.roughness;
         float power;
-        if (lobe.flags & LOBE_COUPLED) {
+        if (kGlass && (lobe.flags & LOBE_COUPLED)) {
             const float x = glassRange(max(lobe.ratio, 1.f / lobe.ratio));
             power = lobe.ratio < 1.f ? (.133f * x + 3.02f) * r * r - (.66f * x + 5.12f) * r + 3.009f
                                      : (.38f * x + 2.4f) * r * r - (.68f * x + 4.34f) * r + 2.57f;
@@ -656,7 +669,7 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
         return normalize(basis.toGlobal(float3(d.x, d.y, d.z)));
     }
     thread const Coat& coat = surface.coat;
-    if (!(lobe.flags & LOBE_COATED) || coat.ratio == 1.f) return sampleBare(lobe, surface.wo, u);
+    if (!kCoat || !(lobe.flags & LOBE_COATED) || coat.ratio == 1.f) return sampleBare(lobe, surface.wo, u);
     const float3 inside = sampleBare(lobe, coat.wo, u);
     float3 wi;
     float a, b;
@@ -711,7 +724,7 @@ inline void addSpecular(thread Surface& surface, const device Frame& frame, thre
     lobe.weight = weight;
     lobe.roughness = clamp(roughness, minRoughness, 1.f);
     lobe.alpha = max(.001f, lobe.roughness * lobe.roughness);
-    if (lobe.flags & LOBE_BRUSHED) {
+    if (kBrushed && (lobe.flags & LOBE_BRUSHED)) {
         const float a = lobe.alphaV;
         const float2 widths = max(roughness * float2(1.f - max(a, 0.f), 1.f - max(-a, 0.f)), minRoughness);
         lobe.alpha = max(.001f, widths.x * widths.x);
@@ -864,8 +877,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         ? addPhysicalLayers(surface, frame, tiles, material, st, footprint, minRoughness) : 1.f;
     const float specular = diffuseOnly ? 0.f : AMOUNT(specular);
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
-    float transmission = diffuseOnly ? 0.f : AMOUNT(transmission);
-    if ((material.flags & MATERIAL_OPACITY) && !diffuseOnly) transmission = 1.f - transmission;
+    float transmission = diffuseOnly || !kGlass ? 0.f : AMOUNT(transmission);
+    if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) transmission = 1.f - transmission;
     const float second = AMOUNT(secondarySpecular);
     float roughness = AMOUNT(roughness);
     float secondRoughness = second > 0.f ? AMOUNT(secondaryRoughness) : 0.f;
@@ -886,8 +899,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float above = bare;             // passes the fuzz
     float walkUnder = 1.f;          // the walk sees every layer with one normal
 
-    const float fuzz = diffuseOnly || !entering ? 0.f : AMOUNT(fuzz);
-    if (fuzz > 0.f) {
+    const float fuzz = !kFuzz || diffuseOnly || !entering ? 0.f : AMOUNT(fuzz);
+    if (kFuzz && fuzz > 0.f) {
         const bool ltc = material.flags & MATERIAL_LTC_FUZZ;
         const float given = AMOUNT(fuzzRoughness);
         if (ltc || given > 0.f) {
@@ -919,8 +932,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     surface.coat = {};
     surface.coat.ratio = 1.f;
     const bool layered = material.flags & MATERIAL_LAYERED_COAT;
-    const float coat = diffuseOnly || (layered && !entering) ? 0.f : AMOUNT(coat);
-    if (coat > 0.f) {
+    const float coat = !kCoat || diffuseOnly || (layered && !entering) ? 0.f : AMOUNT(coat);
+    if (kCoat && coat > 0.f) {
         const float coatRoughness = clamp(AMOUNT(coatRoughness), minRoughness, 1.f);
         lobe.kind = LOBE_DIELECTRIC;
         lobe.ratio = outside ? 1.f / material.coatIor : material.coatIor;
@@ -958,7 +971,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 
     lobe.flags = coated | (material.flags & MATERIAL_BECKMANN ? LOBE_BECKMANN : 0);
     const float anisotropy = clamp(average(VALUE(anisotropy)), -1.f, 1.f);
-    if (anisotropy != 0.f) {
+    if (kBrushed && anisotropy != 0.f) {
         const float3 side = surface.tangent - dot(surface.tangent, surface.n) * surface.n;
         const float3 along = dot(side, side) > 1e-20f ? normalize(side) : basisAround(surface.n).x;
         const float3 way = material.tangentX * along + material.tangentY * cross(surface.n, along);
@@ -980,7 +993,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         lobe.color = eta;
         lobe.k = sqrt(max(float3(0.f), r * (eta + 1.f) * (eta + 1.f) - (eta - 1.f) * (eta - 1.f)) / (1.f - r));
         lobe.average = conductorAverage(r, edge);
-        if (material.metalFilm >= 0) {
+        if (kSurfaceExtras && material.metalFilm >= 0) {
             lobe.film = frame.curves + material.metalFilm;
             lobe.average = float3(lobe.film[195], lobe.film[196], lobe.film[197]);
         }
@@ -1041,16 +1054,16 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             if (through < kLightEpsilon) through = 0.f;
         }
 
-        const float3 translucent = saturate(VALUE(translucencyColor)) * AMOUNT(translucency);
+        const float3 translucent = kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f);
         const float3 stays = 1.f - (material.flags & MATERIAL_COLOR_TRANSLUCENT ? translucent : float3(maxOf(translucent)));
         const float3 albedo = saturate(VALUE(albedo));
-        const float3 distance = walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
+        const float3 distance = kWalk && walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
         lobe = {};
         lobe.normal = surface.n;
         lobe.weight = through;
         lobe.under = under;
         lobe.flags = coated;
-        if (through > 0.f && any(distance != 0.f)) {
+        if (kWalk && through > 0.f && any(distance != 0.f)) {
             thread Scatter& scatter = surface.scatter;
             scatter.weight = through * walkUnder * stays;
             scatter.color = albedo;
@@ -1059,7 +1072,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.kind = eon ? LOBE_EON : LOBE_LAMBERT;
             lobe.color = albedo * stays;
             lobe.roughness = eon ? AMOUNT(diffuseRoughness) : 1.f;
-            if (material.flags & MATERIAL_POROUS) {
+            if (kSurfaceExtras && (material.flags & MATERIAL_POROUS)) {
                 lobe.kind = LOBE_POROUS;
                 shading::VmfDiffuse porous;
                 shading::vmfInit(porous, lobe.roughness);
@@ -1067,7 +1080,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             }
             surface.lobes[surface.count++] = lobe;
         }
-        if (through > 0.f && maxOf(translucent) > 0.f && surface.count < kMaxLobes) {
+        if (kTranslucent && through > 0.f && maxOf(translucent) > 0.f && surface.count < kMaxLobes) {
             lobe.kind = LOBE_TRANSLUCENT;
             lobe.color = translucent;
             lobe.roughness = 1.f;
@@ -1086,7 +1099,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         if (l.under <= 0.f) continue;
         if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;
         float3 strength;
-        if (l.flags & LOBE_COATED) {
+        if (kCoat && (l.flags & LOBE_COATED)) {
             strength = lobeAlbedo(l, surface.coat.ratio == 1.f ? surface.wo : surface.coat.wo) * surface.coat.through;
         } else {
             strength = lobeAlbedo(l, surface.wo);

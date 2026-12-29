@@ -1573,18 +1573,27 @@ MetalGPUAccelerator::createPipeline(std::string* errorMsg)
            createIntersectionFunctionTables(functions, mRayGenPSO, &mIntersectFuncTable, errorMsg);
 }
 
-bool
-MetalGPUAccelerator::createNativePipeline(const char* kernel, bool layered, id<MTLComputePipelineState>* pipeline,
-                                          id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) const
+MetalGPUAccelerator::NativePipelineMaker
+MetalGPUAccelerator::getNativePipelineMaker(const char* kernel, std::string* errorMsg) const
 {
     NSArray* functions = linkedFunctions(errorMsg);
-    if (!functions) return false;
-    MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
-    [constants setConstantValue:&layered type:MTLDataTypeBool atIndex:0];
-    const bool made = createMetalRaygenKernel(mContext, mModule, functions, kernel, pipeline, errorMsg, constants,
-                                              layered ? "native-layers" : "native");
-    [constants release];
-    return made && createIntersectionFunctionTables(functions, *pipeline, table, errorMsg);
+    if (!functions) return {};
+    const auto keep = [](id object) {
+        return std::shared_ptr<void>([object retain], [](void* p) { [static_cast<id>(p) release]; });
+    };
+    return [device = keep(mContext), library = keep(mModule), linked = keep(functions), kernel = std::string(kernel)](
+        uint32_t features, bool onlySaved, id<MTLComputePipelineState>* pipeline,
+        id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) {
+        const auto linkedFunctions = static_cast<NSArray*>(linked.get());
+        MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
+        [constants setConstantValue:&features type:MTLDataTypeUInt atIndex:0];
+        const bool made = createMetalRaygenKernel(static_cast<id<MTLDevice>>(device.get()),
+                                                  static_cast<id<MTLLibrary>>(library.get()), linkedFunctions,
+                                                  kernel.c_str(), pipeline, errorMsg, constants,
+                                                  ("native-" + std::to_string(features)).c_str(), onlySaved);
+        [constants release];
+        return made && createIntersectionFunctionTables(linkedFunctions, *pipeline, table, errorMsg);
+    };
 }
 
 void

@@ -53,6 +53,7 @@ struct NativeMeshInput
 class NativeScene
 {
 public:
+    uint32_t features() const;              // native::Features of all materials
     /// Materials, lights, camera, layers and settings. Quick, done every frame.
     /// False when mObstacles has something in it.
     bool update(const FrameState& fs);

@@ -137,7 +137,7 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
 {
     if (hit.assignment < 0 || frame.assignments[hit.assignment].material < 0) return 1.f;
     const device Material& material = frame.materials[frame.assignments[hit.assignment].material];
-    if (!(material.flags & MATERIAL_PRESENCE)) return 1.f;
+    if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
     const float presence = saturate(average(evaluate(frame, tiles, material.presence, hit.st, hit.footprint)));
     return material.presenceThreshold > 0.f ? (presence >= material.presenceThreshold ? 1.f : 0.f) : presence;
 }
@@ -173,7 +173,7 @@ inline float unshadowed(const device Frame& frame, const device Tile* tiles, con
     float farthest = sample.distance * kShadowEnd;
     if (light.shadowEnd > 0.f) farthest = min(farthest, light.shadowEnd);
     if (nearest >= farthest) return 1.f;
-    if (!frame.maxPresence || !(light.flags & LIGHT_PRESENCE_SHADOWS)) {
+    if (!kSurfaceExtras || !frame.maxPresence || !(light.flags & LIGHT_PRESENCE_SHADOWS)) {
         return tracer.trace(metal::raytracing::ray(origin, sample.direction, nearest, farthest),
                             kMetalShadowRayMask, true, prd).type == intersection_type::none ? 1.f : 0.f;
     }
@@ -246,7 +246,7 @@ inline void addToLightPaths(const device Frame& frame, device float* values, con
                             thread const Surface& surface, bool exit, const device Light& light, uint index,
                             float3 wi, float3 value)
 {
-    if (!path.lightPath) return;
+    if (!kLightPaths || !path.lightPath) return;
     value *= float3(path.lightPathScale);
     if (exit) return addToLightPaths(frame, values, path.lightPath, index, value);
     float3 parts[LIGHT_PATH_STRAIGHT];
@@ -355,7 +355,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                      thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
                      device float* layers, uint2 coordinates)
 {
-    if (path.flags & PATH_WALKING) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
+    if (kWalk && (path.flags & PATH_WALKING)) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
 
     const float3 origin(path.origin), direction(path.direction);
     float3 throughput(path.throughput);
@@ -406,7 +406,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                                        mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber)))));
             if (presence >= 1.f || noise * 0x1p-32f < presence) break;
             solidUntil = min(solidUntil, hit.distance);
-            if (path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_STRAIGHT);
+            if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_STRAIGHT);
             const float next = hit.distance * (1.f + 1e-5f) + 1e-6f;
             found = i < frame.maxPresence && next < farthest &&
                     findSurface(frame, tracer, records, mask, next, path.width, path.spread,
@@ -437,7 +437,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             }
             const float3 value = clampSample(frame, nonMirror, throughput * s.radiance * weight);
             radiance += value;
-            if (path.lightPath) {
+            if (kLightPaths && path.lightPath) {
                 addToLightPaths(frame, layers, path.lightPath, camera ? i : frame.lightLists[from->firstLight + i],
                                 value * float3(path.lightPathScale));
             }
@@ -477,7 +477,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         const float3 emitted = clampSample(frame, nonMirror, throughput * surface.emission);
         radiance += emitted;
-        if (path.lightPath && maxOf(emitted) > 0.f) {
+        if (kLightPaths && path.lightPath && maxOf(emitted) > 0.f) {
             addToLightPaths(frame, layers, path.lightPath, frame.lightPathRow - LIGHT_PATH_EVENTS - 1,
                             emitted * float3(path.lightPathScale));
         }
@@ -565,7 +565,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         path.origin = start;
         path.direction = -cosineAround(hit.n, random.pair());
         path.throughput = throughput;
-        if (path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_BELOW);
+        if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_BELOW);
         path.flags = (path.flags & ~uint(PATH_WALK_ENTERED)) | PATH_WALKING |
                      (hit.entering ? PATH_WALK_ENTERED : 0u);
         path.distance += hit.distance;
@@ -595,7 +595,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     float pdf;
     const float3 next = sampleLobe(frame, surface, lobe, random.pair(), trapped, f, pdf);
     if (!(dot(next, next) > .5f) || (dot(next, hit.ng) <= 0.f) != lobe.transmits()) return false;
-    if (lobe.kind == LOBE_CLEAR) {
+    if (kGlass && lobe.kind == LOBE_CLEAR) {
         // No other lobe or light sample can find this direction
         throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
         pdf = 1e18f;
@@ -605,7 +605,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
         throughput *= f / pdf;
     }
-    if (path.lightPath && !exit) {
+    if (kLightPaths && path.lightPath && !exit) {
         // The throughput is that of all lobes. The path stands for one kind of them, by chance.
         uint event = lobe.event();
         float3 parts[LIGHT_PATH_STRAIGHT];

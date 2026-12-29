@@ -28,7 +28,10 @@
 
 #import <Metal/Metal.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <pthread.h>
 #include <string_view>
 #include <sys/stat.h>
 #include <thread>
@@ -90,7 +93,17 @@ struct NativeRenderer::Impl
     Held<id<MTLComputePipelineState>> mClear, mBegin, mPrepare, mStep;
     Held<id<MTLIntersectionFunctionTable>> mTable;
     const rt::MetalGPUAccelerator* mAccelerator = nullptr;
-    bool mLayered = false;                  // mStep knows physical layers
+    uint32_t mFeatures = 0;                 // that mStep knows
+    uint32_t mWanted = 0;                   // that the scene uses
+    // The program for just the features in use, made while a more general one draws
+    struct Making
+    {
+        uint32_t features = 0;
+        Held<id<MTLComputePipelineState>> step;
+        Held<id<MTLIntersectionFunctionTable>> table;
+        std::atomic<bool> done{false};
+    };
+    std::shared_ptr<Making> mMaking;
     uint64_t mGeneration = 0;
     std::vector<int> mBakedAttributes;
     std::vector<float> mBakedMissing;
@@ -141,7 +154,9 @@ struct NativeRenderer::Impl
         return true;
     }
 
-    bool preparePipelines(const rt::MetalGPUAccelerator& accelerator);
+    bool preparePipelines(const rt::MetalGPUAccelerator& accelerator, bool interactive);
+    void make(uint32_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker);
+    void takeMade();
     id<MTLTexture> loadTile(const NativeImage& image, const std::string& file, uint32_t largest);
     bool loadTextures(const std::function<bool()>& cancelled);
     void loadLightImages();
@@ -150,41 +165,96 @@ struct NativeRenderer::Impl
     void bindScene(id<MTLComputeCommandEncoder> encoder) const;
 };
 
-bool
-NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerator)
+void
+NativeRenderer::Impl::make(uint32_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker)
 {
-    // Scenes without physical layers do not pay for them
-    const bool layered = !mScene.mPhysicalLayers.empty();
-    if (mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator && mLayered == layered) {
+    // It takes seconds, and nobody waits for it: not a closed viewport and not the end of the program
+    static std::atomic<bool> leaving{false};
+    static const int registered = std::atexit([] { leaving = true; });
+    (void)registered;
+    auto making = std::make_shared<Making>();
+    making->features = features;
+    mMaking = making;
+    std::thread([making, maker] {
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+        @autoreleasepool {
+            id<MTLComputePipelineState> step = nil;
+            id<MTLIntersectionFunctionTable> table = nil;
+            std::string error;
+            const bool made = maker(making->features, false, &step, &table, &error);
+            if (leaving) return;
+            making->step = Held<id<MTLComputePipelineState>>(made ? step : nil);
+            making->table = Held<id<MTLIntersectionFunctionTable>>(made ? table : nil);
+            making->done = true;
+        }
+    }).detach();
+}
+
+// Both programs give the same picture
+void
+NativeRenderer::Impl::takeMade()
+{
+    if (!mMaking || !mMaking->done || !mMaking->step.get() || mMaking->features != mWanted) return;
+    mStep = std::move(mMaking->step);
+    mTable = std::move(mMaking->table);
+    mFeatures = mMaking->features;
+    mMaking.reset();
+}
+
+bool
+NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerator, bool interactive)
+{
+    // Scenes do not pay for what their materials and lights do not use
+    mWanted = mScene.features();
+    const bool same = mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
+    if (same) takeMade();
+    if (same && mFeatures == mWanted) return true;
+    if (same && (mFeatures & mWanted) == mWanted && mMaking && mMaking->features == mWanted) return true;
+
+    std::string error;
+    const auto maker = accelerator.getNativePipelineMaker("nativeStep", &error);
+    if (!maker) return fail(error);
+    const auto use = [&](uint32_t features, bool onlySaved) {
+        id<MTLComputePipelineState> step = nil;
+        id<MTLIntersectionFunctionTable> table = nil;
+        if (!maker(features, onlySaved, &step, &table, &error)) return false;
+        mStep = Held<id<MTLComputePipelineState>>(step);
+        mTable = Held<id<MTLIntersectionFunctionTable>>(table);
+        mFeatures = features;
+        return true;
+    };
+
+    if (!same) {
+        mMaking.reset();
+        mDevice = accelerator.getDevice();
+        mAccelerator = &accelerator;
+        mGeneration = 0;
+        mQueue = Held<id<MTLCommandQueue>>([mDevice newCommandQueue]);
+        mQueue.get().label = @"MoonRay native";
+        const auto simple = [&](NSString* name, Held<id<MTLComputePipelineState>>& pipeline) {
+            Held<id<MTLFunction>> function([accelerator.getLibrary() newFunctionWithName:name]);
+            NSError* error = nil;
+            if (function) {
+                pipeline = Held<id<MTLComputePipelineState>>(
+                    [mDevice newComputePipelineStateWithFunction:function error:&error]);
+            }
+            return pipeline.get() != nil;
+        };
+        if (!simple(@"nativeClear", mClear) || !simple(@"nativeBegin", mBegin) || !simple(@"nativePrepare", mPrepare)) {
+            return fail("the GPU programs are missing");
+        }
+    }
+
+    if (use(mWanted, true)) return true;
+    if ((same && (mFeatures & mWanted) == mWanted) || use(native::FEATURE_ALL, true)) {
+        make(mWanted, maker);
         return true;
     }
-    mLayered = layered;
-    mDevice = accelerator.getDevice();
-    mAccelerator = &accelerator;
-    mGeneration = 0;
-    mQueue = Held<id<MTLCommandQueue>>([mDevice newCommandQueue]);
-    mQueue.get().label = @"MoonRay native";
-
-    const auto simple = [&](NSString* name, Held<id<MTLComputePipelineState>>& pipeline) {
-        Held<id<MTLFunction>> function([accelerator.getLibrary() newFunctionWithName:name]);
-        NSError* error = nil;
-        if (function) {
-            pipeline = Held<id<MTLComputePipelineState>>(
-                [mDevice newComputePipelineStateWithFunction:function error:&error]);
-        }
-        return pipeline.get() != nil;
-    };
-    if (!simple(@"nativeClear", mClear) || !simple(@"nativeBegin", mBegin) || !simple(@"nativePrepare", mPrepare)) {
-        return fail("the GPU programs are missing");
-    }
-    Logger::info("Native Metal: loading the GPU programs. A new version takes a while the first time.");
-    id<MTLComputePipelineState> step = nil;
-    id<MTLIntersectionFunctionTable> table = nil;
-    std::string error;
-    const bool made = accelerator.createNativePipeline("nativeStep", layered, &step, &table, &error);
-    mStep = Held<id<MTLComputePipelineState>>(step);
-    mTable = Held<id<MTLIntersectionFunctionTable>>(table);
-    return made || fail(error);
+    Logger::info("Native Metal: making the GPU programs. This takes a while the first time in a new version.");
+    if (!use(mWanted, false)) return fail(error);
+    // The next edit may use more
+    if (interactive && mWanted != native::FEATURE_ALL) make(native::FEATURE_ALL, maker);
+    return true;
 }
 
 /// Reads one image with its smaller versions. 8 bit files stay 8 bit: colour is
@@ -610,7 +680,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("ray structure");
         const std::string obstacle = accelerator.findNativeObstacle();
         if (!obstacle.empty()) return m.stop(obstacle);
-        if (!m.preparePipelines(accelerator)) return false;
+        if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;
         step("programs");
         if (!m.loadTextures(cancelled)) return false;
         step("images");
@@ -690,6 +760,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
 {
     if (pixels.empty()) return true;
     Impl& m = *mImpl;
+    m.takeMade();
     const native::Frame& frame = m.mScene.mFrame;
     auto* list = static_cast<uint32_t*>([m.mPixelList.get() contents]);
     for (size_t i = 0; i < pixels.size(); ++i) {

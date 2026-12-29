@@ -1069,6 +1069,32 @@ attributeChannels(int index)
 
 } // anonymous namespace
 
+uint32_t
+NativeScene::features() const
+{
+    const auto used = [](const native::Slot& slot) {
+        return slot.texture >= 0 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
+    };
+    uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
+    for (const native::Material& m : mMaterials) {
+        if (used(m.transmission) || (m.flags & native::MATERIAL_OPACITY)) features |= native::FEATURE_GLASS;
+        if (used(m.coat)) features |= native::FEATURE_COAT;
+        if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
+        if (m.flags & native::MATERIAL_WALK) features |= native::FEATURE_WALK;
+        if (used(m.translucency)) features |= native::FEATURE_TRANSLUCENCY;
+        if (used(m.anisotropy) || m.metalFilm >= 0 || (m.flags & (native::MATERIAL_POROUS | native::MATERIAL_PRESENCE))) {
+            features |= native::FEATURE_SURFACE_EXTRAS;
+        }
+    }
+    if (mFilters.size() > 1) features |= native::FEATURE_LIGHT_EXTRAS;
+    for (const native::Light& light : mLights) {
+        if (light.type == native::LIGHT_SPOT || light.type == native::LIGHT_CYLINDER ||
+            (light.flags & (native::LIGHT_SHAPED | native::LIGHT_SPREAD))) features |= native::FEATURE_LIGHT_EXTRAS;
+    }
+    if (mFrame.lightPathStart) features |= native::FEATURE_LIGHT_PATHS;
+    return features;
+}
+
 bool
 NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& meshes, uint32_t recordCount,
                   const std::function<bool()>& cancelled)

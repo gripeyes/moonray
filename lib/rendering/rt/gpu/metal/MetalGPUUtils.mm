@@ -174,7 +174,8 @@ createMetalRaygenKernel(id<MTLDevice> device,
                         id<MTLComputePipelineState>* pso,
                         std::string* errorMsg,
                         MTLFunctionConstantValues* constants,
-                        const char* savedAs)
+                        const char* savedAs,
+                        bool onlySaved)
 {
     NSString *entryPointName = [@(functionName) copy];
 
@@ -215,6 +216,12 @@ createMetalRaygenKernel(id<MTLDevice> device,
             [computePipelineStateDescriptor release];
             return true;
         }
+    }
+    if (onlySaved) {
+        *errorMsg = "not saved";
+        [function release];
+        [computePipelineStateDescriptor release];
+        return false;
     }
 
     *pso = [device newComputePipelineStateWithDescriptor:computePipelineStateDescriptor

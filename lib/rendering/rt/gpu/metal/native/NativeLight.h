@@ -63,7 +63,7 @@ inline float2 domeCoordinates(float3 d)
 // half size. False when it is easier to use the whole light.
 inline bool spreadBox(const device Light& light, float3 toLight, thread float2& center, thread float2& size)
 {
-    if (!(light.flags & LIGHT_SPREAD) || light.image >= 0) return false;
+    if (!kLightExtras || !(light.flags & LIGHT_SPREAD) || light.image >= 0) return false;
     const float2 p(-dot(toLight, float3(light.x)), -dot(toLight, float3(light.y)));
     const float2 half2(light.halfWidth, light.halfHeight);
     const float reach = abs(dot(toLight, float3(light.z))) * light.tanSpread;
@@ -125,7 +125,7 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
         if (light.type == LIGHT_RECT ? any(abs(unit) > 1.f) : dot(unit, unit) > 1.f) return s;
         const float toAngle = t * t / abs(cosine);
         s.distance = t;
-        if (light.type == LIGHT_SPOT) {
+        if (kLightExtras && light.type == LIGHT_SPOT) {
             const float height = -dot(toLight, z), focus = light.focalDistance;
             const float2 pool(light.focalRadius, light.focalRadiusY);
             const float2 at = ((height - focus) * q - focus * float2(dot(toLight, x), dot(toLight, y))) / height / pool;
@@ -147,7 +147,7 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
                 s.pdf *= imageDensity(frame.distributions + light.distribution, light.imageWidth, light.imageHeight, st);
             }
         }
-        if (light.flags & (LIGHT_SHAPED | LIGHT_SPREAD)) {
+        if (kLightExtras && (light.flags & (LIGHT_SHAPED | LIGHT_SPREAD))) {
             s.radiance *= lightShape(light, direction);
             float2 center, size;
             if (spreadBox(light, toLight, center, size)) {
@@ -174,10 +174,11 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
             s.radiance *= lightImage(tiles, light, float2(atan2(-n.z, -n.x) * (.5f * kInvPi) + .5f,
                                                           acos(clamp(n.y, -1.f, 1.f)) * kInvPi));
         }
-        if (light.flags & LIGHT_SHAPED) s.radiance *= lightShape(light, direction);
+        if (kLightExtras && (light.flags & LIGHT_SHAPED)) s.radiance *= lightShape(light, direction);
         return s;
     }
     case LIGHT_CYLINDER: {
+        if (!kLightExtras) break;
         // Round y. Without an image only the side that can be seen is sampled.
         const float3 toLight = float3(light.position) - p;
         const float up = dot(toLight, y), slope = dot(direction, y);
@@ -239,7 +240,7 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
             q = center + (1.f - 2.f * u) * size;
         } else if (light.type == LIGHT_DISK) {
             q = toDisk(u) * half2;
-        } else if (light.type == LIGHT_SPOT) {
+        } else if (kLightExtras && light.type == LIGHT_SPOT) {
             // Over the lens, or from nearby over the pool of light
             const float3 local = p - float3(light.position);
             const float height = dot(local, z), focus = light.focalDistance;
@@ -266,6 +267,7 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
         break;
     }
     case LIGHT_CYLINDER: {
+        if (!kLightExtras) break;
         const float3 toLight = float3(light.position) - p;
         const float2 center(dot(toLight, x), dot(toLight, z));
         const float r = light.halfWidth, d = length(center);
@@ -390,6 +392,7 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
 
 inline float3 filterLight(const device Frame& frame, uint first, float3 p, thread const LightSample& s)
 {
+    if (!kLightExtras) return 1.f;
     float3 total = 1.f;
     for (uint i = first; frame.filters[i].type != LIGHTFILTER_END; ++i) {
         const device LightFilter& f = frame.filters[i];

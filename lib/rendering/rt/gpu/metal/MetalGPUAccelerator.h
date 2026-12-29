@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <moonray/rendering/geom/prim/Instance.h>
 
 #include "MetalGPUMath.h"
@@ -106,8 +107,12 @@ public:
     void getInstanceRows(uint32_t record, float* rows) const;
     id<MTLDevice> getDevice() const { return mContext; }
     id<MTLLibrary> getLibrary() const { return mModule; }
-    bool createNativePipeline(const char* kernel, bool layered, id<MTLComputePipelineState>* pipeline,
-                              id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) const;
+    // Makes a native kernel for materials with these native::Features, or only loads one that was
+    // made before. It may be called later than the accelerator lives and from any thread.
+    using NativePipelineMaker = std::function<bool(uint32_t features, bool onlySaved,
+                                                   id<MTLComputePipelineState>* pipeline,
+                                                   id<MTLIntersectionFunctionTable>* table, std::string* errorMsg)>;
+    NativePipelineMaker getNativePipelineMaker(const char* kernel, std::string* errorMsg) const;
     // Buffers 1 to 3 of the kernel
     void bindNative(id<MTLComputeCommandEncoder> encoder, id<MTLIntersectionFunctionTable> table) const;
 
