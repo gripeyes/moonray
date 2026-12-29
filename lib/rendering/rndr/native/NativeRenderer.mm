@@ -217,55 +217,9 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
     const bool one = format == MTLPixelFormatR8Unorm || format == MTLPixelFormatR16Float;
     const int stored = one ? 1 : 4;
     bool complete = true;
-    std::vector<float> row;
     std::vector<uint8_t> out;
-    std::vector<float> pixels, smaller;
-    int width = spec.width, height = spec.height;
-    bool fromFile = true;
-    for (NSUInteger m = 0; m < texture.mipmapLevelCount && complete; ++m) {
-        if (m && fromFile) {
-            fromFile = input->seek_subimage(0, level + int(m)) &&
-                input->spec().width == std::max(1, width / 2) && input->spec().height == std::max(1, height / 2);
-        }
-        if (m) {
-            const int w = std::max(1, width / 2), h = std::max(1, height / 2);
-            if (!fromFile) {
-                smaller.assign(size_t(w) * h * 4, 0.f);
-                for (int y = 0; y < h; ++y) {
-                    for (int x = 0; x < w; ++x) {
-                        const int x0 = std::min(2 * x, width - 1), x1 = std::min(2 * x + 1, width - 1);
-                        const int y0 = std::min(2 * y, height - 1), y1 = std::min(2 * y + 1, height - 1);
-                        for (int c = 0; c < 4; ++c) {
-                            const auto at = [&](int px, int py) { return pixels[4 * (size_t(py) * width + px) + c]; };
-                            smaller[4 * (size_t(y) * w + x) + c] =
-                                .25f * (at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1));
-                        }
-                    }
-                }
-                pixels.swap(smaller);
-            }
-            width = w;
-            height = h;
-        }
-        if (fromFile) {
-            const int n = input->spec().nchannels;
-            row.resize(size_t(width) * height * n);
-            complete = input->read_image(0, level + int(m), 0, n, OIIO::TypeDesc::FLOAT, row.data());
-            pixels.assign(size_t(width) * height * 4, 0.f);
-            for (size_t i = 0; i < size_t(width) * height; ++i) {
-                float* p = &pixels[4 * i];
-                for (int c = 0; c < channels; ++c) p[c] = row[i * n + c];
-                if (gamma) {
-                    for (int c = 0; c < 3; ++c) p[c] = p[c] > 0.f ? powf(p[c], 2.2f) : 0.f;
-                }
-            }
-            if (processor) {
-                OCIO::PackedImageDesc view(pixels.data(), width, height, 4);
-                processor->apply(view);
-            }
-        }
-
-        const size_t values = size_t(width) * height * stored;
+    const auto upload = [&](const float* pixels, NSUInteger m, int width, int y, int rows) {
+        const size_t values = size_t(width) * rows * stored;
         const auto value = [&](size_t i) { return one ? pixels[4 * i] : pixels[i]; };
         if (bytes) {
             out.resize(values);
@@ -279,10 +233,79 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
             auto* half = reinterpret_cast<__fp16*>(out.data());
             for (size_t i = 0; i < values; ++i) half[i] = __fp16(std::min(std::max(value(i), -65504.f), 65504.f));
         }
-        [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+        [texture replaceRegion:MTLRegionMake2D(0, y, width, rows)
                    mipmapLevel:m
                      withBytes:out.data()
-                   bytesPerRow:out.size() / height];
+                   bytesPerRow:out.size() / rows];
+    };
+    // Adds rows of one size, starting at an even one, to the next smaller size
+    const auto shrink = [](const float* pixels, int width, int height, int y, int rows, std::vector<float>& smaller) {
+        const int w = std::max(1, width / 2), h = std::max(1, height / 2);
+        smaller.resize(size_t(w) * h * 4);
+        for (int sy = y / 2; sy < h && 2 * sy < y + rows; ++sy) {
+            for (int x = 0; x < w; ++x) {
+                const int x0 = std::min(2 * x, width - 1), x1 = std::min(2 * x + 1, width - 1);
+                const int y0 = 2 * sy - y, y1 = std::min(2 * sy + 1, height - 1) - y;
+                for (int c = 0; c < 4; ++c) {
+                    const auto at = [&](int px, int py) { return pixels[4 * (size_t(py) * width + px) + c]; };
+                    smaller[4 * (size_t(sy) * w + x) + c] = .25f * (at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1));
+                }
+            }
+        }
+    };
+
+    // A whole image as float would take many times its size, so files are read in strips
+    std::vector<float> row, strip, pixels, smaller;
+    int width = spec.width, height = spec.height;
+    NSUInteger m = 0;
+    for (bool more = true; more && complete; ++m) {
+        const int w = std::max(1, width / 2), h = std::max(1, height / 2);
+        OIIO::ImageSpec next;
+        more = m + 1 < texture.mipmapLevelCount && input->seek_subimage(0, level + int(m) + 1);
+        if (more) {
+            next = input->spec();
+            more = next.width == w && next.height == h;
+        }
+        const int n = spec.nchannels;
+        const int tile = std::max(1, spec.tile_height);
+        const int step = tile * std::max(2, (64 + tile - 1) / tile / 2 * 2);
+        for (int y = 0; y < height && complete; y += step) {
+            const int rows = std::min(step, height - y);
+            const size_t count = size_t(width) * rows;
+            row.resize(count * n);
+            const int top = spec.y + y;
+            complete = spec.tile_width
+                ? input->read_tiles(0, level + int(m), spec.x, spec.x + width, top, top + rows, spec.z, spec.z + 1,
+                                    0, n, OIIO::TypeDesc::FLOAT, row.data())
+                : input->read_scanlines(0, level + int(m), top, top + rows, spec.z, 0, n,
+                                        OIIO::TypeDesc::FLOAT, row.data());
+            if (!complete) break;
+            strip.assign(count * 4, 0.f);
+            for (size_t i = 0; i < count; ++i) {
+                float* p = &strip[4 * i];
+                for (int c = 0; c < channels; ++c) p[c] = row[i * n + c];
+                if (gamma) {
+                    for (int c = 0; c < 3; ++c) p[c] = p[c] > 0.f ? powf(p[c], 2.2f) : 0.f;
+                }
+            }
+            if (processor) {
+                OCIO::PackedImageDesc view(strip.data(), width, rows, 4);
+                processor->apply(view);
+            }
+            upload(strip.data(), m, width, y, rows);
+            if (!more && m + 1 < texture.mipmapLevelCount) shrink(strip.data(), width, height, y, rows, pixels);
+        }
+        width = w;
+        height = h;
+        if (more) spec = next;
+    }
+    // The file has no smaller versions from here on
+    for (; m < texture.mipmapLevelCount && complete; ++m) {
+        upload(pixels.data(), m, width, 0, height);
+        if (m + 1 < texture.mipmapLevelCount) shrink(pixels.data(), width, height, 0, height, smaller);
+        pixels.swap(smaller);
+        width = std::max(1, width / 2);
+        height = std::max(1, height / 2);
     }
     if (!complete) {
         [texture release];
