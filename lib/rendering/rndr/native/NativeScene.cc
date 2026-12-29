@@ -844,13 +844,19 @@ NativeScene::addUsdTexture(const rdl2::SceneObject* map)
     texture.gain = toNative(read.get<rdl2::Rgb>("scale", sWhite));
     texture.offset = toNative(read.get<rdl2::Rgb>("bias", sBlack));
     texture.fallback = toNative(read.get<rdl2::Rgb>("fallback", sBlack));
-    const int wrap = read.get<rdl2::Int>("wrapS", 4);
-    const auto repeats = [](int mode) { return mode == 2 || mode == 4; };
-    if (wrap == 0 || wrap == 3 || repeats(wrap) != repeats(read.get<rdl2::Int>("wrapT", 4))) {
-        refuse("a border or mirrored texture");
-    }
+    const bool udim = image.mFile.find("<UDIM>") != std::string::npos;
+    const auto address = [&](const char* axis) -> unsigned {
+        int mode = read.get<rdl2::Int>(axis, 4);
+        if (mode < 0 || mode > 4) {
+            refuse("invalid USD wrap mode");
+            return 1;
+        }
+        // UsdUVTexture defaults to clamp within each tile, repeat otherwise.
+        return mode == 4 ? (udim ? 1 : 2) : mode;
+    };
     const int output = read.get<rdl2::Int>("output_mode", 0);
-    texture.flags = native::TEXTURE_COLOR | native::TEXTURE_DECODED | (repeats(wrap) ? native::TEXTURE_WRAP : 0) |
+    texture.flags = native::TEXTURE_COLOR | native::TEXTURE_DECODED | native::TEXTURE_USD_WRAP |
+                    (address("wrapS") << native::TEXTURE_S_SHIFT) | (address("wrapT") << native::TEXTURE_T_SHIFT) |
                     (output ? native::TEXTURE_ONE_CHANNEL | (output - 1) << native::TEXTURE_CHANNEL_SHIFT : 0);
 
     const int index = mTextures.size();

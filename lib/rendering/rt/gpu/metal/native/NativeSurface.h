@@ -39,6 +39,49 @@ inline float4 sampleTile(const device Tile* tiles, int index, float2 st, float m
                 : tiles[index].image.sample(edge, st, level(mip));
 }
 
+// Mirroring folds at the outside texel edge, duplicating the end texel.
+// Keep black and periodic addressing in the sampler for bilinear seam taps.
+inline float4 sampleUsdTile(const device Tile* tiles, int index, float2 st, float mip, uint flags)
+{
+    uint2 mode = (uint2(flags) >> uint2(TEXTURE_S_SHIFT, TEXTURE_T_SHIFT)) & 3u;
+    if (any(mode == 3u)) {
+        const bool2 mirrored = mode == 3u;
+        st = select(st, 1.f - abs(2.f * fract(.5f * st) - 1.f), mirrored);
+        mode = select(mode, uint2(1u), mirrored);
+    }
+    switch (3u * mode.x + mode.y) {
+    case 0: {
+        constexpr sampler tap(coord::normalized, s_address::clamp_to_zero, t_address::clamp_to_zero, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    case 1: {
+        constexpr sampler tap(coord::normalized, s_address::clamp_to_zero, t_address::clamp_to_edge, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    case 2: {
+        constexpr sampler tap(coord::normalized, s_address::clamp_to_zero, t_address::repeat, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    case 3: {
+        constexpr sampler tap(coord::normalized, s_address::clamp_to_edge, t_address::clamp_to_zero, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    case 5: {
+        constexpr sampler tap(coord::normalized, s_address::clamp_to_edge, t_address::repeat, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    case 6: {
+        constexpr sampler tap(coord::normalized, s_address::repeat, t_address::clamp_to_zero, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    case 7: {
+        constexpr sampler tap(coord::normalized, s_address::repeat, t_address::clamp_to_edge, filter::linear, mip_filter::linear);
+        return tiles[index].image.sample(tap, st, level(mip));
+    }
+    default: return sampleTile(tiles, index, st, mip, mode.x == 2u);
+    }
+}
+
 inline float3 sampleTexture(const device Frame& frame, const device Tile* tiles,
                             int index, float2 st, float2 footprint)
 {
@@ -61,7 +104,8 @@ inline float3 sampleTexture(const device Frame& frame, const device Tile* tiles,
 
     const float2 texels = footprint * abs(float2(map.scaleX, map.scaleY)) * float2(map.width, map.height);
     const float mip = max(0.f, log2(max(max(texels.x, texels.y), 1e-8f)) + map.mipBias);
-    const float4 value = sampleTile(tiles, tile, st, mip, !map.tileCount && (map.flags & TEXTURE_WRAP));
+    const float4 value = (map.flags & TEXTURE_USD_WRAP) ? sampleUsdTile(tiles, tile, st, mip, map.flags)
+        : sampleTile(tiles, tile, st, mip, !map.tileCount && (map.flags & TEXTURE_WRAP));
     float3 color = map.flags & TEXTURE_ALPHA_ONLY ? float3(value.w) : value.xyz;
     if (map.flags & TEXTURE_ONE_CHANNEL) color = value[(map.flags >> TEXTURE_CHANNEL_SHIFT) & 3u];
     if (map.flags & TEXTURE_SATURATION) {
