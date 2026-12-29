@@ -89,6 +89,83 @@ sphericalRectangleSample(const SphericalRectangle& s, float u, float v, float& x
     y = min(max(h * sqrt(d2 / max(1.f - h*h, 1.e-14f)), s.y0), s.y1);
 }
 
+// The random numbers which lead to a point on the rectangle, relative to the
+// shading point. The map keeps area, so the first one is a ratio of areas.
+static inline void
+sphericalRectangleInvert(const SphericalRectangle& s, float x, float y, float& u, float& v)
+{
+#ifndef ISPC
+    using std::max;
+    using std::min;
+    using std::sqrt;
+#endif
+    const float part = sphericalRectangleCorner(x, s.y1, s.z) - sphericalRectangleCorner(s.x0, s.y1, s.z) -
+                       sphericalRectangleCorner(x, s.y0, s.z) + sphericalRectangleCorner(s.x0, s.y0, s.z);
+    u = min(max(part / s.solidAngle, 0.f), 1.f);
+    const float d2 = x*x + s.z*s.z;
+    const float h0 = s.y0 / sqrt(d2 + s.y0*s.y0);
+    const float h1 = s.y1 / sqrt(d2 + s.y1*s.y1);
+    v = min(max((y / sqrt(d2 + y*y) - h0) / (h1 - h0), 0.f), 1.f);
+}
+
+// A surface receives light by the cosine to its normal. Following the cosines of
+// the four corners removes most of what is left of that noise (Hart et al. 2020,
+// Practical Product Sampling by Fitting and Composing Warps). Peters 2021 solves
+// the same problem exactly at a higher cost.
+struct CosineWarp
+{
+    float w00, w10, w01, w11;   // first index follows u
+};
+
+// The normal is in the light's local space, z as the signed height of the light
+// over the point. A zero normal leaves the sampling as it is.
+static inline void
+cosineWarpInit(CosineWarp& c, const SphericalRectangle& s, float nx, float ny, float nz)
+{
+#ifndef ISPC
+    using std::max;
+    using std::sqrt;
+#endif
+    const float z2 = s.z*s.z;
+    c.w00 = max((nx*s.x0 + ny*s.y0 + nz) / sqrt(s.x0*s.x0 + s.y0*s.y0 + z2), 0.f);
+    c.w10 = max((nx*s.x1 + ny*s.y0 + nz) / sqrt(s.x1*s.x1 + s.y0*s.y0 + z2), 0.f);
+    c.w01 = max((nx*s.x0 + ny*s.y1 + nz) / sqrt(s.x0*s.x0 + s.y1*s.y1 + z2), 0.f);
+    c.w11 = max((nx*s.x1 + ny*s.y1 + nz) / sqrt(s.x1*s.x1 + s.y1*s.y1 + z2), 0.f);
+    // The middle can face the surface when no corner does. Keep every density
+    // well above zero.
+    const float least = .1f * max(max(c.w00, c.w10), max(c.w01, c.w11)) + .02f;
+    c.w00 += least;
+    c.w10 += least;
+    c.w01 += least;
+    c.w11 += least;
+}
+
+// Density over the unit square, one on average.
+static inline float
+cosineWarpPdf(const CosineWarp& c, float u, float v)
+{
+    const float w = (1.f - v) * ((1.f - u) * c.w00 + u * c.w10) + v * ((1.f - u) * c.w01 + u * c.w11);
+    return 4.f * w / (c.w00 + c.w10 + c.w01 + c.w11);
+}
+
+static inline float
+cosineWarpLinear(float a, float b, float u)
+{
+#ifndef ISPC
+    using std::min;
+    using std::sqrt;
+#endif
+    const float sum = u * (a + b);
+    return min(sum / (a + sqrt(a*a + (b - a) * sum)), 1.f);
+}
+
+static inline void
+cosineWarpSample(const CosineWarp& c, float& u, float& v)
+{
+    v = cosineWarpLinear(c.w00 + c.w10, c.w01 + c.w11, v);
+    u = cosineWarpLinear((1.f - v) * c.w00 + v * c.w01, (1.f - v) * c.w10 + v * c.w11, u);
+}
+
 #ifndef ISPC
 } // namespace pbr
 } // namespace moonray
