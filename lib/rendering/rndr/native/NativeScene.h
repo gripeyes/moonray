@@ -70,6 +70,7 @@ public:
     uint32_t mWalkWaves = 0;                // more dispatches for random walks. 0 without any
     std::vector<native::Texture> mTextures;
     std::vector<NativeImage> mImages;       // one per texture
+    std::vector<native::MapInstruction> mMapInstructions;
     std::vector<native::Assignment> mAssignments;
     std::vector<native::Light> mLights;
     std::vector<const pbr::ImageDistribution*> mLightImages;    // one per light, may be null
@@ -90,6 +91,9 @@ private:
     int addMaterial(const scene_rdl2::rdl2::Material* material);
     int addPhysicalLayers(const scene_rdl2::rdl2::Material* material, const native::Material& base);
     int addTexture(const scene_rdl2::rdl2::SceneObject* map, bool normal);
+    native::Slot mapSlot(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value);
+    int addMapInstruction(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value,
+                          unsigned depth, std::vector<native::MapInstruction>& program);
     int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);
     void addLights(const FrameState& fs);
     void addLight(const pbr::Light& light, const FrameState& fs);
@@ -101,6 +105,7 @@ private:
 
     friend class MaterialReader;
     std::map<const scene_rdl2::rdl2::SceneObject*, int> mMaterialIndices, mTextureIndices;
+    std::map<const scene_rdl2::rdl2::SceneObject*, int> mMapPrograms;
     std::map<const pbr::Light*, uint32_t> mLightIndices;
     std::vector<int> mLightLabels;          // in light path expressions, one per light
 };

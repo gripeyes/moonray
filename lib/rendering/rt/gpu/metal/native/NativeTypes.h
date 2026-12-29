@@ -20,11 +20,33 @@ using uint = unsigned int;
 namespace moonray {
 namespace native {
 
-// A material setting: a constant, or an image multiplied by the constant.
+// A material setting: a constant, or a map multiplied by the constant.
 struct Slot
 {
     NativeVec3 value;
-    int texture;                // -1 is a constant
+    int texture;                // image index, -1 for a constant, or -2 minus the program offset
+};
+
+enum { kMapInstructions = 16 };
+
+enum MapFlags
+{
+    MAP_BLEND = 1 << 0,
+    MAP_CUBIC = 1 << 1,
+    MAP_END   = 1 << 2
+};
+
+// Operands refer to preceding instructions in the same postorder program.
+struct MapInstruction
+{
+    Slot input;
+    float amount;
+    float thresholdMin;
+    float thresholdMax;
+    int amountInput;            // -1 uses amount alone
+    int colorA;
+    int colorB;
+    uint flags;
 };
 
 // What the materials of a scene use. The GPU program leaves the rest out.
@@ -39,7 +61,8 @@ enum Features
     FEATURE_SURFACE_EXTRAS  = 1 << 6,   // filmed and brushed metal, porous diffuse, presence
     FEATURE_LIGHT_EXTRAS    = 1 << 7,   // filters, shaping, spread, spots and cylinders
     FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
-    FEATURE_ALL             = (1 << 9) - 1
+    FEATURE_MAP_PROGRAMS    = 1 << 9,   // procedural maps on material slots
+    FEATURE_ALL             = (1 << 10) - 1
 };
 
 enum MaterialFlags
@@ -360,6 +383,7 @@ struct Frame
     NATIVE_PTR(Assignment) assignments;
     NATIVE_PTR(Material) materials;
     NATIVE_PTR(Texture) textures;
+    NATIVE_PTR(MapInstruction) mapInstructions;
     NATIVE_PTR(Light) lights;
     NATIVE_PTR(uint) lightLists;
     NATIVE_PTR(float) distributions;

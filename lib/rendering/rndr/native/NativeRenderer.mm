@@ -119,7 +119,8 @@ struct NativeRenderer::Impl
     std::vector<BakedMesh> mBakedMeshes;
 
     NativeScene mScene;
-    Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
+    Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions,
+           mLights, mLightLists,
         mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
         mPhysicalLayers;
     Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
@@ -624,7 +625,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     mAccelerator->bindNative(encoder, mTable);
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
-        mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mLights, mLightLists,
+        mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions, mLights, mLightLists,
         mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
@@ -704,7 +705,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             m.upload(m.mTables, table);
         }
         if (!m.upload(m.mAssignments, m.mScene.mAssignments) || !m.upload(m.mMaterials, m.mScene.mMaterials) ||
-            !m.upload(m.mTextures, m.mScene.mTextures) || !m.upload(m.mLights, m.mScene.mLights) ||
+            !m.upload(m.mTextures, m.mScene.mTextures) || !m.upload(m.mMapInstructions, m.mScene.mMapInstructions) ||
+            !m.upload(m.mLights, m.mScene.mLights) ||
             !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers) ||
             !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves) ||
             !m.upload(m.mPhysicalLayers, m.mScene.mPhysicalLayers)) return false;
@@ -717,6 +719,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.assignments = [m.mAssignments.get() gpuAddress];
         frame.materials = [m.mMaterials.get() gpuAddress];
         frame.textures = [m.mTextures.get() gpuAddress];
+        frame.mapInstructions = [m.mMapInstructions.get() gpuAddress];
         frame.lights = [m.mLights.get() gpuAddress];
         frame.lightLists = [m.mLightLists.get() gpuAddress];
         frame.distributions = [m.mDistributions.get() gpuAddress];
