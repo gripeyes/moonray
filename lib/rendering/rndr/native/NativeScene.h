@@ -101,6 +101,7 @@ private:
     int addTexture(const scene_rdl2::rdl2::SceneObject* map, bool normal);
     int addNormalVarianceTexture(const scene_rdl2::rdl2::SceneObject* map);
     friend class MaterialReader;
+    friend class NativeFilters;
     native::Slot mapSlot(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value);
     int addMapInstruction(const scene_rdl2::rdl2::SceneObject* map, const scene_rdl2::math::Color& value,
                           unsigned depth, std::vector<native::MapInstruction>& program);

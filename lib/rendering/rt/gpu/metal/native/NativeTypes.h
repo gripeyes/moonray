@@ -405,7 +405,8 @@ struct LightFilter
     float range[4];             // decay: near start and end, far start and end. Ramps: start and scale
     float nearDistance;
     uint children;              // combine: how many of the next belong to it
-    uint pad0, pad1;
+    int cookieTexture;          // map or graph slot for the original cookie
+    uint pad1;
 };
 
 // One corner of a triangle, in the order of the acceleration structure

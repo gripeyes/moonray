@@ -2005,7 +2005,7 @@ NativeScene::addAssignments(const FrameState& fs)
     const rdl2::Layer& layer = *fs.mLayer;
     std::map<std::pair<const pbr::LightPtrList*, std::vector<uint32_t>>, native::Assignment> lists;
     std::map<std::pair<const pbr::LightFilterList*, const pbr::Light*>, uint32_t> chains;
-    NativeFilters compiler;
+    NativeFilters compiler(*this);
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
         native::Assignment assignment = {};

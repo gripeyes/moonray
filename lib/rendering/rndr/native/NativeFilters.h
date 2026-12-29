@@ -23,6 +23,7 @@ namespace rndr {
 class NativeFilters
 {
 public:
+    explicit NativeFilters(class NativeScene& scene) : mScene(scene) {}
     /// Adds the filters of one light and the end mark. Returns the name of
     /// what cannot be drawn, or nothing.
     std::string add(const pbr::LightFilterList& list, const pbr::Light& light,
@@ -32,6 +33,7 @@ public:
     static int addCurve(const std::function<scene_rdl2::math::Color(float)>& value, std::vector<float>& curves);
 
 private:
+    class NativeScene& mScene;
     // Per scene preparation, share the decoded image across assignments.
     std::map<const pbr::LightFilter*, int> mCookies;
 

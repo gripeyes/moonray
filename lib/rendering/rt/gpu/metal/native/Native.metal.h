@@ -757,7 +757,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                     // The segment reaching the emitter was sampled at the previous vertex.
                     const uint diffuse = depths.y - uint(bool(path.flags & PATH_FROM_DIFFUSE));
                     const uint specular = depths.z + depths.w - uint(bool(path.flags & (PATH_FROM_GLOSSY | PATH_FROM_MIRROR)));
-                    s.radiance *= filterLight(frame, frame.lightLists[from->firstLight + lightCount + i],
+                    s.radiance *= filterLight(frame, tiles, frame.lightLists[from->firstLight + lightCount + i],
                                               origin, s, diffuse, specular, light, path.time,
                                               Random{path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
                                                      mixBits(i + depths.x * 1024u + 0xc001u)});
@@ -884,7 +884,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         float filterVisibility = 1.f;
         if (assignment->filtered) {
-            const float3 filter = filterLight(frame, frame.lightLists[assignment->firstLight + lights + order],
+            const float3 filter = filterLight(frame, tiles, frame.lightLists[assignment->firstLight + lights + order],
                                       hit.position, s, depths.y, depths.z + depths.w, light, path.time,
                                       Random{path.sample, random.key, mixBits(k + depths.x * 1024u + 0xc002u)});
             s.radiance *= filter;
