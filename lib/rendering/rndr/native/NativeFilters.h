@@ -31,7 +31,7 @@ public:
     static int addCurve(const std::function<scene_rdl2::math::Color(float)>& value, std::vector<float>& curves);
 
 private:
-    static std::string add(const pbr::LightFilter* filter, const pbr::Light& light, bool combined,
+    static std::string add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth,
                            std::vector<native::LightFilter>& filters, std::vector<float>& curves);
 };
 

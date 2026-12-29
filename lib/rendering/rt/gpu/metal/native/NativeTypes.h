@@ -231,7 +231,7 @@ struct Light
     float focalDistance, focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;
     float shadowStart, shadowEnd;   // occluders only count in this range
-    uint pad0;
+    uint shadowCurve;           // PathIntegratorUtil clearRadiusFalloffType
     uint64_t id;                // names the light in shadow links
 };
 
@@ -255,6 +255,8 @@ enum LightFilterFlags
 enum { kCurveSteps = 512 };
 
 // Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
+enum { kFilterDepth = 8 };
+
 struct LightFilter
 {
     uint type;

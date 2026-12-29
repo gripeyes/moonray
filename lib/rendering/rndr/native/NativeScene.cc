@@ -761,9 +761,8 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
     l.shadowColor = toNative(light.getShadowColor());
     l.minShadowDistance = light.getClearRadius();
     l.maxShadowDistance = l.minShadowDistance + light.getClearRadiusFalloffDistance();
-    if (light.getClearRadiusFalloffDistance() > 0.f && light.getClearRadiusInterpolationType() != 0) {
-        refuse("a curved shadow falloff");
-    }
+    l.shadowCurve = light.getClearRadiusInterpolationType();
+    if (l.shadowCurve > 3 && light.getClearRadiusFalloffDistance() > 0.f) refuse("unknown shadow falloff");
     if (!isBlack(light.getShadowColor()) || l.maxShadowDistance > 0.f) l.flags |= native::LIGHT_SAMPLED_ONLY;
     if (!fs.mIntegrator->getEnableShadowing()) l.flags |= native::LIGHT_NO_SHADOW;
     l.id = reinterpret_cast<uint64_t>(object);

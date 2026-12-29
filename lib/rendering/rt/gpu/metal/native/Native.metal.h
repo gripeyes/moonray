@@ -214,7 +214,13 @@ inline float3 shadowScale(const device Light& light, float distance)
     const float t = light.maxShadowDistance > light.minShadowDistance
         ? saturate((distance - light.minShadowDistance) / (light.maxShadowDistance - light.minShadowDistance))
         : (distance > light.minShadowDistance ? 1.f : 0.f);
-    return mix(float3(1.f), float3(light.shadowColor), t);
+    float weight = t;
+    switch (light.shadowCurve) {
+    case 1: weight = t * t; break;
+    case 2: weight = 1.f - (1.f - t) * (1.f - t); break;
+    case 3: weight = t * t * (3.f - 2.f * t); break;
+    }
+    return mix(float3(1.f), float3(light.shadowColor), weight);
 }
 
 inline float powerWeight(float a, float b)
