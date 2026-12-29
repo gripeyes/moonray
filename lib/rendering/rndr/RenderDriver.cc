@@ -545,7 +545,7 @@ initPasses(std::vector<Pass> *passes, unsigned samplesPerPixel, // This is maxim
 
 //-----------------------------------------------------------------------------
 
-RenderDriver::RenderDriver(const TLSInitParams &initParams) :
+RenderDriver::RenderDriver(const TLSInitParams &initParams, bool hostOwnsTbb) :
     mUnalignedW(0),
     mUnalignedH(0),
     mCachedSamplesPerPixel(0),
@@ -611,7 +611,10 @@ RenderDriver::RenderDriver(const TLSInitParams &initParams) :
     tlsInitParams.initTLSTextureSupport = shading::initTexturingSupport;
 
 #   ifdef TBB_ONEAPI
-    mTbbGlobalControl.emplace(oneapi::tbb::global_control::max_allowed_parallelism, tlsInitParams.mDesiredNumTBBThreads);
+    // This limit applies to the whole process, so it must not be set inside a host application.
+    if (!hostOwnsTbb) {
+        mTbbGlobalControl.emplace(oneapi::tbb::global_control::max_allowed_parallelism, tlsInitParams.mDesiredNumTBBThreads);
+    }
 #   else
     // There are 2 task_scheduler_init objects created in this class. Both are
     // essential. This first call sets the number of threads for the frame
@@ -2519,12 +2522,12 @@ RenderDriver::showMultiMachineCheckpointMainLoopInfo() const
 std::shared_ptr<RenderDriver> gRenderDriver;
 
 void
-initRenderDriver(const TLSInitParams &initParams)
+initRenderDriver(const TLSInitParams &initParams, bool hostOwnsTbb)
 {
     // If this assertion triggers it means we've already called initRenderDriver
     // in this application. It should only ever be called once.
     MNRY_ASSERT_REQUIRE(gRenderDriver == nullptr);
-    MOONRAY_THREADSAFE_STATIC_WRITE(gRenderDriver.reset(new RenderDriver(initParams)));
+    MOONRAY_THREADSAFE_STATIC_WRITE(gRenderDriver.reset(new RenderDriver(initParams, hostOwnsTbb)));
 }
 
 void
