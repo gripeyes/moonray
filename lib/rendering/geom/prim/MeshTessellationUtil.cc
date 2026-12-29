@@ -27,8 +27,8 @@ PolyTopologyIdLookup::PolyTopologyIdLookup(const int vertexCount,
             int v0 = indices[indexOffset + v];
             int v1 = indices[indexOffset + (v + 1) % faceVertexCount];
             int64_t edgeKey = getEdgeKey(v0, v1);
-            if (mEdgeIds.find(edgeKey) == mEdgeIds.end()) {
-                mEdgeIds[edgeKey] = mCoarseEdgeCount++;
+            if (mEdgeIds.insert(edgeKey, mCoarseEdgeCount).second) {
+                ++mCoarseEdgeCount;
             }
         }
         indexOffset += faceVertexCount;
@@ -45,6 +45,9 @@ SubdTopologyIdLookup::SubdTopologyIdLookup(const int faceVaryingVertexCount,
     mSplitEdgeCount(0),
     mQuadrangulatedFaceCount(0)
 {
+    // Edges are usually shared by two faces, and each one is split into two
+    mEdgeIds.reserve(noTessellation ? faceVaryingIndices.size() / 2 : faceVaryingIndices.size() * 3 / 2);
+
     // loop through control faces to sort out the coarse edges id lookup
     int indexOffset = 0;
     for (int f = 0; f < mCoarseFaceCount; ++f) {
@@ -53,8 +56,8 @@ SubdTopologyIdLookup::SubdTopologyIdLookup(const int faceVaryingVertexCount,
             int v0 = faceVaryingIndices[indexOffset + v];
             int v1 = faceVaryingIndices[indexOffset + (v + 1) % nFv];
             int64_t edgeKey = getEdgeKey(v0, v1);
-            if (mEdgeIds.find(edgeKey) == mEdgeIds.end()) {
-                mEdgeIds[edgeKey] = mCoarseEdgeCount++;
+            if (mEdgeIds.insert(edgeKey, mCoarseEdgeCount).second) {
+                ++mCoarseEdgeCount;
             }
         }
         indexOffset += nFv;
@@ -96,14 +99,14 @@ SubdTopologyIdLookup::SubdTopologyIdLookup(const int faceVaryingVertexCount,
                     eid0 = getEdgeChildEdge(eid, false);
                     eid1 = getEdgeChildEdge(eid, true);
                 }
-                mEdgeIds[getEdgeKey(vid0, vMidId)] = eid0;
-                mEdgeIds[getEdgeKey(vMidId, vid1)] = eid1;
+                *mEdgeIds.insert(getEdgeKey(vid0, vMidId), eid0).first = eid0;
+                *mEdgeIds.insert(getEdgeKey(vMidId, vid1), eid1).first = eid1;
 
                 if (nFv != sQuadVertexCount) {
                     int vFaceId = getFaceChildVertex(f);
                     int64_t splitEdgeKey = getEdgeKey(vMidId, vFaceId);
-                    if (mEdgeIds.find(splitEdgeKey) == mEdgeIds.end()) {
-                        mEdgeIds[splitEdgeKey] = mSplitEdgeCount++;
+                    if (mEdgeIds.insert(splitEdgeKey, mSplitEdgeCount).second) {
+                        ++mSplitEdgeCount;
                     }
                     mQuadrangulatedFaceCount += nFv;
                 } else {
@@ -126,8 +129,12 @@ SubdTopologyIdLookup::SubdTopologyIdLookup(const int faceVaryingVertexCount,
                          noTessellation)
 {
     // loop through control faces to locate face varying seams
+    // Most vertices and edges have one version. Only the others get a container.
     std::unordered_map<int, std::unordered_set<int>> overlapVertices;
-    std::unordered_map<int64_t, std::unordered_set<int64_t>> overlapEdges;
+    std::unordered_set<int64_t> overlapEdges;
+    std::vector<int> firstVertex;
+    EdgeMap<int64_t> firstEdge;
+    firstEdge.reserve(controlIndices.size() / 2);
     int indexOffset = 0;
     for (int f = 0; f < mCoarseFaceCount; ++f) {
         int nFv = faceVertexCount[f];
@@ -139,29 +146,34 @@ SubdTopologyIdLookup::SubdTopologyIdLookup(const int faceVaryingVertexCount,
             int seamV0 = controlIndices[indexOffset + v];
             int seamV1 = controlIndices[indexOffset + (v + 1) % nFv];
             int64_t seamId = getEdgeKey(seamV0, seamV1);
-            overlapEdges[seamId].insert(edgeKey);
-            overlapVertices[seamV0].insert(v0);
+            if (*firstEdge.insert(seamId, edgeKey).first != edgeKey) {
+                overlapEdges.insert(seamId);
+            }
+            if (static_cast<size_t>(seamV0) >= firstVertex.size()) {
+                firstVertex.resize(std::max<size_t>(seamV0 + 1, 2 * firstVertex.size()), -1);
+            }
+            if (firstVertex[seamV0] < 0) {
+                firstVertex[seamV0] = v0;
+            } else if (firstVertex[seamV0] != v0) {
+                auto& vertices = overlapVertices[seamV0];
+                vertices.insert(firstVertex[seamV0]);
+                vertices.insert(v0);
+            }
         }
         indexOffset += nFv;
     }
 
     for (const auto& vertices : overlapVertices) {
-        if (vertices.second.size() > 1) {
-            auto& overlapVertices = mFaceVaryingSeams.mOverlapVertices[vertices.first];
-            overlapVertices.insert(overlapVertices.begin(),
-                                   vertices.second.begin(),
-                                   vertices.second.end());
-        }
+        mFaceVaryingSeams.mOverlapVertices[vertices.first].assign(vertices.second.begin(),
+                                                                  vertices.second.end());
     }
 
     // in the case that a control edge will be further tessellated,
     // we need to record control edges that overlap each other for
     // stitching after displacement
     if (!noTessellation) {
-        for (const auto& edges : overlapEdges) {
-            if (edges.second.size() > 1) {
-                mFaceVaryingSeams.mOverlapEdges[edges.first].clear();
-            }
+        for (const int64_t seamId : overlapEdges) {
+            mFaceVaryingSeams.mOverlapEdges[seamId].clear();
         }
 
         indexOffset = 0;
