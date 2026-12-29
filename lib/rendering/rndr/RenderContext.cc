@@ -2919,9 +2919,9 @@ namespace {
            default:
                // We don't want to continue, because defaulting to another
                // sampling mode may take much longer than the user expects.
-               Logger::fatal("Using invalid sampling mode ", static_cast<int>(samplingMode));
-               std::exit(EXIT_FAILURE);
-               break;
+               // MoonRay may run inside another program, so never exit here.
+               throw scene_rdl2::except::RuntimeError(scene_rdl2::util::buildString(
+                   "Invalid sampling mode ", static_cast<int>(samplingMode)));
        }
    }
 } // anonymous namespace
