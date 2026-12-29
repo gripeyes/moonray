@@ -212,7 +212,7 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     const uint32_t signature = accelerator.nativeMotion() << 30;
     static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
     const uint32_t full = native::FEATURE_ALL | signature;
-    mWanted = mScene.features() | signature;
+    mWanted = mScene.features() | signature | (mScene.mFrame.analytic ? native::FEATURE_ANALYTIC : 0);
     const bool same = (mFeatures & moving) == signature && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
     if (same) takeMade();
     if (same && mFeatures == mWanted) return true;
@@ -706,7 +706,10 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("reading the scene");
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
-        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys);
+        bool analytic = false;
+        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
+            m.mScene.mFrame.maxPresence != 0, m.mScene.mFrame.motionOutput, analytic);
+        m.mScene.mFrame.analytic = analytic;
         if (!obstacle.empty()) return m.stop(obstacle);
         m.mScene.mFrame.geometryMotion = accelerator.nativeMotion();
         if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;

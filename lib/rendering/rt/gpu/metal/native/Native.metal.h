@@ -69,6 +69,92 @@ inline InstanceTransform instanceAt(const device Frame& frame, uint index, float
     return m;
 }
 
+// Instance overrides, transformed derivatives and sidedness are common to
+// both baked triangle corners and the analytic intersection callbacks.
+template <typename Found>
+inline void finishHit(const device Frame& frame, thread const Found& found, const device HitGroupData& record,
+                      float time, float startWidth, float spread, float3 direction,
+                      float3 dpds, float3 dpdt, thread Hit& hit)
+{
+    hit.shadowEpsilon = -1.f;
+    hit.overrideCount = 0;
+    for (int level = int(found.instance_count) - 2; level >= 0; --level) {
+        const InstanceTransform m = instanceAt(frame, found.user_instance_id[level], time);
+        // CPU getInstanceAttr searches from the innermost instance out.
+        if (hit.shadowEpsilon < 0.f) hit.shadowEpsilon = m.shadowEpsilon;
+        // Ordinary attribute overrides run from child to parent (geom/prim/Util.cc).
+        if (m.firstOverride) hit.overrides[hit.overrideCount++] = m.firstOverride - 1;
+        hit.position = transformPoint(m, hit.position);
+        hit.ng = transformNormal(m, hit.ng);
+        hit.n = normalize(transformNormal(m, hit.n));
+        dpds = transformVector(m, dpds);
+        dpdt = transformVector(m, dpdt);
+    }
+    hit.ng = normalize(hit.ng);
+    hit.dpds = dpds;
+    hit.dpdt = dpdt;
+    hit.wo = -direction;
+    hit.side = dot(cross(hit.n, dpds), dpdt) < 0.f ? -1.f : 1.f;
+    hit.entering = dot(hit.ng, direction) < 0.f;
+    if (!hit.entering) {
+        hit.ng = -hit.ng;
+        hit.n = -hit.n;
+        hit.side = -hit.side;
+    }
+    hit.distance = found.distance;
+    hit.assignment = record.mAssignmentIds[found.primitive_id];
+    const float width = startWidth + spread * hit.distance;
+    hit.footprint = width / sqrt(max(float2(length_squared(dpds), length_squared(dpdt)), 1e-20f));
+}
+
+inline float3 analyticNormal(const device MetalGPUXform& inverse, float3 n)
+{
+    return normalize(float3(inverse.m[0][0], inverse.m[0][1], inverse.m[0][2]) * n.x +
+                     float3(inverse.m[1][0], inverse.m[1][1], inverse.m[1][2]) * n.y +
+                     float3(inverse.m[2][0], inverse.m[2][1], inverse.m[2][2]) * n.z);
+}
+
+template <typename Found>
+inline bool describeAnalytic(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
+                             thread const PerRayData& prd, float time, float width, float spread,
+                             float3 origin, float3 direction, thread Hit& hit)
+{
+    const uint leaf = found.user_instance_id[found.instance_count - 1];
+    if (!prd.hasCustomHit || prd.customLeaf != leaf || prd.customPrimitive != found.primitive_id ||
+        prd.customDistance != found.distance || leaf >= frame.hitGroupCount) return false;
+    const device auto& record = records[leaf];
+    const float3 p = prd.customNormal;
+    float3 ds = 0.f, dt = 0.f;
+    hit = {};
+    hit.mesh = leaf;
+    if (record.mSurface == SURFACE_POINTS) {
+        hit.ng = normalize(p);
+        hit.st = 1.f;
+    } else if (record.mSurface == SURFACE_SPHERE) {
+        const device auto& sphere = record.u.sphere;
+        const float r = sphere.mRadius;
+        const float theta = acos(clamp(p.z / r, -1.f, 1.f));
+        const float start = acos(clamp(sphere.mZMin / r, -1.f, 1.f));
+        const float span = acos(clamp(sphere.mZMax / r, -1.f, 1.f)) - start;
+        hit.st = float2(prd.customUV.x / sphere.mPhiMax, (theta - start) / span);
+        hit.ng = analyticNormal(sphere.mP2L, p);
+        ds = sphere.mL2P.transformVector(float3(-p.y, p.x, 0.f) * sphere.mPhiMax);
+        dt = sphere.mL2P.transformVector(float3(p.z * normalize(p.xy), -r * sin(theta)) * span);
+    } else if (record.mSurface == SURFACE_BOX) {
+        const device auto& box = record.u.box;
+        hit.st = prd.customUV;
+        hit.ng = analyticNormal(box.mP2L, p);
+        ds = box.mL2P.transformVector(p.x != 0.f ? float3(0, box.mHeight, 0) : float3(box.mLength, 0, 0));
+        dt = box.mL2P.transformVector(p.z != 0.f ? float3(0, box.mHeight, 0) : float3(0, 0, box.mWidth));
+    } else return false;
+    if (record.mIsNormalReversed) hit.ng = -hit.ng;
+    hit.n = hit.ng;
+    finishHit(frame, found, record, time, width, spread, direction, ds, dt, hit);
+    hit.position = origin + found.distance * direction;
+    if (record.mSurface == SURFACE_POINTS) hit.footprint = 0.f;
+    return true;
+}
+
 // What a ray hit, from its raw intersection
 template <typename Found>
 inline void describe(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
@@ -129,35 +215,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float area = sb.x * sc.y - sb.y * sc.x;
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
-    hit.shadowEpsilon = -1.f;
-    hit.overrideCount = 0;
-    for (int level = int(found.instance_count) - 2; level >= 0; --level) {
-        const InstanceTransform m = instanceAt(frame, found.user_instance_id[level], time);
-        // CPU getInstanceAttr searches from the innermost instance out.
-        if (hit.shadowEpsilon < 0.f) hit.shadowEpsilon = m.shadowEpsilon;
-        // Ordinary attribute overrides run from child to parent (geom/prim/Util.cc).
-        if (m.firstOverride) hit.overrides[hit.overrideCount++] = m.firstOverride - 1;
-        hit.position = transformPoint(m, hit.position);
-        hit.ng = transformNormal(m, hit.ng);
-        hit.n = normalize(transformNormal(m, hit.n));
-        dpds = transformVector(m, dpds);
-        dpdt = transformVector(m, dpdt);
-    }
-    hit.ng = normalize(hit.ng);
-    hit.dpds = dpds;
-    hit.dpdt = dpdt;
-    hit.wo = -direction;
-    hit.side = dot(cross(hit.n, dpds), dpdt) < 0.f ? -1.f : 1.f;
-    hit.entering = dot(hit.ng, direction) < 0.f;
-    if (!hit.entering) {
-        hit.ng = -hit.ng;
-        hit.n = -hit.n;
-        hit.side = -hit.side;
-    }
-    hit.distance = found.distance;
-    hit.assignment = record.mAssignmentIds[found.primitive_id];
-    const float width = startWidth + spread * hit.distance;
-    hit.footprint = width / sqrt(max(float2(length_squared(dpds), length_squared(dpdt)), 1e-20f));
+    finishHit(frame, found, record, time, startWidth, spread, direction, dpds, dpdt, hit);
 }
 
 // False when the path has to end: nothing hit, or something this renderer
@@ -173,7 +231,11 @@ inline bool findSurface(const device Frame& frame, thread const Trace& tracer, c
     prd.hitGroupCount = frame.hitGroupCount;
     const auto found = tracer.trace(metal::raytracing::ray(origin, direction, nearest, farthest),
                                     kMetalRegularRayMask, false, prd);
-    if (prd.badInstancePath || found.type != intersection_type::triangle || !found.instance_count) return false;
+    if (found.type == intersection_type::none || prd.badInstancePath || !found.instance_count) return false;
+    if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+        return describeAnalytic(frame, found, records, prd, tracer.time, startWidth, spread, origin, direction, hit);
+    }
+    if (found.type != intersection_type::triangle) return false;
     describe(frame, found, records, tracer.time, startWidth, spread, direction, hit);
     return true;
 }

@@ -507,6 +507,7 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         }
         MetalGPUPoints* points = dynamic_cast<MetalGPUPoints*>(prim);
         if (points) {
+            rec.mData.mSurface = SURFACE_POINTS;
             rec.mData.points.mMotionSamplesCount = points->mMotionSamplesCount;
             rec.mData.points.mPoints = points->mPoints.ptr();
             
@@ -515,6 +516,7 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         }
         MetalGPUSphere* sphere = dynamic_cast<MetalGPUSphere*>(prim);
         if (sphere) {
+            rec.mData.mSurface = SURFACE_SPHERE;
             rec.mData.sphere.mL2P = sphere->mL2P;
             rec.mData.sphere.mP2L = sphere->mP2L;
             rec.mData.sphere.mRadius = sphere->mRadius;
@@ -524,6 +526,7 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         }
         MetalGPUBox* box = dynamic_cast<MetalGPUBox*>(prim);
         if (box) {
+            rec.mData.mSurface = SURFACE_BOX;
             rec.mData.box.mL2P = box->mL2P;
             rec.mData.box.mP2L = box->mP2L;
             rec.mData.box.mLength = box->mLength;

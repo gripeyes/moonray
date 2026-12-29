@@ -46,6 +46,8 @@ typedef SBTRecord<MissData> MissRecord;
 // The HitGroupData contains all of the Primitive data needed for Optix to execute the
 // programs on the GPU.
 
+enum CustomSurface : unsigned char { SURFACE_MESH, SURFACE_POINTS, SURFACE_SPHERE, SURFACE_BOX };
+
 struct HitGroupData
 {
     // Properties common to all primitives
@@ -57,6 +59,7 @@ struct HitGroupData
     unsigned mGeomID;
     intptr_t mUserData;
     bool mQuad;
+    CustomSurface mSurface;
     const float3 __gpu_device__ *mMeshVertices;
     uint64_t mMeshVertexKeyStride; // in float3 elements, zero for static meshes
     const unsigned __gpu_device__ *mMeshIndices;

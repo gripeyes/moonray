@@ -223,6 +223,7 @@ public:
 class MetalGPUPoints : public MetalGPUCustomPrimitive
 {
 public:
+    bool mExplicitFrame = false;
     MetalGPUPoints(id<MTLDevice> context) :
         MetalGPUCustomPrimitive(context),
         mPoints(context) {}
