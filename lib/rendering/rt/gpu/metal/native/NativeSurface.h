@@ -21,6 +21,7 @@ namespace native {
 
 constant uint kFeatures [[function_constant(0)]];
 constant bool kSpatialGraph = kFeatures & FEATURE_SPATIAL_GRAPH;
+constant bool kCorrection = kFeatures & FEATURE_COLOR_CORRECTION;
 constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
 constant bool kIridescence = kFeatures & FEATURE_IRIDESCENCE;
@@ -149,6 +150,14 @@ inline float3 mapHueShift(float3 rgb, float shift)
     return top - chroma + chroma * rgbUnit;
 }
 
+inline float3 mapTmiScale(float3 b)
+{
+    const float intensity = exp2(b.b);
+    const float red = (6.f * intensity + 2.f * b.g - 3.f * b.r) / 6.f;
+    const float green = (3.f * intensity - 2.f * b.g) / 3.f;
+    return float3(red, green, red + b.r);
+}
+
 inline float3 mapContrast(float3 value, float3 contrast)
 {
     const float3 c = clamp(contrast, -1.f, 1.f);
@@ -220,12 +229,7 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
     case MAP_GAMMA: return select(a, pow(max(a, 0.f), 1.f / max(b, kMapEpsilon)), a > 0.f);
     case MAP_CONTRAST: return mapContrast(a, b);
     case MAP_HUE: return mapHueShift(a, b.x);
-    case MAP_TMI: {
-        const float intensity = exp2(b.b);
-        const float red = (6.f * intensity + 2.f * b.g - 3.f * b.r) / 6.f;
-        const float green = (3.f * intensity - 2.f * b.g) / 3.f;
-        return a * float3(red, green, red + b.r);
-    }
+    case MAP_TMI: return a * mapTmiScale(b);
     case MAP_ADD: return a + b;
     case MAP_SUBTRACT: return a - b;
     case MAP_MULTIPLY: return a * b;
@@ -1824,6 +1828,43 @@ inline float3 slopeCovariance(const device Frame& frame, const device Tile* tile
                                                  side * (dot(s * t, v) + (s.x * t.y + s.y * t.x) * c));
 }
 
+struct GradedColors
+{
+    float3 emission, albedo, metal, edge, fuzz, transmission, diffuseTransmission, primary, secondary;
+};
+
+inline float3 gradeValue(float3 v, float amount, float hue, float sat, float3 gain)
+{
+    const float3 rgb = mapHueShift(v, hue);
+    const float y = dot(rgb, float3(.212671f, .715160f, .072169f));
+    return max(0.f, mix(v, (y + (rgb - y) * sat) * gain, amount));
+}
+
+// Resolve each bound control once per hit. Moonshine applies outer
+// corrections first and preserves emission above one between passes.
+inline void gradeColors(const device Frame& frame, const device Tile* tiles, thread const GraphContext& ctx,
+                        uint index, thread GradedColors& c)
+{
+    while (index) {
+        const device ColorCorrection& g = frame.corrections[index - 1];
+        index = g.next;
+        const float amount = saturate(average(evaluate(frame, tiles, g.amount, ctx)));
+        if (amount <= kMapEpsilon) continue;
+        const float hue = average(evaluate(frame, tiles, g.hue, ctx));
+        const float sat = max(0.f, average(evaluate(frame, tiles, g.saturation, ctx)));
+        const float3 gain = average(evaluate(frame, tiles, g.gain, ctx)) * mapTmiScale(evaluate(frame, tiles, g.tmi, ctx));
+        c.emission = gradeValue(c.emission, amount, hue, sat, gain);
+        c.albedo = saturate(gradeValue(c.albedo, amount, hue, sat, gain));
+        c.metal = saturate(gradeValue(c.metal, amount, hue, sat, gain));
+        c.edge = saturate(gradeValue(c.edge, amount, hue, sat, gain));
+        c.fuzz = saturate(gradeValue(c.fuzz, amount, hue, sat, gain));
+        c.transmission = saturate(gradeValue(c.transmission, amount, hue, sat, gain));
+        c.diffuseTransmission = saturate(gradeValue(c.diffuseTransmission, amount, hue, sat, gain));
+        c.primary = saturate(gradeValue(c.primary, amount, hue, sat, gain));
+        c.secondary = saturate(gradeValue(c.secondary, amount, hue, sat, gain));
+    }
+}
+
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
                          thread const GraphContext& ctx, float3 smooth, float side, bool entering, float minRoughness,
@@ -1835,6 +1876,18 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     surface.scatter = {};
 #define VALUE(name) evaluate(frame, tiles, material.name, ctx)
 #define AMOUNT(name) saturate(average(VALUE(name)))
+
+    const bool grade = kCorrection && material.correction;
+    GradedColors colors;
+    if (grade) {
+        colors = GradedColors{max(surface.emission, 0.f), saturate(VALUE(albedo)),
+            saturate(VALUE(metallicColor)), saturate(VALUE(metallicEdgeColor)), saturate(VALUE(fuzzColor)),
+            saturate(VALUE(transmissionColor)), kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f),
+            material.iridescenceTarget ? saturate(VALUE(irisPrimary)) : float3(0.f),
+            material.iridescenceTarget ? saturate(VALUE(irisSecondary)) : float3(0.f)};
+        gradeColors(frame, tiles, ctx, material.correction, colors);
+        surface.emission = colors.emission;
+    }
 
     if (kIridescence && material.iridescenceTarget) {
         thread Iridescence& iris = surface.iris;
@@ -1848,8 +1901,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         iris.hsv = material.irisHSV;
         iris.flip = material.hueFlip;
         if (!iris.count) {
-            iris.primary = saturate(VALUE(irisPrimary));
-            iris.secondary = saturate(VALUE(irisSecondary));
+            iris.primary = saturate((grade ? colors.primary : VALUE(irisPrimary)));
+            iris.secondary = saturate((grade ? colors.secondary : VALUE(irisSecondary)));
         }
     }
 
@@ -1912,7 +1965,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         flake.roughness = AMOUNT(fuzzRoughness);
         flake.alpha = max(.001f, square(flake.roughness));
         flake.alphaV = max(0.f, average(VALUE(fuzzDensity)));
-        flake.color = saturate(VALUE(fuzzColor));
+        flake.color = saturate((grade ? colors.fuzz : VALUE(fuzzColor)));
         flake.weight = fuzz;
         flake.under = 1.f;
         const float angle = average(VALUE(fuzzThreadAngle)) * (kPi / 180.f);
@@ -1944,7 +1997,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             Lobe lobe = {};
             lobe.kind = ltc ? LOBE_SHEEN : LOBE_VELVET;
             lobe.normal = surface.fuzzN;
-            lobe.color = saturate(VALUE(fuzzColor));
+            lobe.color = saturate((grade ? colors.fuzz : VALUE(fuzzColor)));
             const float blur = ltc ? given : saturate(.05f + given);
             lobe.roughness = clamp(blur, .05f, 1.f);
             const float co = max(0.f, dot(surface.fuzzN, surface.wo));
@@ -2075,11 +2128,11 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const bool filteredBase = any(variance != float3(0.f));
     const float metal = specular * metallic;
     if (metal > kLightEpsilon) {
-        const float3 metalColor = saturate(VALUE(metallicColor));
+        const float3 metalColor = saturate((grade ? colors.metal : VALUE(metallicColor)));
         const float3 dark = internal > 0.f && (!(flags & MATERIAL_BENDING_COAT) || thin)
             ? mix(float3(1.f), (1.f - internal) / (1.f - metalColor * internal), coat) : float3(1.f);
         const float3 r = min(metalColor * dark, .999f);
-        const float3 edge = clamp(VALUE(metallicEdgeColor) * dark, 0.f, .999f);
+        const float3 edge = clamp((grade ? colors.edge : VALUE(metallicEdgeColor)) * dark, 0.f, .999f);
         const float3 root = sqrt(r);
         const float3 eta = edge * (1.f - r) / (1.f + r) + (1.f - edge) * (1.f + root) / (1.f - root);
         lobe.kind = LOBE_CONDUCTOR;
@@ -2142,7 +2195,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 if (transmitted > kLightEpsilon && surface.count < kMaxLobes) {
                     Lobe glass = lobe;
                     glass.normal = surface.n;
-                    glass.color = saturate(VALUE(transmissionColor));
+                    glass.color = saturate((grade ? colors.transmission : VALUE(transmissionColor)));
                     glass.weight = transmitted * through;
                     glass.ratio = thin ? 1.f : bending;
                     glass.kind = (!filteredBase && blur < kLightEpsilon) || glass.ratio == 1.f ? LOBE_CLEAR : LOBE_GLASS;
@@ -2171,9 +2224,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             if (through < kLightEpsilon) through = 0.f;
         }
 
-        const float3 translucent = kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f);
+        const float3 translucent = grade ? colors.diffuseTransmission :
+            kTranslucent ? saturate(VALUE(translucencyColor)) * AMOUNT(translucency) : float3(0.f);
         const float3 stays = 1.f - (material.flags & MATERIAL_COLOR_TRANSLUCENT ? translucent : float3(maxOf(translucent)));
-        float3 albedo = saturate(VALUE(albedo));
+        float3 albedo = saturate((grade ? colors.albedo : VALUE(albedo)));
         if (internal > 0.f) albedo *= mix(float3(1.f), (1.f - internal) / (1.f - albedo * internal), coat);
         const bool legacy = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK);
         float3 distance = kWalk && walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
