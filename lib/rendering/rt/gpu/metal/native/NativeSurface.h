@@ -660,6 +660,7 @@ constant uint kFacetShift = 8;
 constant bool kPigment = kFeatures & FEATURE_PIGMENT;
 constant bool kFlakes = kFeatures & FEATURE_FLAKES;
 constant bool kFuzz = kFeatures & FEATURE_FUZZ;
+constant bool kLegacyWalk = kFeatures & FEATURE_LEGACY_WALK;
 constant bool kWalk = kFeatures & FEATURE_WALK;
 constant bool kTranslucent = kFeatures & FEATURE_TRANSLUCENCY;
 constant bool kSurfaceExtras = kFeatures & FEATURE_SURFACE_EXTRAS;
@@ -2002,7 +2003,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         const float3 stays = 1.f - (material.flags & MATERIAL_COLOR_TRANSLUCENT ? translucent : float3(maxOf(translucent)));
         float3 albedo = saturate(VALUE(albedo));
         if (internal > 0.f) albedo *= mix(float3(1.f), (1.f - internal) / (1.f - albedo * internal), coat);
-        const float3 distance = kWalk && walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
+        const bool legacy = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK);
+        float3 distance = kWalk && walks && (material.flags & MATERIAL_WALK) ? VALUE(scatterDistance) : float3(0.f);
+        if (legacy) distance = saturate(distance) * max(0.f, average(VALUE(walkDensity)));
         lobe = {};
         lobe.normal = surface.n;
         lobe.weight = through;
@@ -2011,9 +2014,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         if (kSurfaceExtras && dielectricFilm) lobe.weight *= filmUnder;
         if (kWalk && through > 0.f && any(distance != 0.f)) {
             thread Scatter& scatter = surface.scatter;
-            scatter.weight = through * walkUnder * stays;
+            scatter.weight = through * walkUnder * (legacy ? float3(1.f) : stays);
             if (kSurfaceExtras && dielectricFilm) scatter.weight *= filmWalkUnder;
-            scatter.color = albedo;
+            scatter.color = legacy ? albedo * stays : albedo;
             scatter.distance = distance;
         } else if (through > 0.f && maxOf(albedo * stays) > 0.f && surface.count < kMaxLobes) {
             lobe.kind = eon ? LOBE_EON : LOBE_LAMBERT;
