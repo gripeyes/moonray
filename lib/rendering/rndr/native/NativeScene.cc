@@ -1920,19 +1920,36 @@ NativeScene::addLayers(const FrameState& fs)
                 if (ro->getResult() != rdl2::RenderOutput::RESULT_MATERIAL_AOV) continue;
                 if (ro->getMaterialAovSecondaryRays()) refuse("secondary material outputs");
             }
-            bool matched = false;
+            const auto matches = [&](const char* name) {
+                return fs.mMaterialAovs->findEntry(name, AOV_SCHEMA_ID_UNKNOWN) == entry.id();
+            };
+            bool matched = true;
+            if (matches("emission")) layer.source = native::LAYER_EMISSION;
+            else if (matches("SS.color")) layer.source = native::LAYER_SS_COLOR;
+            else if (matches("SS.normal")) layer.source = native::LAYER_SS_NORMAL;
+            else if (matches("SS.radius") || matches("radius")) layer.source = native::LAYER_SS_RADIUS;
+            else if (matches("SS.matte")) layer.source = native::LAYER_SS_MATTE;
+            else matched = false;
             for (const std::string prefix : {"RD.", "TD.", "D.", "RG.", "TG.", "G.", "RM.", "TM.", "M."}) {
-                const bool albedo = fs.mMaterialAovs->findEntry(prefix + "albedo", AOV_SCHEMA_ID_UNKNOWN) == entry.id();
+                if (matched) break;
+                const auto property = [&](const char* name) {
+                    return fs.mMaterialAovs->findEntry(prefix + name, AOV_SCHEMA_ID_UNKNOWN) == entry.id();
+                };
                 const char selector = prefix[prefix.size() - 2];
-                if (!albedo && (selector != 'D' ||
-                    fs.mMaterialAovs->findEntry(prefix + "color", AOV_SCHEMA_ID_UNKNOWN) != entry.id())) continue;
-                layer.source = albedo ? native::LAYER_ALBEDO : native::LAYER_DIFFUSE_COLOR;
+                if (property("albedo")) layer.source = native::LAYER_ALBEDO;
+                else if (property("color")) layer.source = native::LAYER_LOBE_COLOR;
+                else if (property("matte")) layer.source = native::LAYER_LOBE_MATTE;
+                else if (property("normal")) layer.source = native::LAYER_LOBE_NORMAL;
+                else if (selector != 'D' && property("roughness")) layer.source = native::LAYER_LOBE_ROUGHNESS;
+                else continue;
                 layer.attribute = prefix[0] == 'R' ? 1u : prefix[0] == 'T' ? 2u : 3u;
                 layer.attribute |= selector == 'D' ? 4u : selector == 'G' ? 8u : 16u;
                 matched = true;
                 break;
             }
-            if (!matched || layer.channels != 3 || layer.filter != native::FILTER_SUM)
+            const bool matte = layer.source == native::LAYER_LOBE_MATTE || layer.source == native::LAYER_SS_MATTE;
+            const unsigned channels = matte ? 1u : layer.source == native::LAYER_LOBE_ROUGHNESS ? 2u : 3u;
+            if (!matched || layer.channels != channels || layer.filter != native::FILTER_SUM)
                 refuse("unsupported material output expression or filter");
         } else if (type == AOV_TYPE_LIGHT_AOV) {
             layer.source = native::LAYER_LIGHT_PATH;
@@ -2205,7 +2222,7 @@ NativeScene::features() const
     };
     uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
     for (const auto& layer : mLayers) {
-        if (layer.source == native::LAYER_ALBEDO || layer.source == native::LAYER_DIFFUSE_COLOR)
+        if (layer.source >= native::LAYER_ALBEDO && layer.source <= native::LAYER_SS_MATTE)
             features |= native::FEATURE_MATERIAL_AOV;
     }
     for (const auto& stack : mPhysicalLayers) {

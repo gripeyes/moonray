@@ -484,8 +484,23 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         const bool mirror = !structured(lobe) && lobe.roughness < kLightEpsilon;
         if (!(layer.attribute & (lobe.diffuse() ? 4u : mirror ? 16u : 8u))) continue;
         ++count;
-        if (layer.source == LAYER_DIFFUSE_COLOR) {
-            value += lobe.color;
+        if (layer.source == LAYER_LOBE_MATTE) return 1.f;
+        if (layer.source == LAYER_LOBE_NORMAL) {
+            value += lobe.normal;
+            continue;
+        }
+        if (layer.source == LAYER_LOBE_ROUGHNESS) {
+            const bool anisotropic = !lobe.transmits() && (lobe.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL));
+            value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
+            continue;
+        }
+        if (layer.source == LAYER_LOBE_COLOR) {
+            // BsdfLobe::getProperty uses scale and normal-incidence Fresnel.
+            // Lambert and velvet instead expose their intrinsic color.
+            if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN) value += lobe.color;
+            else if (structured(lobe)) value += lobe.weight;
+            else value += lobe.weight * (lobe.transmits() ? glassFresnelTransmission(lobe, 1.f)
+                                                          : lobeFresnel(lobe, 1.f));
             continue;
         }
         bool trapped = false;
@@ -500,7 +515,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
         if (pdf > 0.f && all(isfinite(f / pdf))) value += f / pdf;
     }
-    return layer.source == LAYER_ALBEDO && count ? value / float(count) : value;
+    return layer.source != LAYER_LOBE_COLOR && count ? value / float(count) : value;
 }
 
 inline float3 cameraLocal(const device Frame& frame, float3 v)
@@ -532,8 +547,11 @@ inline float2 screenPoint(const device Frame& frame, float3 p, float t)
            dot(v, float4(r[8], r[9], r[10], r[11]));
 }
 
+inline float3 subsurfaceColor(const device Material& material, thread const Scatter& scatter);
+
 inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
-                        thread const Hit& hit, thread const Surface& surface, float time, uint sample, uint seed)
+                        thread const Hit& hit, thread const Surface& surface, const device Material& material,
+                        float time, uint sample, uint seed)
 {
     const bool closest = hit.distance < pixel.depth;
     for (uint i = 0; i < frame.layerCount; ++i) {
@@ -562,7 +580,22 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
                         screenPoint(frame, hit.position - dp, time - .01f)) / (.02f * frame.shutterDuration), 0.f);
             break;
         }
-        case LAYER_DIFFUSE_COLOR:
+        case LAYER_EMISSION: v = surface.emission; break;
+        case LAYER_SS_MATTE: v = float(surface.scatter.pick > 0.f); break;
+        case LAYER_SS_NORMAL: if (surface.scatter.pick > 0.f) v = surface.n; break;
+        case LAYER_SS_COLOR:
+            if (surface.scatter.pick > 0.f) v = subsurfaceColor(material, surface.scatter);
+            break;
+        case LAYER_SS_RADIUS:
+            if (surface.scatter.pick > 0.f) {
+                v = surface.scatter.distance;
+                if (material.flags & MATERIAL_LEGACY_WALK) v = max(3e-5f, v * (material.diffusion ? 1.f : .3333f));
+            }
+            break;
+        case LAYER_LOBE_MATTE:
+        case LAYER_LOBE_COLOR:
+        case LAYER_LOBE_NORMAL:
+        case LAYER_LOBE_ROUGHNESS:
         case LAYER_ALBEDO:
             if (kMaterialAovs) v = materialOutput(frame, surface, layer, sample, seed);
             break;
@@ -603,6 +636,12 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
 
 namespace moonray {
 namespace native {
+
+inline float3 subsurfaceColor(const device Material& material, thread const Scatter& scatter)
+{
+    if (kDiffusion && material.diffusion == 2) return diffusionProfile(true, scatter.color, scatter.distance).albedo;
+    return material.flags & MATERIAL_LEGACY_WALK ? max(.001f, scatter.color) : scatter.color;
+}
 
 // Returns true when the path goes on
 template <typename Trace>
@@ -766,7 +805,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (camera) {
             path.flags |= PATH_ALPHA;
             if (path.sample % frame.splits == 0) {
-                addToLayers(frame, pixel, layers, hit, surface, path.time, path.sample / frame.splits,
+                addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits,
                             mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
                 if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
             }
