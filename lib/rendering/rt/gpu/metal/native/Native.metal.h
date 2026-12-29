@@ -639,6 +639,19 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         path.distance += hit.distance;
         path.width += path.spread * hit.distance;
         path.shadowReceiver = hit.assignment;
+        if (material.flags & MATERIAL_WALK_INTERIOR) {
+            walk->interiorColor = evaluate(frame, tiles, material.walkColor, hit.st, hit.footprint);
+            const float rho = average(evaluate(frame, tiles, material.walkDensity, hit.st, hit.footprint));
+            walk->density = isfinite(rho) ? saturate(rho) : 0.f;
+            if (material.fiberRoughness > 0.f) {
+                const float3 axis = evaluate(frame, tiles, material.fiberDirection, hit.st, hit.footprint);
+                const device float* t = frame.curves + assignment->fiberTransform;
+                const float3 v = axis.x * float3(t[0], t[1], t[2]) + axis.y * float3(t[3], t[4], t[5])
+                               + axis.z * float3(t[6], t[7], t[8]);
+                const float len = length(v);
+                walk->fiber = isfinite(len) && len > 1e-12f ? v / len : float3(0.f, 1.f, 0.f);
+            }
+        }
         walk->color = surface.scatter.color;
         walk->distance = surface.scatter.distance;
         walk->normal = hit.n;

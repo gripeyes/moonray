@@ -102,7 +102,8 @@ enum MaterialFlags
     MATERIAL_FUZZ_NORMAL    = 1 << 19,
     MATERIAL_OPACITY        = 1 << 20,  // transmission holds its opposite
     MATERIAL_POROUS         = 1 << 21,  // with MATERIAL_EON, whose layering it shares
-    MATERIAL_DIRECTIONAL_NORMAL = 1 << 22
+    MATERIAL_DIRECTIONAL_NORMAL = 1 << 22,
+    MATERIAL_WALK_INTERIOR = 1 << 23
 };
 
 enum {
@@ -148,6 +149,8 @@ struct Material
     float coatIor;
     uint flags;
     float glassIor;             // for refraction
+    Slot walkColor, walkDensity, fiberDirection;
+    float fiberRoughness, fiberExtinction;
     float walkAnisotropy;
     float walkExitIor;
     float walkExitRoughness;
@@ -326,6 +329,7 @@ struct Assignment
 {
     int material;               // -1 is not renderable
     uint firstLight, lightCount;
+    uint fiberTransform;        // three basis vectors in curves when fibers are enabled
     uint filtered;              // the light list is followed by one chain of filters per light
 };
 
@@ -480,7 +484,9 @@ struct Walk
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
     float shadowEpsilon;
-    uint pad0, pad1, pad2;
+    NativeVec3 interiorColor;
+    NativeVec3 fiber;
+    float density;
 };
 
 struct Pixel

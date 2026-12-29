@@ -21,6 +21,7 @@
 #include <moonray/rendering/pbr/sampler/PixelFilter.h>
 #include <moonray/rendering/shading/Intersection.h>
 #include <moonray/rendering/shading/Ior.h>
+#include <moonray/rendering/shading/WalkInterior.h>
 #include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/shading/bsdf/FilmOptics.h>
 #include <moonray/rendering/shading/bsdf/Fresnel.h>
@@ -433,15 +434,16 @@ NativeScene::addColorCorrection(const MaterialReader& read, const std::string& t
 int
 NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
 {
-    const auto known = mTextureIndices.find(map);
-    if (known != mTextureIndices.end()) return known->second;
-
+    // Validate the consumer before sharing an upload. NormalVarianceMap's
+    // cached raw moments are not a sampled RGB texture.
     const std::string& type = map->getSceneClass().getName();
-    if (type == "UsdUVTexture") return addUsdTexture(map);
-    if (type != (normal ? "ImageNormalMap" : "ImageMap")) {
+    if (type != "UsdUVTexture" && type != (normal ? "ImageNormalMap" : "ImageMap")) {
         refuse(type);
         return -1;
     }
+    const auto known = mTextureIndices.find(map);
+    if (known != mTextureIndices.end()) return known->second;
+    if (type == "UsdUVTexture") return addUsdTexture(map);
 
     MaterialReader read(*this, map);
     for (const char* name : { "mip_bias", "offset", "scale", "input_texture_coordinates" }) read.requireUnbound(name);
@@ -997,12 +999,26 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     m.walkAnisotropy = read.get<rdl2::Float>("walk_anisotropy", 0.f);
                     m.walkExitIor = clamp(read.get<rdl2::Float>("walk_exit_ior", 1.f), 1.f, 2.5f);
                     m.walkExitRoughness = saturate(read.get<rdl2::Float>("walk_exit_roughness", 0.f));
-                    read.requireUnbound("walk_interior_color");
-                    read.requireUnbound("walk_interior_density");
-                    read.requireOff("walk_fibers", "fibers below the surface");
-                    if (read.get<rdl2::Rgb>("walk_interior_color", sWhite) != sWhite ||
+                    // The current map program depends only on st and its footprint.
+                    // Both belong to the copied entry intersection in WalkInterior.
+                    const bool fibers = read.get<rdl2::Float>("walk_fibers", 0.f) > 0.f;
+                    if (fibers || read.binding("walk_interior_color") || read.binding("walk_interior_density") ||
+                        read.get<rdl2::Rgb>("walk_interior_color", sWhite) != sWhite ||
                         read.get<rdl2::Float>("walk_interior_density", 1.f) != 1.f) {
-                        refuse("a varying inside of a random walk");
+                        m.flags |= native::MATERIAL_WALK_INTERIOR;
+                        m.walkColor = read.color("walk_interior_color", sWhite);
+                        m.walkDensity = read.scalar("walk_interior_density", 1.f);
+                    }
+                    shading::WalkInterior interior;
+                    interior.mFibers = saturate(read.get<rdl2::Float>("walk_fibers", 0.f));
+                    if (interior.hasFibers()) {
+                        m.flags |= native::MATERIAL_WALK_INTERIOR;
+                        m.walkAnisotropy = 0.f;
+                        m.fiberRoughness = max(1.f - interior.mFibers, .05f);
+                        m.fiberExtinction = interior.fiberExtinction();
+                        const auto* axis = read.binding("walk_fiber_direction");
+                        m.fiberDirection = axis ? mapSlot(axis, sWhite) : native::Slot{
+                            toNative(read.get<rdl2::Vec3f>("walk_fiber_direction", Vec3f(0.f, 1.f, 0.f))), -1};
                     }
                     if (read.get<rdl2::Bool>("resolve_self_intersections", true)) {
                         m.flags |= native::MATERIAL_WALK_OVERLAPS;
@@ -1270,6 +1286,15 @@ NativeScene::addAssignments(const FrameState& fs)
         }
         if (part.first) {
             assignment.material = addMaterial(layer.lookupMaterial(id));
+            if (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f) {
+                // Same object-to-render vector transform as shading::Xform.
+                assignment.fiberTransform = mCurves.size();
+                const auto xform = part.first->getRender2Object().inverse();
+                for (const Vec3f& axis : {Vec3f(1,0,0), Vec3f(0,1,0), Vec3f(0,0,1)}) {
+                    const Vec3f v = transformVector(xform, axis);
+                    mCurves.insert(mCurves.end(), {v.x, v.y, v.z});
+                }
+            }
             if (layer.lookupVolumeShader(id)) refuse("volumes");
         }
         mAssignments.push_back(assignment);
