@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include "NativeFrustumGrid.h"
+
 #include <openvdb/openvdb.h>
 #include <cstring>
 #include <vector>
@@ -24,7 +26,7 @@ inline float red(float f) { return f; }
 inline float red(const openvdb::Vec3f& v) { return v.x(); }
 
 template<class Grid, class Project>
-bool pack(const Grid& grid, std::vector<float>& data, Project project)
+bool pack(const Grid& grid, std::vector<float>& data, Project project, bool preciseFrustum = false)
 {
     constexpr size_t limit = 67108864; // existing 256 MiB native filter buffer budget
     const auto& tree = grid.tree();
@@ -45,33 +47,46 @@ bool pack(const Grid& grid, std::vector<float>& data, Project project)
     uint32_t capacity = 1;
     while (capacity < 2 * entries) capacity *= 2;
     const size_t start = data.size();
-    const size_t hash = start + 20;
-    const size_t end = hash + size_t(capacity) * 5 + leaves * 512;
-    if (end > limit) return false;
     const auto map = grid.transform().baseMap();
     const auto* frustum = dynamic_cast<const openvdb::math::NonlinearFrustumMap*>(map.get());
     if (!map->isLinear() && !frustum) return false;
+    std::array<double, 18> coefficients;
+    const bool precise = preciseFrustum && frustum && compensatedFrustum(*frustum, coefficients);
+    const size_t hash = start + (precise ? 38 : 20);
+    const size_t end = hash + size_t(capacity) * 5 + leaves * 512;
+    if (end > limit) return false;
     data.resize(end, 0.f);
-    auto inverse = [&](openvdb::Vec3d p) {
-        return frustum ? frustum->secondMap().applyInverseMap(p) : map->applyInverseMap(p);
-    };
-    const auto origin = inverse(openvdb::Vec3d(0.));
-    for (int i = 0; i != 3; ++i) {
-        openvdb::Vec3d e(0.);
-        e[i] = 1.;
-        const auto axis = inverse(e) - origin;
-        for (int j = 0; j != 3; ++j) data[start + 4*j + i] = float(axis[j]);
-        data[start + 4*i + 3] = float(origin[i]);
-    }
-    if (frustum) {
-        const auto& box = frustum->getBBox();
-        const auto extent = box.max() - box.min();
-        data[start + 12] = float(extent.x());
-        data[start + 13] = float(frustum->getGamma());
-        data[start + 14] = float(extent.z() / frustum->getDepth());
-        data[start + 15] = float(box.min().x() + .5 * extent.x());
-        data[start + 16] = float(box.min().y() + .5 * extent.y());
-        data[start + 17] = float(box.min().z());
+    if (precise) {
+        for (size_t i = 0; i < coefficients.size(); ++i) {
+            const float high = float(coefficients[i]);
+            data[start + i] = high;
+            data[start + 20 + i] = float(coefficients[i] - double(high));
+        }
+        // The legacy frustum slot is positive. Its negative sign marks
+        // the extended header without changing the affine record layout.
+        data[start + 12] = -data[start + 12];
+    } else {
+        auto inverse = [&](openvdb::Vec3d p) {
+            return frustum ? frustum->secondMap().applyInverseMap(p) : map->applyInverseMap(p);
+        };
+        const auto origin = inverse(openvdb::Vec3d(0.));
+        for (int i = 0; i != 3; ++i) {
+            openvdb::Vec3d e(0.);
+            e[i] = 1.;
+            const auto axis = inverse(e) - origin;
+            for (int j = 0; j != 3; ++j) data[start + 4*j + i] = float(axis[j]);
+            data[start + 4*i + 3] = float(origin[i]);
+        }
+        if (frustum) {
+            const auto& box = frustum->getBBox();
+            const auto extent = box.max() - box.min();
+            data[start + 12] = float(extent.x());
+            data[start + 13] = float(frustum->getGamma());
+            data[start + 14] = float(extent.z() / frustum->getDepth());
+            data[start + 15] = float(box.min().x() + .5 * extent.x());
+            data[start + 16] = float(box.min().y() + .5 * extent.y());
+            data[start + 17] = float(box.min().z());
+        }
     }
     data[start + 18] = background;
     data[start + 19] = bits(capacity - 1);
