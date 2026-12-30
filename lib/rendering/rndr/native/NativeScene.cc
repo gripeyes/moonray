@@ -2948,10 +2948,25 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     struct Run { uint32_t mesh, first, last; };
     constexpr uint32_t runLength = 4096;
     std::vector<Run> runs;
+    // A primvar may be animated even when the vertex buffer has one key.
+    std::vector<bool> keyed(meshes.size());
     uint64_t corners = 0;
     for (uint32_t i = 0; i < meshes.size(); ++i) {
         const auto* user = static_cast<const geom::internal::BVHUserData*>(meshes[i].mUserData);
         if (!user) continue;
+        keyed[i] = meshes[i].mKeyStride != 0;
+        if (!keyed[i] && floats && !meshes[i].mOldCorners) {
+            const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
+            const auto* attrs = source ? source->getAttributes() : nullptr;
+            if (attrs && attrs->getMaxTimeSampleCount() > 1) {
+                for (int key : mAttributeKeys) {
+                    if (attrs->isSupported(shading::AttributeKey(key)) && attrs->getTimeSampleCount(key) > 1) {
+                        keyed[i] = true;
+                        break;
+                    }
+                }
+            }
+        }
         if (user->mPrimitive->hasAutobump()) {
             const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
             if (!source || source->getIsReference() || source->autobumpKeyCount() > 2) {
@@ -3000,7 +3015,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     std::atomic<bool> stopped{false};
     std::atomic<bool> discreteMotion{false};
     std::vector<std::atomic<bool>> animated(meshes.size());
-    std::vector<float> lastValues(std::any_of(meshes.begin(), meshes.end(), [](const auto& mesh) { return mesh.mKeyStride != 0; })
+    std::vector<float> lastValues(std::find(keyed.begin(), keyed.end(), true) != keyed.end()
                                       ? meshes.size() * floats : 0);
     std::vector<std::atomic<bool>> varies(meshes.size());
     std::vector<float> firstValues(meshes.size() * floats);
@@ -3059,7 +3074,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                         readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &firstValues[i * floats + offsets[k]]);
                     }
                 });
-                if (meshes[i].mKeyStride) {
+                if (keyed[i]) {
                     visit(states[0], meshes[i], t, 0, [&](const shading::Intersection& isect, const Vec3f&) {
                         for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
                             readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &lastValues[i * floats + offsets[k]]);
@@ -3079,10 +3094,10 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
             for (int c = 0; c < 3; ++c, ++out) {
                 *out = native::Corner{};
                 if (mesh.mAssignments[t] < 0) continue;
-                if (mesh.mKeyStride) {
+                if (keyed[r.mesh]) {
                     visit(tls, mesh, t, c, [&](const shading::Intersection& isect, const Vec3f& ng) {
                         const Vec3f n = isect.isEntering() || isZero(ng) ? isect.getN() : -isect.getN();
-                        out[3ull * mesh.mTriangles] = {packNormal(n), isect.getSt().x, isect.getSt().y};
+                        if (mesh.mKeyStride) out[3ull * mesh.mTriangles] = {packNormal(n), isect.getSt().x, isect.getSt().y};
                         for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
                             readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &values[offsets[k]]);
                         }
@@ -3092,7 +3107,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                     // A collapsed triangle has no side
                     const Vec3f n = isect.isEntering() || isZero(ng) ? isect.getN() : -isect.getN();
                     *out = {packNormal(n), isect.getSt().x, isect.getSt().y};
-                    if (mesh.mKeyStride && floats) {
+                    if (keyed[r.mesh] && floats) {
                         for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
                             float open[3];
                             readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, open);
@@ -3106,7 +3121,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                         }
                     }
                     if (!floats || varies[r.mesh].load(std::memory_order_relaxed)) return;
-                    if (mesh.mKeyStride && memcmp(values.data(), &lastValues[r.mesh * floats], floats * sizeof(float))) {
+                    if (keyed[r.mesh] && memcmp(values.data(), &lastValues[r.mesh * floats], floats * sizeof(float))) {
                         varies[r.mesh].store(true, std::memory_order_relaxed);
                         return;
                     }

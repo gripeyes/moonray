@@ -6,6 +6,8 @@
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
 #include <moonray/rendering/pbr/core/Aov.h>
+#include <moonray/rendering/pbr/core/Scene.h>
+#include <moonray/rendering/pbr/camera/Camera.h>
 #include <moonray/rendering/pbr/core/Cryptomatte.h>
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/integrator/WalkAlbedo.h>
@@ -105,6 +107,7 @@ struct NativeRenderer::Impl
     };
     std::shared_ptr<Making> mMaking;
     uint64_t mGeneration = 0;
+    bool mAttributeMotion = false;
     std::vector<int> mBakedAttributes;
     std::vector<float> mBakedMissing;
     struct BakedMesh
@@ -612,7 +615,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
             baked.push_back({serial, mesh.structure, assignments, mesh.triangles, input.mQuad, {}});
             records.push_back(mesh.record);
             for (const BakedMesh& old : mBakedMeshes) {
-                if (!sameAttributes || old.serial != serial || old.structure != mesh.structure ||
+                if (old.mesh.attributeStep || !sameAttributes || old.serial != serial || old.structure != mesh.structure ||
                     old.assignments != assignments || old.triangles != mesh.triangles || old.quad != input.mQuad) continue;
                 input.mOldCorners = static_cast<const native::Corner*>([mCorners.get() contents]) + old.mesh.firstCorner;
                 input.mOldAttributes = static_cast<const float*>([mAttributes.get() contents]) + old.mesh.firstAttribute;
@@ -635,6 +638,8 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
         !upload(mAttributes, mScene.mAttributes) || !upload(mInstances, instances)) return false;
     for (size_t i = 0; i < baked.size(); ++i) baked[i].mesh = mScene.mMeshes[records[i]];
+    mAttributeMotion = std::any_of(mScene.mMeshes.begin(), mScene.mMeshes.end(),
+                                  [](const native::Mesh& mesh) { return mesh.attributeStep != 0; });
     mBakedMeshes.swap(baked);
     // Shared memory: the GPU has its copy
     std::vector<native::Corner>().swap(mScene.mCorners);
@@ -717,6 +722,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         if (!m.loadTextures(cancelled)) return false;
         step("images");
         if (!m.prepareGeometry(fs, accelerator, cancelled)) return false;
+        if (m.mAttributeMotion && fs.mScene->getCamera()->getMotionBlur()) m.mScene.mFrame.geometryMotion = 1;
         step("meshes");
         m.loadLightImages();
         step("light images");
