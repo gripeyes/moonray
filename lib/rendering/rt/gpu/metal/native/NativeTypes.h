@@ -41,7 +41,8 @@ enum MapFlags
     MAP_NOISE_SMOOTH = 1 << 7,
     MAP_VECTOR2 = 1 << 8,
     MAP_DWA_HSV = MAP_NOISE_RGB,
-    MAP_DWA_HSL = MAP_NOISE_INVERT
+    MAP_DWA_HSL = MAP_NOISE_INVERT,
+    MAP_TRIPLANAR_HEX = MAP_NOISE_RGB
 };
 
 enum MapOperation : uint
@@ -65,7 +66,8 @@ enum MapOperation : uint
     MAP_MX_BURN, MAP_MX_DODGE,
     MAP_MX_ATAN2, MAP_MX_SAFEPOWER, MAP_MX_DISTANCE, MAP_MX_REFLECT,
     MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE,
-    MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT, MAP_SWITCH_DISPLACEMENT
+    MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT, MAP_SWITCH_DISPLACEMENT,
+    MAP_TRIPLANAR
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -115,6 +117,17 @@ struct MapInstruction
     MapOperation operation;
     int lowerInput, upperInput; // optional bound blend thresholds
 };
+
+// ProjectTriplanarMap_v2 uses two row-major affine matrices and one 2D
+// affine transform per texture in Frame::curves.
+enum MapTriplanarSource { TRIPLANAR_SURFACE = 0, TRIPLANAR_EXPLICIT = 2 };
+enum MapTriplanarParameter
+{
+    TRIPLANAR_POINT = 0, TRIPLANAR_NORMAL = 12, TRIPLANAR_BLEND_POWER = 21,
+    TRIPLANAR_HEX_ROTATION, TRIPLANAR_HEX_OFFSET, TRIPLANAR_HEX_FALLOFF,
+    TRIPLANAR_FATAL_COLOR, TRIPLANAR_FIRST_FACE = TRIPLANAR_FATAL_COLOR + 3
+};
+enum { TRIPLANAR_FACE_TEXTURE = 6, TRIPLANAR_FACE_SIZE };
 
 // What the materials of a scene use. The GPU program leaves the rest out.
 enum Features
@@ -353,7 +366,8 @@ enum TextureFlags
     TEXTURE_CHANNEL_SHIFT = 8,
     TEXTURE_USD_WRAP = 1 << 10,
     TEXTURE_S_SHIFT = 11,
-    TEXTURE_T_SHIFT = 13
+    TEXTURE_T_SHIFT = 13,
+    TEXTURE_POST_FILTER_GAMMA = 1 << 15
 };
 
 enum LightType { LIGHT_RECT, LIGHT_DISK, LIGHT_SPHERE, LIGHT_DISTANT, LIGHT_ENV, LIGHT_SPOT, LIGHT_CYLINDER, LIGHT_MESH };

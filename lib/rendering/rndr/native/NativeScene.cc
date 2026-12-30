@@ -33,6 +33,7 @@
 
 #include <scene_rdl2/scene/rdl2/RenderOutput.h>
 #include <scene_rdl2/scene/rdl2/rdl2.h>
+#include <scene_rdl2/render/util/Random.h>
 
 #include <tbb/parallel_for.h>
 #include <tbb/task_arena.h>
@@ -238,6 +239,12 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_LEAF:
     case MAP_STATE: return;
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
+    case MAP_TRIPLANAR:
+        if (op.lowerInput == TRIPLANAR_EXPLICIT) {
+            visit(op.colorA);
+            visit(op.colorB);
+        }
+        return;
     case MAP_PRIMVAR:
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
@@ -357,7 +364,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
-        type != "BlendMap" && type != "OpMap" && !isColorCorrection(type) &&
+        type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
     const auto known = mMapPrograms.find(map);
@@ -910,6 +917,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 }
                 if (invert) std::swap(op.colorA, op.colorB);
             }
+        } else if (type == "ProjectTriplanarMap_v2") {
+            return addTriplanarMap(map, op, depth, program);
         } else if (type == "ImageMap") {
             MaterialReader read(*this, map);
             const int source = read.get<rdl2::Int>("texture_coordinates", 0);
@@ -1042,6 +1051,192 @@ NativeScene::addColorCorrection(const MaterialReader& read, const std::string& t
         finish.thresholdMax = read.get<rdl2::Float>("clamp_max", 1.f);
     }
     return appendMapInstruction(program, finish);
+}
+
+int
+NativeScene::addTriplanarMap(const rdl2::SceneObject* map, native::MapInstruction op,
+                             unsigned depth, std::vector<native::MapInstruction>& program)
+{
+    using namespace native;
+    MaterialReader read(*this, map);
+    const int source = read.get<rdl2::Int>("input_position_source", TRIPLANAR_SURFACE);
+    if (source != TRIPLANAR_SURFACE && source != TRIPLANAR_EXPLICIT) {
+        refuse("ProjectTriplanarMap_v2 reference position and normal");
+        return -1;
+    }
+
+    // The DSO's projector object uses the begin transform even for a blurred node.
+    Mat4d projector(one);
+    const int mode = read.get<rdl2::Int>("projection_mode", 0);
+    if (mode == 0) {
+        const auto* object = read.get<rdl2::SceneObject*>("projector", nullptr);
+        const auto* node = object ? object->asA<rdl2::Node>() : nullptr;
+        if (!node) {
+            refuse("ProjectTriplanarMap_v2 needs a projector node");
+            return -1;
+        }
+        projector = node->get(rdl2::Node::sNodeXformKey);
+    } else if (mode == 1) {
+        projector = read.get<rdl2::Mat4d>("projection_matrix", Mat4d(one));
+    } else if (mode == 2) {
+        static constexpr int permutations[6][3] = {
+            {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
+        };
+        const int trs = read.get<rdl2::Int>("TRS_order", 0);
+        const int order = read.get<rdl2::Int>("rotation_order", 0);
+        if (trs < 0 || trs >= 6 || order < 0 || order >= 6) {
+            refuse("an unknown ProjectTriplanarMap_v2 transform order");
+            return -1;
+        }
+        // ProjectionUtil first narrows these three attributes to float.
+        const Vec3f angles(read.get<rdl2::Vec3d>("rotate", Vec3d(zero)));
+        const Vec3f scale(read.get<rdl2::Vec3d>("scale", Vec3d(one)));
+        const Vec3f move(read.get<rdl2::Vec3d>("translate", Vec3d(zero)));
+        Xform3d rotation(one);
+        for (const int axis : permutations[order]) {
+            Vec3d direction(zero);
+            direction[axis] = 1.0;
+            rotation *= Xform3d::rotate(direction, deg2rad(angles[axis]));
+        }
+        const Xform3d components[3] = {
+            Xform3d::scale(Vec3d(scale)), rotation, Xform3d::translate(Vec3d(move))
+        };
+        Xform3d transform(one);
+        for (const int component : permutations[trs]) transform *= components[component];
+        projector = Mat4d(transform);
+    } else {
+        refuse("an unknown ProjectTriplanarMap_v2 projection mode");
+        return -1;
+    }
+
+    if (projector[0].w != 0.0 || projector[1].w != 0.0 || projector[2].w != 0.0 ||
+        projector[3].w != 1.0 || projector.det() == 0.0) {
+        refuse("a noninvertible or nonaffine ProjectTriplanarMap_v2 projector");
+        return -1;
+    }
+
+    const auto* context = map->getSceneClass().getSceneContext();
+    Mat4d sourceToWorld(one);
+    if (source == TRIPLANAR_SURFACE) {
+        const auto* renderToWorld = context->getRender2World();
+        if (!renderToWorld) {
+            refuse("ProjectTriplanarMap_v2 has no render-space transform");
+            return -1;
+        }
+        sourceToWorld = *renderToWorld;
+    }
+    const Xform3f toProjector = xform<Xform3f>(sourceToWorld * projector.inverse());
+    const Xform3f fromProjector = toProjector.inverse();
+    std::array<float, TRIPLANAR_FIRST_FACE> settings{};
+    toRows(Mat4f(toProjector), settings.data() + TRIPLANAR_POINT);
+    for (int r = 0; r < 3; ++r) {
+        Vec3f axis(zero);
+        axis[r] = 1.f;
+        const Vec3f normal = transformNormal(fromProjector, axis);
+        for (int c = 0; c < 3; ++c) settings[TRIPLANAR_NORMAL + 3 * c + r] = normal[c];
+    }
+
+    const float falloff = read.get<rdl2::Float>("hex_falloff", .5f);
+    const int seed = read.get<rdl2::Int>("random_seed", 8241);
+    const bool hex = read.get<rdl2::Bool>("hex_tiling", false);
+    const float t = 1.f - clamp(read.get<rdl2::Float>("transition_width", .5f), 0.f, 1.f);
+    settings[TRIPLANAR_BLEND_POWER] = 100.f * (.025f + .975f * (t * t * t * t * t));
+    settings[TRIPLANAR_HEX_ROTATION] = read.get<rdl2::Float>("hex_rotation", 1.f);
+    settings[TRIPLANAR_HEX_OFFSET] = read.get<rdl2::Float>("hex_offset", 1.f);
+    settings[TRIPLANAR_HEX_FALLOFF] = clamp(falloff, .001f, .999f);
+    if (!std::all_of(settings.begin(), settings.end(), [](float v) { return std::isfinite(v); })) {
+        refuse("nonfinite ProjectTriplanarMap_v2 settings");
+        return -1;
+    }
+
+    const int textures = read.get<rdl2::Int>("number_of_textures", 3);
+    const int gamma = read.get<rdl2::Int>("gamma", 2);
+    if ((textures != 1 && textures != 3 && textures != 6) || gamma < 0 || gamma > 2) {
+        refuse("an unknown ProjectTriplanarMap_v2 texture or gamma mode");
+        return -1;
+    }
+    const Color fatal = context->getSceneVariables().get(rdl2::SceneVariables::sFatalColor);
+    settings[TRIPLANAR_FATAL_COLOR] = fatal.r;
+    settings[TRIPLANAR_FATAL_COLOR + 1] = fatal.g;
+    settings[TRIPLANAR_FATAL_COLOR + 2] = fatal.b;
+
+    const bool randomFlip = read.get<rdl2::Bool>("randomize_flip", false);
+    const bool randomOffset = read.get<rdl2::Bool>("randomize_offset", false);
+    const bool randomRotation = read.get<rdl2::Bool>("randomize_rotation", false);
+    scene_rdl2::util::Random random(seed);
+    static constexpr const char* prefixes[6] = {
+        "positive_x_", "positive_y_", "positive_z_", "negative_x_", "negative_y_", "negative_z_"
+    };
+    std::array<float, 6 * TRIPLANAR_FACE_SIZE> faces{};
+    for (int i = 0; i < textures; ++i) {
+        const std::string prefix = prefixes[i];
+        const auto attr = [&](const char* suffix, auto fallback) {
+            return read.get((prefix + suffix).c_str(), fallback);
+        };
+        Vec2f scale = attr("scale", Vec2f(1.f));
+        scale.x = (attr("invert_s", false) ? -1.f : 1.f) / max(scale.x, sEpsilon);
+        scale.y = (attr("invert_t", false) ? -1.f : 1.f) / max(scale.y, sEpsilon);
+        if (randomFlip) {
+            scale.x *= random.getNextFloat() > .5f ? -1.f : 1.f;
+            scale.y *= random.getNextFloat() > .5f ? -1.f : 1.f;
+        }
+        Vec2f offset = attr("offset", Vec2f(0.f));
+        offset.x = -offset.x;
+        if (randomOffset) {
+            offset.x += random.getNextFloat() - .5f;
+            offset.y += random.getNextFloat() - .5f;
+        }
+        float angle = -deg2rad(attr("rotation", 0.f)) + (attr("swap_st", false) ? sHalfPi : 0.f);
+        if (randomRotation) angle += random.getNextFloat() * sTwoPi - sPi;
+        const Vec2f center = attr("rotation_center", Vec2f(0.f));
+        const Xform3f xform = Xform3f::translate(Vec3f(-center.x, -center.y, 0.f)) *
+            Xform3f::rotate(Vec3f(0.f, 0.f, 1.f), angle) *
+            Xform3f::translate(Vec3f(center.x, center.y, 0.f)) *
+            Xform3f::scale(Vec3f(scale.x, scale.y, 0.f)) *
+            Xform3f::translate(Vec3f(offset.x, offset.y, 0.f));
+        const Vec3f du = transformVector(xform, Vec3f(1.f, 0.f, 0.f));
+        const Vec3f dv = transformVector(xform, Vec3f(0.f, 1.f, 0.f));
+        const Vec3f origin = transformPoint(xform, Vec3f(0.f));
+        const float matrix[] = {du.x, dv.x, origin.x + .5f, du.y, dv.y, origin.y + .5f};
+        if (!std::all_of(std::begin(matrix), std::end(matrix), [](float v) { return std::isfinite(v); })) {
+            refuse("a nonfinite ProjectTriplanarMap_v2 face transform");
+            return -1;
+        }
+        float* face = faces.data() + i * TRIPLANAR_FACE_SIZE;
+        std::copy(std::begin(matrix), std::end(matrix), face);
+        NativeImage image;
+        image.mFile = attr("texture", std::string{});
+        image.mColorSpace = read.get<rdl2::String>("source_color_space", "auto");
+        image.mGammaMode = gamma;
+        image.mPostFilterGamma = true;
+        if (image.mFile.empty() || image.mFile.find("<UDIM>") != std::string::npos) {
+            refuse("ProjectTriplanarMap_v2 requires plain texture files");
+            return -1;
+        }
+        Texture texture{};
+        texture.flags = (hex || attr("wrap_around", true)) ? TEXTURE_WRAP : 0;
+        face[TRIPLANAR_FACE_TEXTURE] = attr("active", true) ? float(mTextures.size()) : -1.f;
+        mTextures.push_back(texture);
+        mImages.push_back(std::move(image));
+    }
+    op.operation = MAP_TRIPLANAR;
+    op.lowerInput = source;
+    op.upperInput = textures;
+    op.amountInput = seed;
+    op.flags |= hex ? MAP_TRIPLANAR_HEX : 0;
+    if (source == TRIPLANAR_EXPLICIT) {
+        for (auto [name, output] : {std::pair{"input_position", &op.colorA},
+                                    std::pair{"input_normal", &op.colorB}}) {
+            const auto v = read.get<rdl2::Vec3f>(name, Vec3f(zero));
+            const auto* binding = read.binding(name);
+            *output = addMapInstruction(binding, binding ? sWhite : Color(v.x, v.y, v.z), depth + 1, program);
+            if (*output < 0) return -1;
+        }
+    }
+    op.input.texture = mCurves.size();
+    mCurves.insert(mCurves.end(), settings.begin(), settings.end());
+    mCurves.insert(mCurves.end(), faces.begin(), faces.begin() + textures * TRIPLANAR_FACE_SIZE);
+    return appendMapInstruction(program, op);
 }
 
 int
