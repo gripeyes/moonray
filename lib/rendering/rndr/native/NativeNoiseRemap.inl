@@ -14,6 +14,7 @@ NativeScene::addNoiseRemap(const MaterialReader& read, unsigned depth,
     if (controls.colorA < 0 || controls.colorB < 0 || controls.amountInput < 0) return false;
     op.upperInput = appendMapInstruction(program, controls);
     if (op.upperInput < 0) return false;
+    op.noiseFractalInput = -1;
     op.noiseEdgesInput = -1;
     if (op.flags & native::MAP_NOISE_SMOOTH) {
         op.noiseEdgesInput = addMapOperand(read, "smoothstep", depth, program);

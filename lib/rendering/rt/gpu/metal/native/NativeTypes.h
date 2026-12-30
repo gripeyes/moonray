@@ -116,6 +116,7 @@ struct MapInstruction
     union {
         float amount;
         int gammaInput; // MAP_MX_REMAP
+        int noiseFractalInput; // MAP_NOISE with a remap packet
     };
     union {
         float thresholdMin;

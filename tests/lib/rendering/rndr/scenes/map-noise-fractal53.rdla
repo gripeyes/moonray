@@ -1,0 +1,85 @@
+SceneVariables {
+    ["image_width"] = 192, ["image_height"] = 60,
+    ["pixel_samples"] = 16, ["sampling_mode"] = 0
+}
+PerspectiveCamera("/cam") { ["node_xform"] = translate(0,0,6), ["focal"] = 24 }
+LightSet("/lights") {}
+CheckerboardMap("/controls") {
+    ["color_A"] = Rgb(.45,.7,.95), ["color_B"] = Rgb(.95,.8,.65),
+    ["num_u_tiles"] = 2, ["num_v_tiles"] = 3
+}
+NoiseMap_v2("/r0") {
+    ["space"] = 6, ["noise_type"] = 0, ["max_level"] = 3.5,
+    ["frequency_multiplier"] = 4, ["lacunarity"] = 2,
+    ["persistence"] = .5
+}
+NoiseMap_v2("/r1") {
+    ["space"] = 6, ["noise_type"] = 0, ["max_level"] = 3.5,
+    ["frequency_multiplier"] = 4, ["lacunarity"] = bind(CheckerboardMap("/controls"), 2.8),
+    ["color_A"] = Rgb(.02,.2,.6), ["color_B"] = Rgb(1,.52,.09)
+}
+NoiseMap_v2("/r2") {
+    ["space"] = 6, ["noise_type"] = 0, ["max_level"] = 3.5,
+    ["frequency_multiplier"] = 4, ["color"] = true,
+    ["persistence"] = bind(CheckerboardMap("/controls"), -.9)
+}
+NoiseMap_v2("/r3") {
+    ["space"] = 6, ["noise_type"] = 0, ["max_level"] = 3.5,
+    ["frequency_multiplier"] = bind(CheckerboardMap("/controls"), 5),
+    ["distortion"] = bind(CheckerboardMap("/controls"), 1.1),
+    ["lacunarity"] = bind(CheckerboardMap("/controls"), 2.8),
+    ["persistence"] = bind(CheckerboardMap("/controls"), .9),
+    ["translation"] = Vec3(.22,-.13,.37), ["invert"] = true, ["color"] = true,
+    ["use_smoothstep"] = true, ["smoothstep"] = Vec2(.2,.8)
+}
+
+DwaBaseMaterial("/m0") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(NoiseMap_v2("/r0"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g0") {
+    ["vertex_list_0"] = {Vec3(-3.1,-.8,0),Vec3(-1.7,-.8,0),Vec3(-1.7,.8,0),Vec3(-3.1,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+
+DwaBaseMaterial("/m1") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(NoiseMap_v2("/r1"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g1") {
+    ["vertex_list_0"] = {Vec3(-1.5,-.8,0),Vec3(-0.1,-.8,0),Vec3(-0.1,.8,0),Vec3(-1.5,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+
+DwaBaseMaterial("/m2") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(NoiseMap_v2("/r2"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g2") {
+    ["vertex_list_0"] = {Vec3(0.1,-.8,0),Vec3(1.5,-.8,0),Vec3(1.5,.8,0),Vec3(0.1,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+
+DwaBaseMaterial("/m3") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(NoiseMap_v2("/r3"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g3") {
+    ["vertex_list_0"] = {Vec3(1.7,-.8,0),Vec3(3.1,-.8,0),Vec3(3.1,.8,0),Vec3(1.7,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+GeometrySet("/geometry") { RdlMeshGeometry("/g0"),RdlMeshGeometry("/g1"),RdlMeshGeometry("/g2"),RdlMeshGeometry("/g3") }
+Layer("/layer") {
+    {RdlMeshGeometry("/g0"),"",DwaBaseMaterial("/m0"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/g1"),"",DwaBaseMaterial("/m1"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/g2"),"",DwaBaseMaterial("/m2"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/g3"),"",DwaBaseMaterial("/m3"),LightSet("/lights"),undef(),undef()},
+}

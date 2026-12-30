@@ -58,17 +58,16 @@ inline float noiseGain(float value, float gain)
     return 1.f - .5f * noiseBias(2.f - 2.f * value, 1.f - gain);
 }
 
-inline float noiseRawChannel(const device float* settings, const device float* table, float3 p)
+inline float noiseRawChannel(float level, const device float* table, float3 p, float2 fractal)
 {
-    const float level = settings[NOISE_LEVEL];
     const int octaves = int(ceil(max(0.f, level)));
     float scale = 1.f;
     float noise = 0.f;
     for (int i = 0; i < octaves; ++i) {
         if (i + 1 == octaves) scale *= 1.f - (float(octaves) - level);
         noise += noiseLattice(table, p) * scale;
-        p *= settings[NOISE_LACUNARITY];
-        scale *= settings[NOISE_PERSISTENCE];
+        p *= fractal.x;
+        scale *= fractal.y;
     }
 
     return (noise + 1.f) * .5f;
@@ -77,8 +76,9 @@ inline float noiseRawChannel(const device float* settings, const device float* t
 inline float noiseChannel(const device float* settings, const device float* table,
                           const device MapInstruction& op, float3 p)
 {
-    float value = noiseGain(noiseBias(noiseRawChannel(settings, table, p), settings[NOISE_BIAS]),
-                            settings[NOISE_GAIN]);
+    const float2 fractal = float2(settings[NOISE_LACUNARITY], settings[NOISE_PERSISTENCE]);
+    const float raw = noiseRawChannel(settings[NOISE_LEVEL], table, p, fractal);
+    float value = noiseGain(noiseBias(raw, settings[NOISE_BIAS]), settings[NOISE_GAIN]);
     if (op.flags & MAP_NOISE_INVERT) value = 1.f - value;
     if (op.flags & MAP_NOISE_SMOOTH) {
         const float t = saturate((value - op.thresholdMin) / (op.thresholdMax - op.thresholdMin));
