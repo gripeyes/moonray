@@ -14,7 +14,7 @@ inline float3 decodeRampColor(float3 color, int space)
     if (hue < 0.f) hue += 1.f;
     hue *= 360.f;
     if (abs(hue - 360.f) <= kMapEpsilon) hue = 0.f;
-    hue /= 60.f;
+    hue = precise::divide(hue, 60.f);
     const int sector = int(hue);
     const float fraction = hue - float(sector);
 
