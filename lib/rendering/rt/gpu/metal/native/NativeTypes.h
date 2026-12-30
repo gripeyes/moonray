@@ -212,6 +212,13 @@ struct Adjustment
     uint emissionMode, disableSpecular, disableCoat, disableDiffuse;
 };
 
+enum FabricFlags
+{
+    FABRIC_ENABLED = 1 << 0,
+    FABRIC_UV_TANGENT = 1 << 1,
+    FABRIC_INDEPENDENT_WEFT = 1 << 2
+};
+
 struct Material
 {
     uint adjustment;
@@ -239,6 +246,9 @@ struct Material
     Slot fuzzRoughness;
     Slot fuzzDensity, fuzzThreadAngle;
     uint fuzzStructure;
+    uint fabric;
+    Slot fabricDiffuse, warpColor, warpRoughness, weftColor, weftRoughness, warpElevation, warpDirection;
+    float warpCoverage;
     Slot transmission;
     Slot transmissionColor;
     Slot transmissionRoughness;
