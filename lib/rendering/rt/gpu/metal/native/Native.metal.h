@@ -676,6 +676,7 @@ inline void addToCryptomatte(const device Frame& frame, device float* values, th
 }
 
 constant bool kOutputs = kFeatures & FEATURE_OUTPUTS;
+constant bool kMaterialAov = kFeatures & FEATURE_MATERIAL_AOV;
 
 // An independent sample stream keeps the beauty sequence invariant when guides
 // are toggled. Invalid draws still count, as in MaterialAovs::computeAlbedo.
@@ -871,7 +872,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_LOBE_NORMAL:
         case LAYER_LOBE_ROUGHNESS:
         case LAYER_ALBEDO:
-            v = materialOutput(frame, surface, layer, sample, seed);
+            if (kMaterialAov) v = materialOutput(frame, surface, layer, sample, seed);
             break;
         case LAYER_ATTRIBUTE:
             v = readPrimvar(frame, hit, layer.attribute, layer.channels);
