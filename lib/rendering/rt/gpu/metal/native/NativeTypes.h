@@ -145,7 +145,8 @@ enum Features
     FEATURE_COLOR_CORRECTION = 1 << 25,
     FEATURE_ADJUST          = 1 << 26,
     FEATURE_AUTOBUMP        = 1 << 27,
-    FEATURE_ALL             = (1 << 28) - 1
+    FEATURE_CURVATURE       = 1 << 28,
+    FEATURE_ALL             = (1 << 29) - 1
 };
 
 enum MaterialFlags
@@ -256,6 +257,7 @@ struct Material
     float walkExitIor;
     float walkExitRoughness;
     float walkExitFlux;
+    Slot crease;
     uint diffusion;         // 1 normalized, 2 dipole, 0 for walks
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
@@ -642,7 +644,11 @@ struct Walk
     NativeVec3 start;      uint count;          // flights so far
     float epsilon;
     float shadowEpsilon;
-    float entryS, entryT, entryWidthS, entryWidthT;
+    // A legacy retry never has a spatial interior. Reuse its entry storage.
+    union {
+        struct { float entryS, entryT, entryWidthS, entryWidthT; };
+        struct { NativeVec3 creaseX; float creaseY; };
+    };
     NativeVec3 interiorColor;
     NativeVec3 fiber;
     float density;

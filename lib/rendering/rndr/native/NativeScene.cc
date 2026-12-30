@@ -1967,7 +1967,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     if (read.get<rdl2::Bool>("enable_sss_input_normal", false)) {
                         m.flags |= native::MATERIAL_WALK_NORMAL_MAP;
                     }
-                    read.requireOff("crease_attenuation", "crease attenuation");
+                    if (walk) m.crease = read.scalar("crease_attenuation", 0.f);
                 }
 
                 if (!black("diffuse_transmission_color") && !zero("diffuse_transmission")) {
@@ -2874,6 +2874,8 @@ NativeScene::features() const
         if (m.fuzzStructure) features |= native::FEATURE_FLAKES;
         if (m.flags & native::MATERIAL_FACETS) features |= native::FEATURE_FACETS;
         if (m.flags & native::MATERIAL_PIGMENT) features |= native::FEATURE_PIGMENT;
+        if ((m.flags & native::MATERIAL_WALK) && !m.diffusion &&
+            (m.crease.texture != -1 || m.crease.value.x > 0.f)) features |= native::FEATURE_CURVATURE;
         if (m.flags & native::MATERIAL_WALK_SPATIAL) features |= native::FEATURE_SPATIAL_GRAPH;
         if (m.diffusion) features |= native::FEATURE_DIFFUSION;
         if (m.flags & native::MATERIAL_LEGACY_WALK) features |= native::FEATURE_LEGACY_WALK;

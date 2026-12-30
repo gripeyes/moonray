@@ -290,6 +290,7 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
 struct Hit
 {
     float3 position, ng, n, dpds, dpdt, wo, motion;
+    float3 dnds, dndt;
     float2 st, footprint;
     float distance;
     float time;

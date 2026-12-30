@@ -142,6 +142,10 @@ inline void finishHit(const device Frame& frame, thread const Found& found, cons
         hit.position = transformPoint(m, hit.position);
         hit.ng = transformNormal(m, hit.ng);
         hit.n = normalize(transformNormal(m, hit.n));
+        if (kFeatures & FEATURE_CURVATURE) {
+            hit.dnds = transformNormal(m, hit.dnds);
+            hit.dndt = transformNormal(m, hit.dndt);
+        }
         dpds = transformVector(m, dpds);
         dpdt = transformVector(m, dpdt);
     }
@@ -210,6 +214,10 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         hit.ng = analyticNormal(sphere.mP2L, p);
         ds = sphere.mL2P.transformVector(float3(-p.y, p.x, 0.f) * sphere.mPhiMax);
         dt = sphere.mL2P.transformVector(float3(p.z * normalize(p.xy), -r * sin(theta)) * span);
+        if (kFeatures & FEATURE_CURVATURE) {
+            hit.dnds = ds / r;
+            hit.dndt = dt / r;
+        }
     } else if (record.mSurface == SURFACE_BOX) {
         const device auto& box = record.u.box;
         hit.st = prd.customUV;
@@ -302,6 +310,11 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float area = sb.x * sc.y - sb.y * sc.x;
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
+    if (kFeatures & FEATURE_CURVATURE) {
+        const float3 a = normals[1] - normals[0], b = normals[2] - normals[0];
+        hit.dnds = abs(area) > 1e-20f ? (a * sc.y - b * sb.y) / area : float3(0.f);
+        hit.dndt = abs(area) > 1e-20f ? (b * sb.x - a * sc.x) / area : float3(0.f);
+    }
     finishHit(frame, found, record, time, startWidth, spread, direction, dpds, dpdt, hit);
 }
 
@@ -1070,7 +1083,18 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         throughput *= surface.scatter.weight / (surface.scatter.pick * material.walkExitFlux);
         const float3 start = hit.position - epsilon * hit.ng;
         path.origin = start;
-        path.direction = -cosineAround(hit.n, random.pair());
+        const float2 entrySample = random.pair();
+        const float strength = (kFeatures & FEATURE_CURVATURE) && !material.diffusion ?
+            average(evaluate(frame, tiles, material.crease, graphContext(hit))) : 0.f;
+        if ((kFeatures & FEATURE_CURVATURE) && (material.flags & MATERIAL_LEGACY_WALK)) walk->creaseY = 0.f;
+        if (strength > 0.f) {
+            const float4 cap = creaseCap(hit, strength);
+            path.direction = creaseDirection(hit.n, cap, entrySample);
+            if (material.flags & MATERIAL_LEGACY_WALK) {
+                walk->creaseX = cap.xyz;
+                walk->creaseY = cap.w;
+            }
+        } else path.direction = -cosineAround(hit.n, entrySample);
         path.throughput = throughput;
         if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_BELOW);
         path.flags = (path.flags & ~uint(PATH_WALK_ENTERED)) | PATH_WALKING |
