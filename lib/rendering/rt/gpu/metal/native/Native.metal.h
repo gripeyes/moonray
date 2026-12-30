@@ -14,6 +14,7 @@
 #include "NativeMath.h"
 #include "NativeSurface.h"
 #include "NativeLight.h"
+#include "NativeUsdNormal.h"
 
 namespace moonray {
 namespace native {
@@ -1081,8 +1082,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                                              material.normal.value.x);
         if (material.flags & MATERIAL_NORMAL_MAP) {
             const float dial = normalBlendDial(mappedNormal, surface.inputNormalDial);
-            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, dial,
-                                  surface.normalLength, facets);
+            surface.n = kUsdConstantNormal && material.normal.texture == -1
+                ? usdConstantNormal(hit, material.normal.value)
+                : mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, dial, surface.normalLength, facets);
         }
         if (material.flags & MATERIAL_COAT_NORMAL) {
             const float dial = mappedNormalBlend(frame, tiles, material.coatNormal, material.coatNormalDial, ctx,

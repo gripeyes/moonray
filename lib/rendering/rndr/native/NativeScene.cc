@@ -2102,7 +2102,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_NORMAL_MAP;
         } else {
             const Vec3f normal = read.get<rdl2::Vec3f>("normal", Vec3f(0.f, 0.f, 1.f));
-            if (normal.x != 0.f || normal.y != 0.f) refuse("a constant normal");
+            if (normal.x != 0.f || normal.y != 0.f) {
+                refuse("a constant normal");
+                m.normal.value = {normal.x, normal.y, normal.z};
+                m.flags |= native::MATERIAL_NORMAL_MAP;
+            }
         }
         m.albedo = read.color("diffuseColor", Color(.18f));
         m.metallicColor = m.metallicEdgeColor = m.albedo;
@@ -3373,9 +3377,9 @@ NativeScene::extraFeatures() const
 {
     uint32_t extra = mToonData.empty() ? 0u : native::EXTRA_TOON;
     for (const auto& material : mMaterials) {
-        if (material.mappedNormalDials) {
-            extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
-            break;
+        if (material.mappedNormalDials) extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
+        if ((material.flags & native::MATERIAL_NORMAL_MAP) && material.normal.texture == -1) {
+            extra |= native::EXTRA_USD_CONSTANT_NORMAL;
         }
     }
     for (const auto& filter : mFilters)
