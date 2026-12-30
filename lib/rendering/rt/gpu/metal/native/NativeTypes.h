@@ -446,6 +446,7 @@ struct Mesh
 {
     uint bumpStart;            // one-based offset to pre-displacement P,N pairs
     uint bumpStep;             // floats to next shutter key
+    uint bumpReference;        // reference mesh vertices live in prototype space
     uint firstCorner;
     uint firstAttribute;
     uint attributeStep;         // offset in floats to shutter-close values, zero for static attributes
@@ -537,6 +538,7 @@ struct Frame
     float primaryDifferential, differentialScale;
     float textureScale, primaryTextureScale;
     float cameraToWorld[12];    // render to world, 3 rows of 4
+    float worldToRender[12];    // displacement shader transform for reference meshes
 
     uint width, height;         // of the rendered region
     uint originX, originY;
