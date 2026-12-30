@@ -440,6 +440,7 @@ struct Mesh
 {
     uint firstCorner;
     uint firstAttribute;
+    uint attributeStep;         // offset in floats to shutter-close values, zero for static attributes
     uint attributeStride;       // floats per corner, 0 when the mesh has one value
     uint cornerStride;          // second normal and UV key for deforming meshes, otherwise zero
 };
