@@ -463,7 +463,7 @@ struct LightFilter
     float range[4];             // decay: near start and end, far start and end. Ramps: start and scale
     float nearDistance;
     uint children;              // combine: how many of the next belong to it
-    int cookieTexture;          // map or graph slot for the original cookie
+    int cookieTexture;          // cookie map slot or offset of a packed VDB grid
     uint parent;                // enclosing group index + 1, zero for roots
 };
 
