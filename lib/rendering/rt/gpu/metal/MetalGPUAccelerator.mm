@@ -3,6 +3,7 @@
 
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include "native/NativeGeometryTrials.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
@@ -1466,11 +1467,12 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
             if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
             // Matrix interpolation cannot reproduce MoonRay's quaternion
             // interpolation at arbitrary shutter times. Even a small angle
-            // error can change silhouette hits. Admit translation only.
+            // error can change silhouette hits. The ordinary path admits translation only.
             const auto& transform = inst->mInstance->getLocal2Parent();
             if (transform.isMotion()) {
                 const auto start = transform.eval(0.f);
                 const auto end = transform.eval(1.f);
+                if (native::qualifyInstanceScale(transform, start, end)) continue;
                 for (int r = 0; r < 3; ++r) {
                     for (int c = 0; c < 3; ++c) {
                         if (start.l[r][c] != end.l[r][c]) return false;
