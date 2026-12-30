@@ -5,6 +5,8 @@
 
 constant bool kVdbMedium = kExtraFeatures & EXTRA_VDB_MEDIUM;
 
+#include "NativeVdbField.h"
+
 struct VdbRuns
 {
     const device float* density;
@@ -96,6 +98,7 @@ struct VdbOpticalResult
     float distance;
     bool opaque;
     bool occupied;
+    float3 emission;
 };
 
 inline VdbOpticalResult
@@ -106,6 +109,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
     const float step = medium.step * float(max(1u, depth) - uint(depth > 1u));
     const float3 extinction(medium.extinction);
     const uint mode = depth == 0 ? medium.gridInterpolation : 0u;
+    const bool emissive = depth == 0 && medium.temperatureGrid >= 0;
     VdbOpticalResult result = {};
     while (runs.next(begin, end)) {
         result.occupied = true;
@@ -127,6 +131,10 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
                     result.distance = previous + (target - result.opticalLength) / density;
                     return result;
                 }
+            }
+            if (emissive && delta > 0.f) {
+                const float3 temperature = vdbTemperature(frame.volumeGrids + medium.temperatureGrid, p + t * wi);
+                result.emission += exp(-extinction * result.opticalLength) * float3(medium.emission) * temperature * delta;
             }
             result.opticalLength = next;
             previous = t;

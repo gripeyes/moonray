@@ -3,11 +3,12 @@
 
 #pragma once
 
-#include "NativeSparseGrid.h"
+#include "NativeVdbField.h"
 
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 #include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
 #include <scene_rdl2/scene/rdl2/SceneVariables.h>
+#include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 
 #include <algorithm>
 #include <cmath>
@@ -22,7 +23,7 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
     using namespace scene_rdl2::math;
     using scene_rdl2::rdl2::SceneVariables;
     const auto* grid = volume.getStaticDensityGrid();
-    if (!grid || volume.hasEmissionField()) return "a VDB other than static affine density";
+    if (!grid) return "a VDB other than static affine density";
     if (grid->background() != 0.f) return "a VDB with nonzero background density";
 
     const auto& bounds = volume.getDensityIndexBounds();
@@ -105,6 +106,22 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
     medium.halfSize = {halfSize.x, halfSize.y, halfSize.z};
     medium.step = step;
     medium.shadowStep = shadowStep;
+    const auto* temperature = volume.getEmissionGrid();
+    if (temperature && (medium.emission.x > 0.f || medium.emission.y > 0.f || medium.emission.z > 0.f)) {
+        using namespace scene_rdl2::rdl2;
+        constexpr uint32_t cameraMedium = CAMERA | SHADOW | CONTAINS_CAMERA;
+        if ((medium.visibility & ~cameraMedium) ||
+            medium.albedo.x > 0.f || medium.albedo.y > 0.f || medium.albedo.z > 0.f) {
+            data.resize(start);
+            return "a VDB emission field used for scattering or bounce illumination";
+        }
+        const int offset = int(data.size());
+        if (!packNativeTemperature(*temperature, volume.getTransform().inverse(), data)) {
+            data.resize(start);
+            return "a VDB with unsupported temperature values, transform or storage";
+        }
+        medium.temperatureGrid = offset;
+    }
     return nullptr;
 }
 

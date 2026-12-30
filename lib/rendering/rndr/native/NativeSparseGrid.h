@@ -23,20 +23,20 @@ inline float bits(uint32_t value)
 inline float red(float f) { return f; }
 inline float red(const openvdb::Vec3f& v) { return v.x(); }
 
-template<class Grid>
-bool pack(const Grid& grid, std::vector<float>& data)
+template<class Grid, class Project>
+bool pack(const Grid& grid, std::vector<float>& data, Project project)
 {
     constexpr size_t limit = 67108864; // existing 256 MiB native filter buffer budget
     const auto& tree = grid.tree();
-    const float background = red(tree.background());
+    const float background = project(tree.background());
     const size_t leaves = tree.leafCount();
     if (leaves > limit / 512) return false;
     auto tiles = [&](auto emit) {
         auto it = tree.cbeginValueAll();
         it.setMaxDepth(2);
         for (; it; ++it) {
-            if (!it.isVoxelValue() && red(*it) != background)
-                emit(it.getCoord(), it.getLevel(), red(*it));
+            if (!it.isVoxelValue() && project(*it) != background)
+                emit(it.getCoord(), it.getLevel(), project(*it));
         }
     };
     size_t entries = leaves;
@@ -88,9 +88,14 @@ bool pack(const Grid& grid, std::vector<float>& data)
     size_t offset = hash + 5 * capacity;
     for (auto leaf = tree.cbeginLeaf(); leaf; ++leaf) {
         insert(leaf->origin(), 4, bits(uint32_t(offset - start)));
-        for (unsigned i = 0; i != 512; ++i) data[offset++] = red(leaf->getValue(i));
+        for (unsigned i = 0; i != 512; ++i) data[offset++] = project(leaf->getValue(i));
     }
     return true;
+}
+template<class Grid>
+bool pack(const Grid& grid, std::vector<float>& data)
+{
+    return pack(grid, data, [](const auto& value) { return red(value); });
 }
 } // namespace sparse
 } // namespace rndr

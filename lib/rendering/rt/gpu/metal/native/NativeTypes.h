@@ -561,7 +561,7 @@ struct Medium
     NativeVec3 halfSize, extinction, albedo, emission;
     float g;
     uint visibility, assignment;
-    int grid;
+    int grid, temperatureGrid;
     uint gridInterpolation;
     NativeVec3 gridCenter;
     float step, shadowStep;

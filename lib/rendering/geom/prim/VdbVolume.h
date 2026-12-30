@@ -495,6 +495,7 @@ public:
         return mTopologyGrid.get();
     }
 
+    const openvdb::VectorGrid* getEmissionGrid() const { return mEmissionGrid.get(); }
     const scene_rdl2::math::Mat4f& getDensityRenderToIndex() const
     {
         return mLinearTransform[0]->mRenderToIndex;
