@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeFilters.h"
+#include "NativeFilterLimits.h"
 #include "NativeSparseGrid.h"
 #include <moonray/rendering/pbr/lightfilter/VdbLightFilter.h>
 #include <moonray/rendering/shading/OpenVdbSampler.h>
@@ -60,17 +61,18 @@ std::string
 NativeFilters::add(const pbr::LightFilterList& list, const pbr::Light& light,
                    std::vector<native::LightFilter>& filters, std::vector<float>& curves)
 {
+    const char* phaseGate = nullptr;
     for (int i = 0; i < list.getLightFilterCount(); ++i) {
-        const std::string problem = add(list.getLightFilter(i), light, 0, 0, filters, curves);
+        const std::string problem = add(list.getLightFilter(i), light, 0, 0, filters, curves, phaseGate);
         if (!problem.empty()) return problem;
     }
     filters.push_back({});
-    return "";
+    return phaseGate ? phaseGate : "";
 }
 
 std::string
 NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth, unsigned live,
-                   std::vector<native::LightFilter>& filters, std::vector<float>& curves)
+                   std::vector<native::LightFilter>& filters, std::vector<float>& curves, const char*& phaseGate)
 {
     native::LightFilter f = {};
     f.curve = -1;
@@ -276,19 +278,18 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
             }
         }
     } else if (const auto* group = dynamic_cast<const pbr::CombineLightFilter*>(filter)) {
-        if (depth >= 128) return "more than 128 nested filter groups";
         f.type = native::LIGHTFILTER_COMBINE;
         f.mode = group->mMode;
         f.children = group->mLightFiltersVec.size();
         // The first child can use the parent's accumulator. Only subsequent
         // children must preserve an earlier result while running a subtree.
-        if (f.children > 1 && live >= native::kFilterRegisters) return "too many live light filter results";
+        if (const char* problem = nativeFilterLimits(depth, live, f, phaseGate)) return problem;
         const size_t parent = filters.size();
         filters.push_back(f);
         unsigned i = 0;
         for (const pbr::LightFilter* child : group->mLightFiltersVec) {
             const size_t start = filters.size();
-            const std::string problem = add(child, light, depth + 1, live + (i != 0), filters, curves);
+            const std::string problem = add(child, light, depth + 1, live + (i != 0), filters, curves, phaseGate);
             if (!problem.empty()) return problem;
             filters[start].parent = parent + 1;
             if (i == 0) filters[start].flags |= native::LIGHTFILTER_FIRST;

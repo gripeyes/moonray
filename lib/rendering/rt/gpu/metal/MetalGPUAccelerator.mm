@@ -7,6 +7,7 @@
 #include "Math2MetalGPUMath.h"
 #include "NativeConvexVolume.h"
 #include "native/NativeGeometryTrials.h"
+#include "native/NativePointCoordinates.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
@@ -1839,10 +1840,20 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
                 ++curveCount;
                 continue;
             }
-            if (!attributes.empty()) return "primitive attributes on analytic surfaces";
+            if (!attributes.empty()) {
+                const auto* source = native::analyticAttributesSource(custom->mUserData);
+                if (!native::supportsAnalyticAttributes(source, attributes, dynamic_cast<const MetalGPUPoints*>(custom))) {
+                    return "unsupported authored analytic attribute rate or time samples";
+                }
+                return "primitive attributes on analytic surfaces";
+            }
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
                 customMotion |= points->mMotionSamplesCount > 1;
-                if (points->mExplicitFrame) return "authored point coordinates or shading frame";
+                if (points->mExplicitFrame) {
+                    const auto* source = native::analyticAttributesSource(points->mUserData);
+                    if (!native::supportsNativePointCoordinates(source)) return "animated point coordinates or authored shading frame";
+                    return "authored point coordinates or shading frame";
+                }
             } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
                 return "unsupported procedural primitive";
             }

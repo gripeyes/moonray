@@ -212,7 +212,13 @@ enum ExtraFeatures : uint
     EXTRA_NOISE_REMAP = 1u << 17,
     EXTRA_MX_CHANNEL = 1u << 18,
     EXTRA_NOISE_REFERENCE = 1u << 19,
-    EXTRA_NOISE_DOMAIN = 1u << 20
+    EXTRA_NOISE_DOMAIN = 1u << 20,
+    EXTRA_PORTAL_LIGHT = 1u << 21,
+    EXTRA_MESH_LIGHT_TREE = 1u << 22,
+    EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
+    EXTRA_SHADOW_FALLOFF = 1u << 24,
+    EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25,
+    EXTRA_CAMERA_PROJECTION = 1u << 30
 };
 
 enum MaterialFlags
@@ -460,7 +466,11 @@ enum LightFlags
     LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
     LIGHT_PRESENCE_SHADOWS = 1 << 9,
     LIGHT_MOVING = 1 << 10,
-    LIGHT_TERMINATOR = 1 << 11
+    LIGHT_TERMINATOR = 1 << 11,
+    LIGHT_PORTAL = 1 << 12,
+    LIGHT_MESH_TREE = 1 << 13,
+    LIGHT_MESH_VERTEX_DATA = 1 << 14,
+    LIGHT_SCALE_MOTION = 1 << 15
 };
 
 struct Light
@@ -479,12 +489,14 @@ struct Light
     float minShadowDistance, maxShadowDistance;
     uint visibility;            // the ray masks of the lobes it lights
     int image;                  // tile table index of the emission image
-    uint meshStart, meshCount; // ten floats per triangle in curves
-    int distribution;           // first entry in the distribution table
+    union { uint meshStart; uint portalReference; }; // triangle table offset or light index
+    uint meshCount;
+    union { int distribution; int meshMap; }; // distribution table or map-program slot
     int imageWidth, imageHeight;
     uint ies;                   // 1 + LM-63 table offset, or zero
     uint falloff;               // curve of a spot light, as in FalloffCurve
-    float focalDistance, focalRadius, focalRadiusY;
+    union { float focalDistance; float motionEndScale; };
+    float focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;
     float shadowStart, shadowEnd;   // occluders only count in this range
     uint shadowCurve;           // PathIntegratorUtil clearRadiusFalloffType
@@ -507,13 +519,14 @@ enum LightFilterFlags
     LIGHTFILTER_RADIAL      = 1 << 5,   // or to the filter, or else along an axis
     LIGHTFILTER_MIRROR      = 1 << 6,
     LIGHTFILTER_FIRST       = 1 << 7,
-    LIGHTFILTER_LAST        = 1 << 8
+    LIGHTFILTER_LAST        = 1 << 8,
+    LIGHTFILTER_WIDE_STACK  = 1 << 9
 };
 
 enum { kCurveSteps = 512 };
 
 // Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
-enum { kFilterRegisters = 16 };
+enum { kFilterRegisters = 16, kWideFilterRegisters = 64 };
 
 struct LightFilter
 {
@@ -553,7 +566,7 @@ struct Mesh
     uint firstAttribute;
     uint attributeStep;         // offset in floats to shutter-close values, zero for static attributes
     uint attributeStride;       // floats per corner, 0 when the mesh has one value
-    uint cornerStride;          // second normal and UV key for deforming meshes, otherwise zero
+    uint cornerStride;          // second mesh normal/UV key, or 1 + second-key offset for authored point ST
 };
 
 // Which material and lights a layer assignment uses
@@ -630,6 +643,11 @@ struct Medium
     float step, shadowStep;
     uint planeOffset, planeCount;
 };
+enum CameraProjection { CAMERA_PROJECTIVE, CAMERA_SPHERICAL, CAMERA_FISHEYE, CAMERA_DOME, CAMERA_BAKE };
+enum BakeCameraFlags { CAMERA_BAKE_MODE_MASK = 3, CAMERA_BAKE_RELATIVE_BIAS = 4,
+                       CAMERA_BAKE_HAS_NORMALS = 8 };
+enum CameraProjectionFlags { CAMERA_ZENITH = 1, CAMERA_FLIP_X = 2, CAMERA_FLIP_Y = 4,
+                             CAMERA_INSIDE_OUT = 8, CAMERA_STEREO = 16, CAMERA_LARGE_APERTURE = 32 };
 
 struct Frame
 {
@@ -655,6 +673,8 @@ struct Frame
     NativeVec3 closeUp;
     float projectionDelta[12];
     float projection[12]; // screen x, y and homogeneous denominator
+    uint cameraProjection, cameraProjectionFlags;
+    float cameraParameters[6];
     uint motionOutput, geometryMotion, lightMotion, analytic;
     uint curveCount;
     uint wire;
@@ -775,8 +795,13 @@ enum PathFlags
     PATH_VOLUME         = 1 << 9,   // direct volume scattering depth consumed
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
     PATH_IGNORE_MEDIA   = 1 << 11,  // replay hard surfaces without media
+    PATH_INVALID_CAMERA = 1 << 12,
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
+
+static_assert((PATH_INVALID_CAMERA &
+               (0x1ffu | (1u << 9) | PATH_WALK_ENTERED | (1u << 11) | (~0u << PATH_WALKS_SHIFT))) == 0,
+              "Invalid camera rays must not overlap surface, volume, or walk state");
 
 // A random walk that is under way
 struct Walk

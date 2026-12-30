@@ -105,6 +105,7 @@ public:
                                    bool& customMotion, bool& analytic, uint32_t& curveCount,
                                    std::vector<NativeVolumeBox>& boxes) const;
     std::vector<NativeMesh> getNativeMeshes() const;
+    const HitGroupRecord* getNativeHitRecords() const { return mHitGroupRecordBuf.cpu_ptr(); }
     uint32_t getRecordCount() const { return mHitGroupRecordBuf.count(); }
     // Object to world, three rows of four. The identity where there is no instance.
     uint32_t nativeMotion() const { return mHasMotionBlur; }

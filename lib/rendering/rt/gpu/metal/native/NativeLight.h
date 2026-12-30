@@ -68,9 +68,13 @@ inline float2 sampleImage(const device float* table, uint width, uint height, fl
                   (row + saturate((u.y - table[row]) / max(rows, 1e-20f))) / height);
 }
 
+#include "NativeLargeAperture.metal.h"
+
 inline float2 aperturePoint(const device Frame& frame, float2 u)
 {
     if (frame.apertureWidth) {
+        if ((kExtraFeatures & EXTRA_CAMERA_PROJECTION) && (frame.cameraProjectionFlags & CAMERA_LARGE_APERTURE))
+            return sampleLargeAperture(frame, u);
         float pdf;
         return 2.f * sampleImage(frame.curves + frame.apertureOffset, frame.apertureWidth,
                                   frame.apertureHeight, u, pdf) - 1.f;
@@ -228,71 +232,11 @@ inline float3 meshVector(const device float* data)
     return float3(data[0], data[1], data[2]);
 }
 
-inline LightSample meshEmission(const device Light& light, const device float* table, uint index,
-                                float3 direction, float distance, float3 normal, float omega)
-{
-    const float cosine = -dot(normalize(normal), direction);
-    if (!(cosine >= 1.e-5f && distance > kLightEpsilon)) return {};
-    const device float* row = table + 10 * index;
-    const float area = .5f * length(normal);
-    const float prob = (row[9] - (index ? row[-1] : 0.f)) / light.area;
-    const float pdf = omega > 0.f ? prob / omega : prob * distance * distance / (area * cosine);
-    return {direction, distance, float3(light.radiance), pdf};
-}
-
-inline LightSample sampleMesh(const device Frame& frame, const device Light& light, float3 p, float2 random)
-{
-    const device float* table = frame.curves + light.meshStart;
-    const float pick = random.x * light.area;
-    uint left = 0, right = light.meshCount - 1;
-    while (left < right) {
-        const uint mid = (left + right) >> 1;
-        if (pick < table[mid * 10 + 9]) right = mid;
-        else left = mid + 1;
-    }
-    const device float* row = table + left * 10;
-    const float prior = left ? row[-1] : 0.f;
-    const float t = saturate((pick - prior) / (row[9] - prior));
-    const float3 a = meshVector(row) - p, u = meshVector(row + 3), v = meshVector(row + 6);
-    const float omega = meshAngle(a, u, v);
-    float b, c;
-    if (omega > 0.f) {
-        pbr::sphericalTriangleSample(a, a + u, a + v, omega, t, random.y, b, c);
-    } else {
-        const float r = sqrt(t);
-        b = r * (1.f - random.y);
-        c = r * random.y;
-    }
-    const float3 segment = a + b * u + c * v;
-    const float d = length(segment);
-    if (!(d > kLightEpsilon)) return {};
-    return meshEmission(light, table, left, segment / d, d, cross(u, v), omega);
-}
-
-inline LightSample hitMesh(const device Frame& frame, const device Light& light, float3 p, float3 wi, float limit)
-{
-    const device float* table = frame.curves + light.meshStart;
-    LightSample best = {};
-    for (uint i = 0; i < light.meshCount; ++i) {
-        const device float* row = table + i * 10;
-        const float3 a = meshVector(row) - p, u = meshVector(row + 3), v = meshVector(row + 6);
-        const float3 normal = cross(u, v);
-        const float det = dot(normal, wi);
-        if (det == 0.f) continue;
-        const float t = dot(normal, a) / det;
-        if (!(t > kLightEpsilon && t < limit)) continue;
-        const float3 q = cross(a, wi);
-        const float b = dot(q, v) / det, c = -dot(q, u) / det;
-        if (b < 0.f || c < 0.f || b + c > 1.f) continue;
-        best = meshEmission(light, table, i, wi, t, normal, meshAngle(a, u, v));
-        limit = t;
-    }
-    return best;
-}
+#include "NativeMeshLights.metal.h"
 
 inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n,
-                              float drawnPdf = -1.f)
+                              float drawnPdf = -1.f, float worldScale = 1.f)
 {
     LightSample s = {direction, kLightDistance, float3(light.radiance), 0.f};
     const float3 x(light.x), y(light.y), z(light.z);
@@ -304,7 +248,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
     }
     switch (light.type) {
     case LIGHT_MESH:
-        if (kFeatures & FEATURE_MESH_LIGHT) return hitMesh(frame, light, p, direction, limit);
+        if (kFeatures & FEATURE_MESH_LIGHT) return hitMesh(frame, tiles, light, p, direction, limit);
         return {};
     case LIGHT_RECT:
     case LIGHT_DISK:
@@ -338,7 +282,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
         // Direct draws already computed the density. A BSDF hit must recover it.
         const float closePdf = drawnPdf >= 0.f ? drawnPdf : camera ? 0.f :
             closeLightPdf<false>(light, toLight, n, float2(0.f), direction * t, q);
-        s.pdf = closePdf > 0.f ? closePdf : toAngle / light.area;
+        s.pdf = closePdf > 0.f ? closePdf : square(worldScale) * toAngle / light.area;
         const float2 st = .5f - .5f * unit;
         if (light.image >= 0) {
             s.radiance *= lightImage(tiles, light, st);
@@ -437,7 +381,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
 }
 
 inline LightSample sampleLightOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                               float3 p, float2 u, float3 n)
+                               float3 p, float2 u, float3 n, float worldScale = 1.f)
 {
     float drawnPdf = 0.f;
     const float3 x(light.x), y(light.y), z(light.z);
@@ -445,7 +389,7 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
     float limit = kInfinity;
     switch (light.type) {
     case LIGHT_MESH:
-        if (kFeatures & FEATURE_MESH_LIGHT) return sampleMesh(frame, light, p, u);
+        if (kFeatures & FEATURE_MESH_LIGHT) return sampleMesh(frame, tiles, light, p, u);
         return {};
     case LIGHT_RECT:
     case LIGHT_DISK:
@@ -557,7 +501,7 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
         break;
     }
     }
-    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false, n, drawnPdf);
+    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false, n, drawnPdf, worldScale);
 }
 
 // Transform both MIS techniques into the same shutter-open frame. Rigid
@@ -569,27 +513,49 @@ inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
                                    float3(light.rotation), light.motionCos, -t);
 }
 
-inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                              float3 p, float3 direction, float limit, bool camera, float t, float3 n)
+#include "NativeLightMotion.metal.h"
+
+inline LightSample componentLightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
+                              float3 p, float3 direction, float limit, bool camera, float3 n, float t)
 {
+    if ((kExtraFeatures & EXTRA_MESH_LIGHT_VERTEX_DATA) && (light.flags & LIGHT_MESH_VERTEX_DATA)) {
+        if (!(light.flags & LIGHT_MOVING)) return hitMeshTree<true>(frame, tiles, light, p, direction, limit, t);
+        const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
+        LightSample s = hitMeshTree<true>(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, t);
+        s.direction = direction;
+        return s;
+    }
     if (!kLightExtras || !(light.flags & LIGHT_MOVING))
         return lightAlongOpen(frame, tiles, light, p, direction, limit, camera, n);
     const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
     n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
-    LightSample s = lightAlongOpen(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, camera, n);
+    const float scale = lightMotionScale(light, t);
+    const float3 open = scaledLightOpenPoint(light, p, t, scale);
+    LightSample s = lightAlongOpen(frame, tiles, light, open, d, limit / scale, camera, n, -1.f, scale);
+    if (s.distance < kLightDistance) s.distance *= scale;
     s.direction = direction;
     return s;
 }
 
-inline LightSample sampleLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
+inline LightSample sampleComponentLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
                                float3 p, float2 u, float t, float3 n)
 {
+    if ((kExtraFeatures & EXTRA_MESH_LIGHT_VERTEX_DATA) && (light.flags & LIGHT_MESH_VERTEX_DATA)) {
+        if (!(light.flags & LIGHT_MOVING)) return sampleMesh<true>(frame, tiles, light, p, u, t);
+        LightSample s = sampleMesh<true>(frame, tiles, light, lightOpenPoint(light, p, t), u, t);
+        if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
+        return s;
+    }
     if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u, n);
     n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
-    LightSample s = sampleLightOpen(frame, tiles, light, lightOpenPoint(light, p, t), u, n);
+    const float scale = lightMotionScale(light, t);
+    LightSample s = sampleLightOpen(frame, tiles, light, scaledLightOpenPoint(light, p, t, scale), u, n, scale);
+    if (s.distance < kLightDistance) s.distance *= scale;
     if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
     return s;
 }
+
+#include "NativePortals.metal.h"
 
 // ---- light filters
 
@@ -758,15 +724,19 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
     }
 }
 
-inline float3 filterLight(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& s,
+template<uint registerCount>
+inline float3 filterLightWithStack(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& sample,
                           uint diffuse, uint specular, const device Light& light, float t, Random rng)
 {
     if (!kLightExtras) return 1.f;
+    LightSample s = sample;
+    if ((kExtraFeatures & EXTRA_PORTAL_LIGHT) && (light.flags & LIGHT_PORTAL))
+        s.distance = portalFilterDistance(light, p, s.direction, t);
     // Preorder links let first-child chains share the same register.
     // Preserve authored order for subtraction and stochastic cookies.
     // CPU CombineLightFilter passes the same 3D sample to every child.
     const Random volumeSample = rng;
-    float3 stack[kFilterRegisters];
+    float3 stack[registerCount];
     uint depth = 0;
     float3 total = 1.f;
     for (uint i = first; frame.filters[i].type != LIGHTFILTER_END; ++i) {
@@ -815,6 +785,8 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
     }
     return total;
 }
+
+#include "NativeFilterLimits.metal.h"
 
 } // namespace native
 } // namespace moonray

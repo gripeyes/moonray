@@ -4,6 +4,11 @@
 #include <moonray/rendering/rt/gpu/metal/NativeMediaPolicy.h>
 
 #include "NativeScene.h"
+#include "NativePortals.h"
+#include "NativeMeshMotion.h"
+#include "NativeLightMotion.h"
+#include "NativeCameras.h"
+#include "NativeLargeAperture.h"
 #include "NativeFilters.h"
 #include "NativeVdbVolume.h"
 #include "NativeDisjointMedia.h"
@@ -2703,33 +2708,40 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
         l.y = toNative(-y);
         l.z = toNative(-z);
         if (type == "MeshLight") {
-            std::vector<Vec3f> vertices;
+            std::vector<Vec3f> vertices, endVertices;
+            std::vector<Vec2f> st;
             const auto& mesh = static_cast<const pbr::MeshLight&>(light);
-            if (!mesh.getEmitterTriangles(vertices, 128) || light.getDistribution() || light.getIesData()) {
-                refuse("deforming, mapped, empty or large mesh emitter");
-                return;
+            const auto* map = read.get<rdl2::SceneObject*>("map_shader", nullptr);
+            const bool mapped = light.getDistribution() || light.getIesData() || map;
+            const bool small = !mapped && mesh.getEmitterTriangles(vertices, 128);
+            if (!small) {
+                refuse("deforming, mapped, empty or large mesh emitter"); // Phase 1 gate.
+                vertices.clear();
+                if (light.getDistribution() || light.getIesData()) return;
+                if (map) {
+                    const MaterialReader mapReader(*this, map);
+                    if (map->getSceneClass().getName() != "CheckerboardMap" ||
+                        mapReader.get<rdl2::Int>("texture_coordinates", 0) != 0) return;
+                    if (!mesh.getEmitterVertexData(vertices, endVertices, kNativeMeshTriangleLimit, &st)) return;
+                    l.meshMap = mapSlot(map, sWhite).texture;
+                    if (l.meshMap >= -1) return;
+                } else if (!mesh.getEmitterTriangles(vertices, kNativeMeshTriangleLimit)) {
+                    vertices.clear();
+                    if (!mesh.getEmitterVertexData(vertices, endVertices, kNativeMeshTriangleLimit, nullptr)) return;
+                }
             }
             l.type = native::LIGHT_MESH;
-            l.meshStart = uint32_t(mCurves.size());
-            // The final column is a cumulative area. Rescale the draw inside
-            // the selected interval, leaving two uniform triangle variates.
-            for (size_t i = 0; i < vertices.size(); i += 3) {
-                const Vec3f a = vertices[i], u = vertices[i + 1] - a, v = vertices[i + 2] - a;
-                const float area = .5f * length(cross(u, v));
-                if (area == 0.f) continue;
-                if (!std::isfinite(area) || !(l.area + area > l.area)) {
-                    refuse("mesh emitter has unrepresentable area intervals");
-                    return;
-                }
-                l.area += area;
-                mCurves.insert(mCurves.end(), {a.x,a.y,a.z, u.x,u.y,u.z, v.x,v.y,v.z, l.area});
-                ++l.meshCount;
-            }
-            if (!l.meshCount || !std::isfinite(l.area)) {
-                refuse("mesh emitter without finite area");
+            const char* problem = endVertices.empty() ? packNativeMeshEmitter(vertices, !small, l, mCurves)
+                : packNativeMovingEmitter(vertices, endVertices, st, l, mCurves);
+            if (problem) {
+                refuse(problem);
                 return;
             }
-        } else if (type == "RectLight") {
+        } else if (type == "RectLight" || type == "PortalLight") {
+            if (type == "PortalLight") {
+                refuse(type); // Phase 1 gate until portal comparisons pass.
+                l.flags |= native::LIGHT_PORTAL;
+            }
             l.type = native::LIGHT_RECT;
             l.halfWidth = .5f * read.get<rdl2::Float>("width", 1.f) * sx;
             l.halfHeight = .5f * read.get<rdl2::Float>("height", 1.f) * sy;
@@ -2772,13 +2784,20 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
     if (light.isMb()) {
         const Mat4f end = toFloat(object->get(rdl2::Node::sNodeXformKey, 1.f) * fs.mScene->getWorld2Render());
         const float sz = length(asVec3(xform.vz));
-        const Vec3f a = asVec3(end.vx) / sx, b = asVec3(end.vy) / sy, c = asVec3(end.vz) / sz;
-        auto rigid = [](Vec3f u, Vec3f v, Vec3f w) {
-            return std::abs(dot(u, u) - 1.f) < 1e-5f && std::abs(dot(v, v) - 1.f) < 1e-5f &&
-                   std::abs(dot(w, w) - 1.f) < 1e-5f && std::abs(dot(u, v)) < 1e-5f &&
-                   std::abs(dot(u, w)) < 1e-5f && std::abs(dot(v, w)) < 1e-5f && dot(cross(u, v), w) > 0.f;
-        };
-        if (!rigid(x, y, z) || !rigid(a, b, c)) refuse("non-rigid light motion");
+        Vec3f a = asVec3(end.vx) / sx, b = asVec3(end.vy) / sy, c = asVec3(end.vz) / sz;
+        if (!rigidLightAxes(x, y, z) || !rigidLightAxes(a, b, c)) {
+            refuse("non-rigid light motion"); // Phase 1 gate.
+            const float scale = uniformLightMotionScale(l, sx, sy, sz, x, y, z, a, b, c, light.getIesData());
+            if (!scale) {
+                refuse("unsupported non-rigid emitter transform");
+                return;
+            }
+            l.flags |= native::LIGHT_SCALE_MOTION;
+            l.motionEndScale = scale;
+            a /= scale;
+            b /= scale;
+            c /= scale;
+        }
         // R(open)^T R(close) rotates render-space vectors about the emitter centre.
         Quaternion3f q(x.x*a + y.x*b + z.x*c, x.y*a + y.y*b + z.y*c, x.z*a + y.z*b + z.z*c);
         if (q.r < 0.f) q *= -1.f;
@@ -2855,6 +2874,7 @@ NativeScene::addLights(const FrameState& fs)
     for (int i = 0; i < scene.getLightCount(); ++i) {
         if (scene.getLight(i)->isOn()) addLight(*scene.getLight(i), fs);
     }
+    if (!resolveNativePortals(mLightIndices, mLights)) refuse("unresolved portal light reference");
 }
 
 void
@@ -2879,6 +2899,7 @@ NativeScene::addAssignments(const FrameState& fs)
             bool any = false;
             for (size_t i = 0; i < lights->size(); ++i) {
                 const pbr::Light* light = (*lights)[i];
+                if (light->hasPortal()) continue;
                 const auto index = mLightIndices.find(light);
                 if (index == mLightIndices.end()) continue;
                 indices.push_back(index->second);
@@ -3440,12 +3461,15 @@ NativeScene::addCamera(const FrameState& fs)
     const pbr::Camera& camera = *fs.mScene->getCamera();
     const auto& cameraType = camera.getRdlCamera()->getSceneClass().getName();
     mFrame.orthographic = cameraType == "OrthographicCamera";
-    if (!mFrame.orthographic && cameraType != "PerspectiveCamera") {
-        refuse(camera.getRdlCamera()->getSceneClass().getName());
-        return;
+    const bool projective = mFrame.orthographic || cameraType == "PerspectiveCamera";
+    if (!projective) {
+        refuse(camera.getRdlCamera()->getSceneClass().getName()); // Phase 1 gate.
+        if (const char* problem = packNativeCameraProjection(camera, mFrame, mCurves)) {
+            refuse(problem);
+            return;
+        }
     }
-    const auto& perspective = static_cast<const pbr::ProjectiveCamera&>(camera);
-    MaterialReader read(*this, camera.getRdlCamera());
+    const auto* perspective = projective ? &static_cast<const pbr::ProjectiveCamera&>(camera) : nullptr;
 
     const Mat4f& toRender = camera.getCamera2Render();
     const auto axis = [&](int i) { return Vec3f(toRender[i][0], toRender[i][1], toRender[i][2]); };
@@ -3455,47 +3479,55 @@ NativeScene::addCamera(const FrameState& fs)
     Vec3f eye;
     const auto through = [&](float px, float py, float time) {
         mcrt_common::RayDifferential ray;
-        perspective.createPinholeRay(&ray, px, py, time);
+        perspective->createPinholeRay(&ray, px, py, time);
         // Put both projection endpoints in the open frame. Keep the
         // rigid camera motion separate from raster interpolation.
-        if (mFrame.orthographic) return ray.getOrigin() - axis(3);
+        if (mFrame.orthographic) {
+            Vec3f origin = ray.getOrigin();
+            if (time != 0.f) origin = transformPoint(camera.computeCamera2Render(time).inverse() * toRender, origin);
+            return origin - axis(3);
+        }
         if (time == 0.f) eye = ray.getOrigin();
         Vec3f d = ray.getDirection();
         if (time != 0.f) d = transformVector(camera.computeCamera2Render(time).inverse() * toRender, d);
         return d / -dot(d, backward);
     };
-    if (camera.getIsDofEnabled()) {
+    if (projective && camera.getIsDofEnabled()) {
         // Reuse the CPU lens vertices or the level-zero nearest-filter image
         // density. ProjectiveCamera uses sampleLens for position only.
-        const auto& lens = perspective.getLensDistribution();
+        const auto& lens = perspective->getLensDistribution();
         mFrame.apertureOffset = mCurves.size();
         if (const auto* image = lens.image()) {
             const int w = image->getWidth(), h = image->getHeight();
             if (w <= 0 || h <= 0 || uint64_t(w) * h > 16777216) {
                 refuse("invalid aperture image or more than 16M texels");
-                return;
-            }
-            mFrame.apertureWidth = w;
-            mFrame.apertureHeight = h;
-            mCurves.resize(mCurves.size() + h + 1 + size_t(h) * (w + 1));
-            float* rows = mCurves.data() + mFrame.apertureOffset;
-            double total = 0.;
-            for (int y = 0; y < h; ++y) {
-                float* line = rows + h + 1 + size_t(y) * (w + 1);
-                double sum = 0.;
-                for (int x = 0; x < w; ++x) {
-                    sum += image->pdf((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
-                    line[x + 1] = float(sum);
+                if (const char* problem = packNativeLargeAperture(*image, mFrame, mCurves)) {
+                    refuse(problem);
+                    return;
                 }
-                if (sum > 0.) for (int x = 1; x <= w; ++x) line[x] /= float(sum);
-                total += sum;
-                rows[y + 1] = float(total);
+            } else {
+                mFrame.apertureWidth = w;
+                mFrame.apertureHeight = h;
+                mCurves.resize(mCurves.size() + h + 1 + size_t(h) * (w + 1));
+                float* rows = mCurves.data() + mFrame.apertureOffset;
+                double total = 0.;
+                for (int y = 0; y < h; ++y) {
+                    float* line = rows + h + 1 + size_t(y) * (w + 1);
+                    double sum = 0.;
+                    for (int x = 0; x < w; ++x) {
+                        sum += image->pdf((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
+                        line[x + 1] = float(sum);
+                    }
+                    if (sum > 0.) for (int x = 1; x <= w; ++x) line[x] /= float(sum);
+                    total += sum;
+                    rows[y + 1] = float(total);
+                }
+                if (!(total > 0.) || !std::isfinite(total)) {
+                    refuse("invalid aperture density");
+                    return;
+                }
+                for (int y = 1; y <= h; ++y) rows[y] /= float(total);
             }
-            if (!(total > 0.) || !std::isfinite(total)) {
-                refuse("invalid aperture density");
-                return;
-            }
-            for (int y = 1; y <= h; ++y) rows[y] /= float(total);
         } else if (lens.polygonSize()) {
             mFrame.apertureSides = lens.polygonSize();
             for (int i = 0; i < lens.polygonSize(); ++i) {
@@ -3503,11 +3535,11 @@ NativeScene::addCamera(const FrameState& fs)
                 mCurves.insert(mCurves.end(), {v.x, v.y});
             }
         }
-        mFrame.lensRadius = perspective.getDofLensRadius();
-        mFrame.focusDistance = perspective.getDofFocusDistance();
+        mFrame.lensRadius = perspective->getDofLensRadius();
+        mFrame.focusDistance = perspective->getDofFocusDistance();
     }
     const float w = fs.mWidth, h = fs.mHeight;
-    const Mat4f projection = perspective.computeCamera2Screen(0.f);
+    const Mat4f projection = projective ? perspective->computeCamera2Screen(0.f) : Mat4f(one);
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) mFrame.projection[4 * r + c] = projection[c][r == 2 ? 3 : r];
     }
@@ -3516,7 +3548,7 @@ NativeScene::addCamera(const FrameState& fs)
     mFrame.cameraFlags = 0;
     mFrame.shutterBias = camera.getShutterBias();
     if (camera.getMotionBlur()) {
-        const Mat4f close = perspective.computeCamera2Screen(1.f);
+        const Mat4f close = projective ? perspective->computeCamera2Screen(1.f) : projection;
         if (projection != close) {
             if (mFrame.orthographic) refuse("animated orthographic projection");
             mFrame.animatedProjection = 1;
@@ -3539,10 +3571,15 @@ NativeScene::addCamera(const FrameState& fs)
             mFrame.inverseShift = toNative(asVec3(inverse.vw));
         }
     }
-    const Vec3f origin = through(0.f, 0.f, 0.f);
-    const Vec3f right = (through(w, 0.f, 0.f) - origin) / w, up = (through(0.f, h, 0.f) - origin) / h;
+    const Vec3f origin = projective ? through(0.f, 0.f, 0.f) : Vec3f(zero);
+    const Vec3f right = projective ? (through(w, 0.f, 0.f) - origin) / w : Vec3f(zero);
+    const Vec3f up = projective ? (through(0.f, h, 0.f) - origin) / h : Vec3f(zero);
     mFrame.cameraCenter = toNative(axis(3));
-    if (mFrame.orthographic) eye = axis(3);
+    if (mFrame.orthographic || !projective) eye = axis(3);
+    if (!projective) {
+        mFrame.closeThrough = {camera.getRegionToApertureOffsetX(), camera.getRegionToApertureOffsetY(), 0.f};
+        mFrame.closePixelAngle = 1.f / std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
+    }
     if (mFrame.animatedProjection) {
         const Vec3f corner = through(0.f, 0.f, 1.f);
         const Vec3f dx = (through(w, 0.f, 1.f) - corner) / w;
@@ -3716,8 +3753,6 @@ NativeScene::extraFeatures() const
             extra |= native::EXTRA_USD_CONSTANT_NORMAL;
         }
     }
-    for (const auto& filter : mFilters)
-        if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     for (const auto& map : mMapInstructions) {
         if (map.operation == native::MAP_HAIR_LENGTH || map.operation == native::MAP_HAIR_COLUMN)
             extra |= native::EXTRA_HAIR_MAPS;
@@ -3740,6 +3775,20 @@ NativeScene::extraFeatures() const
         if (isMaterialXChannelOperation(op.operation) || op.operation == native::MAP_INSTANCE_OBJECT ||
             op.operation == native::MAP_CHANNEL_COLOR || op.operation == native::MAP_MONO_COLOR)
             extra |= native::EXTRA_MX_CHANNEL;
+    }
+    extra |= mFrame.cameraProjection || (mFrame.cameraProjectionFlags & native::CAMERA_LARGE_APERTURE) ||
+                     (mFrame.orthographic && mFrame.animatedProjection)
+        ? native::EXTRA_CAMERA_PROJECTION : 0;
+    for (const auto& filter : mFilters) {
+        if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+        if (filter.flags & native::LIGHTFILTER_WIDE_STACK) extra |= native::EXTRA_DEEP_LIGHT_FILTERS;
+    }
+    for (const auto& light : mLights) {
+        if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
+        if (light.flags & native::LIGHT_MESH_TREE) extra |= native::EXTRA_MESH_LIGHT_TREE;
+        if (light.flags & native::LIGHT_MESH_VERTEX_DATA) extra |= native::EXTRA_MESH_LIGHT_VERTEX_DATA;
+        if (light.shadowCurve > 3 && light.maxShadowDistance > light.minShadowDistance)
+            extra |= native::EXTRA_SHADOW_FALLOFF;
     }
     return extra;
 }
