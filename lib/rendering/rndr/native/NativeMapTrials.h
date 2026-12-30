@@ -9,8 +9,13 @@ namespace moonray::rndr {
 
 inline bool nativeMapTrial(const char* name)
 {
+#if defined(MOONRAY_NATIVE_PHASE2_TRIALS)
     const char* value = std::getenv(name);
     return value && value[0] == '1' && value[1] == '\0';
+#else
+    (void)name;
+    return false;
+#endif
 }
 
 // RampMap accepts twenty points. ColorRampControl stores the first ten
