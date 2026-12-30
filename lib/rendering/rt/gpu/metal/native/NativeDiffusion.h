@@ -158,7 +158,7 @@ inline bool diffuseBelow(const device Frame& frame, const device Tile* tiles, co
         for (uint step = 0; step < 64 && near < far; ++step) {
             if (!findSurface(frame, tracer, records, kDiffuseRay, near, walk.footprint, 0.f,
                              rayOrigin, dir, far, hit)) break;
-            if (hit.assignment >= 0 && frame.assignments[hit.assignment].material == int(walk.material)) {
+            if (walkMember(frame, path.shadowReceiver, hit.assignment)) {
                 found = true;
                 break;
             }

@@ -1972,7 +1972,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                         m.flags |= native::MATERIAL_WALK_NORMAL_MAP;
                     }
                     read.requireOff("crease_attenuation", "crease attenuation");
-                    read.requireOff("sss_trace_set", "a trace set for subsurface scattering");
                 }
 
                 if (!black("diffuse_transmission_color") && !zero("diffuse_transmission")) {
@@ -2209,6 +2208,8 @@ NativeScene::addAssignments(const FrameState& fs)
     const rdl2::Layer& layer = *fs.mLayer;
     std::map<std::pair<const pbr::LightPtrList*, std::vector<uint32_t>>, native::Assignment> lists;
     std::map<std::pair<const pbr::LightFilterList*, const pbr::Light*>, uint32_t> chains;
+    std::map<const rdl2::TraceSet*, uint32_t> traceSets;
+    std::map<const rdl2::Material*, uint32_t> roots;
     NativeFilters compiler(*this);
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
@@ -2252,7 +2253,32 @@ NativeScene::addAssignments(const FrameState& fs)
             assignment.material = -1;
         }
         if (part.first) {
-            assignment.material = addMaterial(layer.lookupMaterial(id));
+            const auto* root = layer.lookupMaterial(id);
+            assignment.material = addMaterial(root);
+            // Selection can alias a child material. Default SSS visibility
+            // still uses root identity, just as IntersectionFilters does.
+            assignment.root = roots.emplace(root, roots.size()).first->second;
+            if (root) {
+                const auto* object = MaterialReader(*this, root).get<rdl2::SceneObject*>("sss_trace_set", nullptr);
+                if (object) {
+                    const auto* set = object->asA<rdl2::TraceSet>();
+                    if (!set) {
+                        refuse("invalid subsurface trace set");
+                    } else {
+                        const auto entry = traceSets.emplace(set, mLightLists.size() + 1);
+                        assignment.traceSet = entry.first->second;
+                        if (entry.second) {
+                            const size_t start = mLightLists.size();
+                            mLightLists.resize(start + (layer.getAssignmentCount() + 31) / 32);
+                            for (int j = 0; j < layer.getAssignmentCount(); ++j) {
+                                const auto gp = layer.lookupGeomAndPart(j);
+                                if (gp.first && set->getAssignmentId(gp.first, gp.second) >= 0)
+                                    mLightLists[start + j / 32] |= 1u << (j % 32);
+                            }
+                        }
+                    }
+                }
+            }
             const auto* displacement = layer.lookupDisplacement(id);
             assignment.displacement.texture = -1;
             if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {

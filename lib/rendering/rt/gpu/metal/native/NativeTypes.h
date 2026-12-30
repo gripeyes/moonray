@@ -453,6 +453,7 @@ struct Mesh
 struct Assignment
 {
     int material;               // -1 is not renderable
+    uint root, traceSet;         // original shader identity and one-based assignment mask
     uint firstLight, lightCount;
     Slot displacement;          // vector program evaluated on the smooth mesh
     uint fiberTransform;        // three basis vectors in curves when fibers are enabled
