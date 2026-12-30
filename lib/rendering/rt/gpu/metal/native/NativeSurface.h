@@ -30,6 +30,7 @@ constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
 constant bool kIridescence = kFeatures & FEATURE_IRIDESCENCE;
 constant bool kMapRamp = kFeatures & FEATURE_MAP_RAMP;
+constant bool kGlitter = (kExtraFeatures & EXTRA_GLITTER) != 0;
 constant bool kToon = (kExtraFeatures & EXTRA_TOON) != 0;
 
 // ---- images
@@ -671,6 +672,10 @@ inline float3 conductorFresnel(float c, float3 eta, float3 k)
     const float3 e = 2.f * eta * c;
     return .5f * ((t - e + 1.f) / (t + e + 1.f) + (factor - e + c2) / (factor + e + c2));
 }
+
+#include "NativeGlitter.h"
+#include "NativeGlitterLobes.h"
+#include "NativeGlitterBsdf.h"
 
 // ratio is incident / transmitted
 inline float dielectricFresnel(float c, float ratio)

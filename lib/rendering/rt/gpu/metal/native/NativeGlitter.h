@@ -5,14 +5,42 @@
 
 // DWA glitter uses Worley v2 sphere/footprint overlap, before constructing
 // the macroflake, stochastic microflake and dense microfacet BSDF lobes.
-#include <metal_stdlib>
-
-namespace moonray {
-namespace native {
+// Included inside moonray::native after NativeMath.h.
 
 constexpr uint kGlitterTableSize = 16384;
 constexpr uint kGlitterStyleTableSize = 10000;
 constexpr uint kGlitterMaxFlakes = 1500;
+constexpr float kGlitterEpsilon = 1.e-6f;
+
+struct GlitterDeformation
+{
+    float3 x, y, z;
+    float2 scale;
+    float shear;
+    bool enabled;
+};
+
+inline GlitterDeformation glitterDeformation(float3 currentS, float3 currentT,
+                                             float3 referenceS, float3 referenceT)
+{
+    GlitterDeformation result{};
+    const float3 currentCross = cross(currentS, currentT);
+    const float3 referenceCross = cross(referenceS, referenceT);
+    if (length(currentCross) < kGlitterEpsilon || length(referenceCross) < kGlitterEpsilon) {
+        return result;
+    }
+
+    const float3 currentX = normalize(currentS);
+    const float3 currentY = normalize(cross(normalize(currentCross), currentX));
+    result.z = normalize(referenceCross);
+    result.x = normalize(referenceS);
+    result.y = normalize(cross(result.z, result.x));
+    result.scale = abs(float2(dot(currentS, currentX), dot(currentT, currentY)) /
+                       float2(dot(referenceS, result.x), dot(referenceT, result.y)));
+    result.shear = dot(normalize(referenceT), result.x) - dot(normalize(currentT), currentX);
+    result.enabled = true;
+    return result;
+}
 
 struct GlitterWorleyTables
 {
@@ -30,13 +58,36 @@ struct GlitterFootprint
     float area;
     float radius;
     float searchRadius;
+    float microfacetBlend;
+    GlitterDeformation deformation;
 };
+
+inline GlitterFootprint makeGlitterFootprint(float3 position, float3 normal, float3 dPds, float3 dPdt,
+                                             float2 dx, float2 dy, float density,
+                                             float searchRadiusFactor, float lodQuality)
+{
+    dPds *= density;
+    dPdt *= density;
+    GlitterFootprint footprint{};
+    footprint.position = position * density;
+    footprint.normal = normalize(normal);
+    footprint.area = length(cross(dPds * dx.x + dPdt * dx.y, dPds * dy.x + dPdt * dy.y));
+    footprint.radius = sqrt(footprint.area / M_PI_F);
+    footprint.searchRadius = footprint.radius * searchRadiusFactor;
+    const int blendStart = int(100.f + 800.f * saturate(lodQuality));
+    const int blendEnd = min(4 * blendStart, int(kGlitterMaxFlakes));
+    const float estimatedFeatures = floor(3.f * footprint.area + 1.f);
+    footprint.microfacetBlend = saturate((estimatedFeatures - float(blendStart)) /
+                                         float(blendEnd - blendStart));
+    return footprint;
+}
 
 struct GlitterFlake
 {
     float weight;
     ushort id;
     ushort style;
+    float2 uv;
 };
 
 inline int glitterPerm(const thread GlitterWorleyTables& table, int index)
@@ -44,18 +95,29 @@ inline int glitterPerm(const thread GlitterWorleyTables& table, int index)
     return table.permutation[uint(index) & (kGlitterTableSize - 1)];
 }
 
-inline float glitterOverlap(const thread GlitterFootprint& hit, float3 offset, float radius)
+inline float glitterOverlap(const thread GlitterFootprint& hit, float3 offset, float radius,
+                            thread float2& uv)
 {
-    // Worley v2 uses the square of the overlap diameter relative to the
-    // footprint area. Preserve the CPU heuristic, including its containment cap.
     const float height = dot(offset, hit.normal);
     const float diskRadiusSquared = radius * radius - height * height;
-    if (diskRadiusSquared < 1.e-6f || hit.area <= 0.f) return 0.f;
-    const float diskRadius = sqrt(diskRadiusSquared);
-    const float distance = length(offset - height * hit.normal);
+    if (diskRadiusSquared < kGlitterEpsilon) return 0.f;
+    float diskRadius = sqrt(diskRadiusSquared);
+    float3 diskOffset = offset - height * hit.normal;
+    if (hit.deformation.enabled) {
+        const thread GlitterDeformation& deformation = hit.deformation;
+        diskRadius *= min(1.f, min(deformation.scale.x, deformation.scale.y));
+        diskOffset.x -= deformation.shear * diskOffset.y;
+        diskOffset = dot(diskOffset, deformation.x) * deformation.scale.x * deformation.x +
+                     dot(diskOffset, deformation.y) * deformation.scale.y * deformation.y +
+                     dot(diskOffset, deformation.z) * deformation.z;
+    }
+    const float distance = length(diskOffset);
     const float overlap = clamp(diskRadius + hit.radius - distance,
                                 0.f, 2.f * min(diskRadius, hit.radius));
-    return min(1.f, M_PI_F * overlap * overlap / hit.area);
+    const Basis disk = basisAround(hit.normal);
+    uv = float2(dot(disk.x, diskOffset), -dot(disk.y, diskOffset)) / diskRadius;
+    const float area = M_PI_F * overlap * overlap;
+    return area > hit.area ? 1.f : area / hit.area;
 }
 
 inline void gatherGlitterCell(const thread GlitterWorleyTables& table,
@@ -73,8 +135,9 @@ inline void gatherGlitterCell(const thread GlitterWorleyTables& table,
         const float styleValue = table.styleRandoms[(7u * hash) & (kGlitterStyleTableSize - 1)];
         const uint style = uint(styleValue > styleCdf.x);
         if (styleValue <= styleCdf.y) {
-            const float weight = glitterOverlap(hit, hit.position - center, radii[style]);
-            if (weight > 1.e-5f) flakes[count++] = {weight, ushort(hash), ushort(style)};
+            float2 uv;
+            const float weight = glitterOverlap(hit, hit.position - center, radii[style], uv);
+            if (weight > kGlitterEpsilon) flakes[count++] = {weight, ushort(hash), ushort(style), uv};
         }
         hash = (hash + 1) & (kGlitterTableSize - 1);
     }
@@ -108,8 +171,17 @@ inline uint gatherGlitter(const thread GlitterWorleyTables& table, const thread 
             }
         }
     }
-    return count; // The BSDF builder still needs to order these by ID.
+    // ID order gives persistent flake identities as the footprint changes.
+    for (uint gap = count / 2; gap != 0; gap /= 2) {
+        for (uint i = gap; i < count; ++i) {
+            const GlitterFlake current = flakes[i];
+            uint j = i;
+            while (j >= gap && flakes[j - gap].id > current.id) {
+                flakes[j] = flakes[j - gap];
+                j -= gap;
+            }
+            flakes[j] = current;
+        }
+    }
+    return count;
 }
-
-} // namespace native
-} // namespace moonray

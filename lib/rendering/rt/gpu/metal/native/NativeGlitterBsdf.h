@@ -19,8 +19,11 @@ struct GlitterMicroflake
     Basis axes;
     float3 macroColors[4];
     const device packed_float3* normals;
+    const device float* randoms;
+    float3 variation;
     thread const GlitterFlake* flakes;
     uint count;
+    uint macroCount;
     float cosGamma;
     float width;
 };
@@ -40,7 +43,8 @@ inline GlitterReflectionWeights glitterReflectionWeights(thread const GlitterMic
         weights.total += w;
         if (dot(toward, reflect(-from, n)) >= micro.cosGamma) {
             weights.intersect += w;
-            weights.color += w * micro.macroColors[i % 4u];
+            const float3 base = micro.macroColors[i % micro.macroCount];
+            weights.color += w * glitterVaryColor(base, micro.variation, micro.flakes[i].id, micro.randoms);
         }
     }
     if (weights.intersect > kLightEpsilon) weights.color /= weights.intersect;

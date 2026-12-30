@@ -173,6 +173,7 @@ enum Features
 enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
+    EXTRA_GLITTER = 1u << 10,
     EXTRA_TOON = 1u << 11,
     EXTRA_COATED_GLASS = 1u << 12,
     EXTRA_USD_MAPPED_PARAMETERS = 1u << 13,
