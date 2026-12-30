@@ -95,6 +95,7 @@ struct VdbOpticalResult
     float opticalLength;
     float distance;
     bool opaque;
+    bool occupied;
 };
 
 inline VdbOpticalResult
@@ -107,6 +108,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
     const uint mode = depth == 0 ? medium.gridInterpolation : 0u;
     VdbOpticalResult result = {};
     while (runs.next(begin, end)) {
+        result.occupied = true;
         const float first = begin + step * jitter;
         const uint count = uint(ceil(max(0.f, (end - first) / step)));
         float previous = begin;

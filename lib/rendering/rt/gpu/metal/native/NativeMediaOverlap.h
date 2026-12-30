@@ -27,7 +27,7 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
                                const device HitGroupData* records, thread const Trace& tracer,
                                float3 p, float3 wi, float start, float stop, uint mask,
                                float time, uint depth, uint nonMirror, Random rng,
-                               thread float3& transmittance)
+                               thread float3& transmittance, thread bool& scattered)
 {
     float2 bounds[kMaxNativeMedia];
     uint ids[kMaxNativeMedia];
@@ -42,6 +42,8 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
         }
     }
 
+    const bool sampleScattering = !scattered;
+    scattered |= count != 0;
     float3 radiance = 0.f;
     for (uint segment = 0; begin < stop; ++segment) {
         float end = stop;
@@ -76,7 +78,7 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
                                        (end - begin) * (1.f - .5f * tau), tau < 1e-3f);
         radiance += transmittance * emission * select(float3(0.f), integral, extinction > 1e-6f);
         const float totalScattering = volumeLuminance(scattering);
-        if (assignment >= 0 && totalScattering > 0.f) {
+        if (sampleScattering && assignment >= 0 && totalScattering > 0.f) {
             const float g = volumeLuminance(anisotropy) / totalScattering;
             const Random segmentRng{rng.index, mixBits(rng.key ^ segment), rng.dimension};
             radiance += transmittance * singleScatter(frame, tiles, records, tracer, nullptr, p, wi,

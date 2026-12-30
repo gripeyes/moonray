@@ -126,14 +126,14 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
                               const device HitGroupData* records, thread const Trace& tracer,
                               const device Medium& medium, float3 origin, float3 direction,
                               float begin, float end, float time, uint depth, uint nonMirror,
-                              Random rng, thread float3& transmittance)
+                              Random rng, thread float3& transmittance, thread bool& scattered)
 {
     const float3 sigma(medium.extinction);
     const bool grid = kVdbMedium && medium.grid >= 0;
     const float jitter = grid ? rng.pair().x : .5f;
     const VdbOpticalResult optical = grid
         ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth)
-        : VdbOpticalResult{end - begin, 0.f, false};
+        : VdbOpticalResult{end - begin, 0.f, false, true};
     const float3 opticalDepth = sigma * optical.opticalLength;
     transmittance = optical.opaque ? float3(0.f) : exp(-opticalDepth);
     float3 radiance = 0.f;
@@ -142,9 +142,12 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
             (end - begin) * (1.f - 0.5f * opticalDepth), opticalDepth < 1e-3f);
         radiance = float3(medium.emission) * select(float3(0.f), integrated, sigma > 1e-6f);
     }
-    radiance += singleScatter(frame, tiles, records, tracer, grid ? &medium : nullptr,
-        origin, direction, begin, end, time, nonMirror, rng, optical.opticalLength, jitter,
-        depth, medium.assignment, sigma, sigma * float3(medium.albedo), medium.g);
+    if (!scattered && optical.occupied) {
+        scattered = true;
+        radiance += singleScatter(frame, tiles, records, tracer, grid ? &medium : nullptr,
+            origin, direction, begin, end, time, nonMirror, rng, optical.opticalLength, jitter,
+            depth, medium.assignment, sigma, sigma * float3(medium.albedo), medium.g);
+    }
     return radiance;
 }
 

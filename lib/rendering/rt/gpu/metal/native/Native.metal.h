@@ -1000,13 +1000,15 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             float begin = path.tMin, end = found ? hit.distance : farthest;
             Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
                              mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
+            bool scattered = (path.flags & PATH_VOLUME) != 0;
             if (kMediaOverlap) {
                 radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
-                    begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT);
+                    begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
             } else if (mediumInterval(frame.media[0], indirectOrigin, direction, mask, begin, end)) {
                 radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0], indirectOrigin,
-                    direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT);
+                    direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
             }
+            if (scattered) path.flags |= PATH_VOLUME;
         }
 
         // Lights on the way. MoonRay lets them overlap without hiding each other.
@@ -1394,7 +1396,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.lightChoice = choice;
     path.lightNormal = packedLightN;
     path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
-    path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
+    path.flags = (path.flags & (PATH_ALPHA | PATH_VOLUME | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
                  (lobe.transmits() ? PATH_TRANSMITTED : 0u) |
                  (kind == 1 ? PATH_FROM_DIFFUSE : kind == 2 ? PATH_FROM_GLOSSY : PATH_FROM_MIRROR);
     path.distance += hit.distance;
