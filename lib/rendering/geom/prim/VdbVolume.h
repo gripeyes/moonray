@@ -520,6 +520,8 @@ public:
         return mTopologyIntersectors.front().bbox();
     }
 
+    openvdb::CoordBBox getActiveVoxelBounds() const { return mTopologyGrid->evalActiveVoxelBoundingBox(); }
+
     const auto& getDensityTopology() const { return mTopologyIntersectors.front().tree(); }
 
     Interpolation getDensityInterpolation() const { return mInterpolationMode; }

@@ -11,6 +11,26 @@ constant bool kMedia = kExtraFeatures & EXTRA_MEDIA;
 #include "NativeConvexMedium.h"
 #include "NativeVdbMotion.h"
 
+// The CPU finds a VDB through the box around its active voxels, on a ray without an end.
+inline bool hitsVdbProxy(const device Frame& frame, const device Medium& m, float3 p, float3 d, float nearT)
+{
+    const device float* grid = frame.volumeGrids + m.grid;
+    const device float* topology = grid + as_type<uint>(grid[kVolumeTopology]);
+    float entry = -kInfinity, exit = kInfinity;
+    for (uint i = 0; i != 3; ++i) {
+        const float lower = topology[kTopologyLower + i] - m.gridCenter[i];
+        const float upper = topology[kTopologyUpper + i] - m.gridCenter[i];
+        if (d[i] == 0.f) {
+            if (p[i] < lower || p[i] > upper) return false;
+        } else {
+            const float a = (lower - p[i]) / d[i], b = (upper - p[i]) / d[i];
+            entry = max(entry, min(a, b));
+            exit = min(exit, max(a, b));
+        }
+    }
+    return exit >= max(entry, nearT);
+}
+
 // Keep metric distances when the primitive transform contains scale.
 inline bool mediumInterval(const device Frame& frame, const device Medium& m, float3 origin, float3 dir, uint mask,
                            thread float& begin, thread float& end, float time = 0.f)
@@ -21,6 +41,7 @@ inline bool mediumInterval(const device Frame& frame, const device Medium& m, fl
     const float3 p = rowsTimes(m.toLocal, origin, 1.f);
     const float3 d = rowsTimes(m.toLocal, dir, 0.f);
     const float3 extent(m.halfSize);
+    if (kVdbMedium && m.grid >= 0 && !hitsVdbProxy(frame, m, p, d, begin)) return false;
     for (uint i = 0; i != 3; ++i) {
         if (d[i] == 0.f) {
             if (abs(p[i]) >= extent[i]) return false;

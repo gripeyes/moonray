@@ -102,6 +102,13 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
         data.resize(start);
         return "a VDB exceeding the native sparse topology budget";
     }
+    // The CPU's BVH proxy (VdbVolume::initialize) spans the outermost active voxels. A ray that
+    // misses it never sees the interpolated falloff outside.
+    const auto activeBounds = volume.getActiveVoxelBounds();
+    for (int i = 0; i != 3; ++i) {
+        data[topologyStart + native::kTopologyLower + i] = float(activeBounds.min()[i]);
+        data[topologyStart + native::kTopologyUpper + i] = float(activeBounds.max()[i]);
+    }
     data[start + native::kVolumeTopology] = sparse::bits(uint32_t(topologyStart - start));
     data[start + native::kVolumeMotionX] = motion.x;
     data[start + native::kVolumeMotionY] = motion.y;

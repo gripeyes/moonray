@@ -12,6 +12,9 @@ enum {
     kVolumeMotionY = 14,
     kVolumeTopology = 15,
     kVolumeMotionZ = 16,
+    // Topology grids are only read by voxel, so their spare slots hold the active voxel box.
+    kTopologyLower = 12,
+    kTopologyUpper = 15,
 };
 
 } // namespace moonray::native
