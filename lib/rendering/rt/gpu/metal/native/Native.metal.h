@@ -1014,6 +1014,19 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         path.width += path.spread * hit.distance;
         path.shadowReceiver = hit.assignment;
         if (material.flags & MATERIAL_WALK_SPATIAL) {
+            if (frame.walkEntry) {
+                static_assert(MLI_MAX_LEVELS_COUNT <= 16, "WalkEntry override capacity");
+                device WalkEntry& entry = *reinterpret_cast<device WalkEntry*>(walk + 1);
+                entry.ng = hit.ng;
+                entry.dpds = hit.dpds;
+                entry.dpdt = hit.dpdt;
+                entry.wo = hit.wo;
+                entry.mesh = hit.mesh;
+                entry.corner = hit.corner;
+                entry.weights = hit.weights;
+                entry.overrideCount = hit.overrideCount;
+                for (uint j = 0; j < hit.overrideCount; ++j) entry.overrides[j] = hit.overrides[j];
+            }
             walk->entryS = hit.st.x;
             walk->entryT = hit.st.y;
             walk->entryWidthS = hit.footprint.x;
@@ -1261,7 +1274,10 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
         tracer = {accel, table, path.time};                                                                        \
     device Pixel& pixel = pixels[path.pixel];                                                           \
     const uint packed = pixelList[path.pixel].x;                                                        \
-    if (stepPath(frame, tiles, records, tracer, path, walks + slot, pixel,                              \
+    const uint stride = sizeof(Walk) + (kSpatialGraph && frame.walkEntry ? sizeof(WalkEntry) : 0);      \
+    device uchar* base = reinterpret_cast<device uchar*>(walks);                                        \
+    device Walk* walk = reinterpret_cast<device Walk*>(base + slot * stride);                           \
+    if (stepPath(frame, tiles, records, tracer, path, walk, pixel,                              \
                  layers + path.pixel * frame.layerFloats,                                               \
                  uint2(packed & 0xffffu, packed >> 16))) {                                              \
         nextLive[atomic_fetch_add_explicit(counts + filling, 1, memory_order_relaxed)] = slot;          \

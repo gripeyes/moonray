@@ -249,8 +249,23 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
         if (interior) {
             throughput *= density / pdf;
             GraphContext collision = {};
+            Hit entryHit; // survives density, fiber and color evaluation at this event
             float local;
             if (spatial) {
+                if (frame.walkEntry) {
+                    const device WalkEntry& entry = *reinterpret_cast<const device WalkEntry*>(&walk + 1);
+                    entryHit.mesh = entry.mesh;
+                    entryHit.corner = entry.corner;
+                    entryHit.weights = entry.weights;
+                    entryHit.overrideCount = entry.overrideCount;
+                    for (uint j = 0; j < entry.overrideCount; ++j) entryHit.overrides[j] = entry.overrides[j];
+                    collision.hit = &entryHit;
+                    collision.normal = walk.normal;
+                    collision.geometric = entry.ng;
+                    collision.dpds = entry.dpds;
+                    collision.dpdt = entry.dpdt;
+                    collision.wo = entry.wo;
+                }
                 collision.position = position;
                 collision.st = float2(walk.entryS, walk.entryT);
                 collision.footprint = float2(walk.entryWidthS, walk.entryWidthT);

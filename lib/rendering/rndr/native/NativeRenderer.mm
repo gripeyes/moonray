@@ -773,7 +773,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             buffer = Buffer([m.mDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared]);
         };
         allocate(m.mPaths, paths * sizeof(native::Path));
-        allocate(m.mWalks, m.mScene.mWalkWaves ? paths * sizeof(native::Walk) : sizeof(native::Walk));
+        const size_t walkBytes = sizeof(native::Walk) + (frame.walkEntry ? sizeof(native::WalkEntry) : 0);
+        allocate(m.mWalks, m.mScene.mWalkWaves ? paths * walkBytes : sizeof(native::Walk));
         allocate(m.mLive[0], paths * sizeof(uint32_t));
         allocate(m.mLive[1], paths * sizeof(uint32_t));
         allocate(m.mCounts, 4 * sizeof(uint32_t));

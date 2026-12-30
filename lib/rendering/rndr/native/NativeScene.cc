@@ -1894,7 +1894,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
                         inspect(m.walkColor);
                         inspect(m.walkDensity);
                         if (fibers) inspect(m.fiberDirection);
-                        if (position && surfaceState) refuse("walk position mixed with surface-frame attributes");
+                        if (position && surfaceState) mFrame.walkEntry = 1;
                         if (position) m.flags |= native::MATERIAL_WALK_SPATIAL;
                     }
                 }
