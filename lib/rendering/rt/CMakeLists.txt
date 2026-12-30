@@ -86,6 +86,7 @@ if (MOONRAY_USE_METAL)
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/SphericalTriangle.hh
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/SphericalDisk.hh
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/SphericalRectangle.hh
+             ${CMAKE_CURRENT_SOURCE_DIR}/gpu/optix/EmbreeRoundlineIntersector.h
              ${CMAKE_CURRENT_SOURCE_DIR}/gpu/*.h)
         add_custom_command(
             OUTPUT ${metalLibFile}

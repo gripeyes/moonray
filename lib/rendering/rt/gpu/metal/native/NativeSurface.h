@@ -379,6 +379,7 @@ struct Hit
     float time;
     float edgeDistance2;
     float shadowEpsilon;
+    float curveEpsilon;
     uint overrides[MLI_MAX_LEVELS_COUNT];
     uint overrideCount;
     uint mesh;

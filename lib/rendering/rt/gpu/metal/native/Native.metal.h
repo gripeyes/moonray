@@ -248,6 +248,8 @@ inline float3 primitiveMotion(const device Frame& frame, thread const Found& fou
             transformPoint(start, position - .01f * delta)) / .02f;
 }
 
+#include "NativeCurves.h"
+
 template <typename Found>
 inline bool describeAnalytic(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
                              thread const PerRayData& prd, float time, float width, float spread,
@@ -257,6 +259,8 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
     if (!prd.hasCustomHit || prd.customLeaf != leaf || prd.customPrimitive != found.primitive_id ||
         prd.customDistance != found.distance || leaf >= frame.hitGroupCount) return false;
     const device auto& record = records[leaf];
+    if (frame.curveCount && record.mSurface == SURFACE_CURVE)
+        return describeRoundLinear(frame, found, record, prd, time, width, spread, origin, direction, hit);
     const float3 p = prd.customNormal;
     float3 ds = 0.f, dt = 0.f;
     hit = {};
@@ -332,6 +336,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const device auto* index = record.mMeshIndices + first;
     const float2 uv = found.triangle_barycentric_coord;
     hit.time = time;
+    hit.curveEpsilon = 0.f;
     hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
     hit.mesh = leaf;
     hit.corner = mesh.firstCorner + first;
@@ -416,7 +421,7 @@ inline bool findSurface(const device Frame& frame, thread const Trace& tracer, c
     const auto found = tracer.trace(metal::raytracing::ray(origin, direction, nearest, farthest),
                                     kMetalRegularRayMask, false, prd);
     if (found.type == intersection_type::none || prd.badInstancePath || !found.instance_count) return false;
-    if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+    if (((kFeatures & FEATURE_ANALYTIC) || frame.curveCount) && found.type == intersection_type::bounding_box) {
         return describeAnalytic(frame, found, records, prd, tracer.time, startWidth, spread, origin, direction, hit);
     }
     if (found.type != intersection_type::triangle) return false;
@@ -502,7 +507,7 @@ inline float unshadowed(const device Frame& frame, const device Tile* tiles, con
         if (found.type == intersection_type::none) return passes;
         if (!found.instance_count) return 0.f;
         Hit hit;
-        if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+        if (((kFeatures & FEATURE_ANALYTIC) || frame.curveCount) && found.type == intersection_type::bounding_box) {
             if (!describeAnalytic(frame, found, records, prd, tracer.time, 0.f, 0.f,
                                   origin, sample.direction, hit)) return 0.f;
         } else if (found.type == intersection_type::triangle) {
@@ -935,6 +940,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const uint mask = rayMask(path.flags);
 
     Hit hit;
+    hit.curveEpsilon = 0.f;
     AutobumpInstance bump;
     Surface surface;
     surface.shadowFix = frame.shadowFix;
@@ -1128,7 +1134,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
     Random random = {path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
                      depths.x * 1024u + 8u + (exit ? 512u : 0u)};
-    const float nearest = 1e-5f * max(path.distance + hit.distance, 1.f);
+    const float nearest = frame.curveCount && hit.curveEpsilon > 0.f ? hit.curveEpsilon :
+                          1e-5f * max(path.distance + hit.distance, 1.f);
 
     const float shadowNear = max(nearest, hit.shadowEpsilon);
     // Light samples: a shadow ray to every light at the first surface. Later on all

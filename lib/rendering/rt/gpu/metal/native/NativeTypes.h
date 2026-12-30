@@ -566,6 +566,7 @@ struct Frame
     float projectionDelta[12];
     float projection[12]; // screen x, y and homogeneous denominator
     uint motionOutput, geometryMotion, lightMotion, analytic;
+    uint curveCount;
     uint wire;
     float primaryDifferential, differentialScale;
     float textureScale, primaryTextureScale;

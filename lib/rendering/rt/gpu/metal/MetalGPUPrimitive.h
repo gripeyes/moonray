@@ -188,7 +188,8 @@ public:
     MetalGPUCurve(id<MTLDevice> context)
         : MetalGPUCustomPrimitive(context)
         , mIndices(context)
-        , mControlPoints(context) {}
+        , mControlPoints(context)
+        , mSpanSt(context) {}
 
     void getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const override;
     int getFuncTableOffset() const override;
@@ -199,6 +200,8 @@ public:
     }
     void freeHostMemory() override;
 
+    bool mExplicitFrame = false;
+    float mRayEpsilon = 0.f;
     unsigned int mSegmentsPerCurve;
     unsigned int mBasis;  // CURVE_BEZIER, CURVE_BSPLINE, CURVE_LINEAR
 
@@ -218,6 +221,7 @@ public:
 
     // GPU-side copy of the control points
     MetalGPUBuffer<float4> mControlPoints;
+    MetalGPUBuffer<float2> mSpanSt;
 };
 
 class MetalGPUPoints : public MetalGPUCustomPrimitive

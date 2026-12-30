@@ -728,10 +728,13 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
         bool analytic = false, pointMotion = false;
+        uint32_t curveCount = 0;
         const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
-            pointMotion, analytic);
+            pointMotion, analytic, curveCount);
+        m.mScene.mFrame.curveCount = curveCount;
         m.mScene.mFrame.analytic = analytic;
         if (!obstacle.empty()) return m.stop(obstacle);
+        if (curveCount && m.mScene.mFrame.wire) return m.stop("wire output on curves");
         m.mScene.mFrame.geometryMotion = accelerator.nativeMotion() || pointMotion;
         if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;
         step("programs");

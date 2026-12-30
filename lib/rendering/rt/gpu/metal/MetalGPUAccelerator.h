@@ -101,7 +101,7 @@ public:
     uint64_t getGeneration() const { return mGeneration; }  // changes with the geometry
     // Empty unless something here cannot be drawn by the native renderer
     std::string findNativeObstacle(const std::vector<int>& attributes,
-                                           bool& pointMotion, bool& analytic) const;
+                                           bool& pointMotion, bool& analytic, uint32_t& curveCount) const;
     std::vector<NativeMesh> getNativeMeshes() const;
     uint32_t getRecordCount() const { return mHitGroupRecordBuf.count(); }
     // Object to world, three rows of four. The identity where there is no instance.
@@ -220,6 +220,7 @@ private:
     bool dispatchMetal4(uint32_t index, uint32_t count) const API_AVAILABLE(macos(26.0));
 #endif
     bool mSupportsRegular = false;
+    bool mHasRoundLinear = false;
     bool dispatchRays(uint32_t queueIdx) const;
     static void discardEncoder(CommandEncodingState& state);
     

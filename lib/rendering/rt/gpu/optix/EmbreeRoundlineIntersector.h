@@ -9,11 +9,39 @@
 // or cleaned up, but we don't want to do that because we want to remain 1:1 with
 // the original Embree code for 100% matching behavior.
 
-#include <limits>
-
-#include "EmbreeSupport.h"
-
 #pragma once
+
+#if defined(__METAL__)
+#define ROUNDLINE_DEVICE
+#define ROUNDLINE_THREAD thread
+namespace moonray { namespace rt { namespace roundline {
+
+// Keep the finite miss marker under Metal's fast-math compilation.
+constant float pos_inf = FLOAT_MAX;
+constant float neg_inf = -FLOAT_MAX;
+constant float inf = FLOAT_MAX;
+constant float ulp = FLOAT_EPSILON;
+constant float min_rcp_input = 1E-18f;
+
+inline float rcp(float x) { return 1.f / x; }
+inline float sqr(float x) { return x * x; }
+inline float sqr(float3 x) { return dot(x, x); }
+template <typename T>
+inline T select(bool test, T yes, T no) { return test ? yes : no; }
+
+struct EmbreeRayHit
+{
+    float3 org, dir;
+    float tnear, tfar;
+    float3 Ng;
+    float u, v;
+};
+#else
+#include <limits>
+#include "EmbreeSupport.h"
+#define ROUNDLINE_DEVICE __device__
+#define ROUNDLINE_THREAD
+#endif
 
 /*
 
@@ -74,11 +102,11 @@
 
 struct RoundLineIntersectorHit
 {
-    inline __device__
+    inline ROUNDLINE_DEVICE
     RoundLineIntersectorHit() {}
 
-    inline __device__
-    RoundLineIntersectorHit(const float u, const float v, const float t, const float3& Ng)
+    inline ROUNDLINE_DEVICE
+    RoundLineIntersectorHit(const float u, const float v, const float t, ROUNDLINE_THREAD const float3& Ng)
       : u(u), v(v), t(t), Ng(Ng) {}
 
 public:
@@ -90,8 +118,8 @@ public:
 
 struct ConeGeometry
 {
-    inline __device__
-    ConeGeometry (const float4& a, const float4& b) :
+    inline ROUNDLINE_DEVICE
+    ConeGeometry (ROUNDLINE_THREAD const float4& a, ROUNDLINE_THREAD const float4& b) :
         p0{make_float3(a)},
         p1{make_float3(b)},
         dP(p1-p0),
@@ -132,8 +160,8 @@ struct ConeGeometry
 
     and the test y > y0 and y < y1.
 */
-    __device__
-    bool isClippedByPlane (const bool valid_i, const float3& p) const
+    ROUNDLINE_DEVICE
+    bool isClippedByPlane (const bool valid_i, ROUNDLINE_THREAD const float3& p) const
     {
         const float3 p0p = p - p0;
         const float y = dot(p0p, dP);
@@ -194,8 +222,8 @@ struct ConeGeometry
 
         (p0-p)^2 * (dP^2 - dr^2) - y^2 < dP^2 * r0^2 + 2.0f*r0*dr*y;
 */
-    __device__
-    bool isInsideCappedCone (const bool valid_i, const float3& p) const
+    ROUNDLINE_DEVICE
+    bool isInsideCappedCone (const bool valid_i, ROUNDLINE_THREAD const float3& p) const
     {
         const float3 p0p = p - p0;
         const float y = dot(p0p, dP);
@@ -236,8 +264,8 @@ struct ConeGeometryIntersector : public ConeGeometry
     using ConeGeometry::r0dr;
     using ConeGeometry::g;
 
-    inline __device__
-    ConeGeometryIntersector(const float3& ray_org, const float3& ray_dir, const float& dOdO, const float& rcp_dOdO, const float4& a, const float4& b)
+    inline ROUNDLINE_DEVICE
+    ConeGeometryIntersector(ROUNDLINE_THREAD const float3& ray_org, ROUNDLINE_THREAD const float3& ray_dir, ROUNDLINE_THREAD const float& dOdO, ROUNDLINE_THREAD const float& rcp_dOdO, ROUNDLINE_THREAD const float4& a, ROUNDLINE_THREAD const float4& b)
         : ConeGeometry(a,b),
         org(ray_org),
         O(ray_org-p0),
@@ -307,8 +335,8 @@ struct ConeGeometryIntersector : public ConeGeometry
     Solving this quadratic equation yields the values for t at which the
     ray intersects the cone.
 */
-    __device__
-    bool intersectCone(bool& valid, float& lower, float& upper)
+    ROUNDLINE_DEVICE
+    bool intersectCone(ROUNDLINE_THREAD bool& valid, ROUNDLINE_THREAD float& lower, ROUNDLINE_THREAD float& upper)
     {
         /* return no hit by default */
         lower = pos_inf;
@@ -354,10 +382,10 @@ struct ConeGeometryIntersector : public ConeGeometry
     p1. We already clip away hits that are inside the
     neighboring cone segment.
 */
-    __device__
-    void intersectEndSphere(bool& valid,
-                            const ConeGeometry& coneR,
-                            float& lower, float& upper)
+    ROUNDLINE_DEVICE
+    void intersectEndSphere(ROUNDLINE_THREAD bool& valid,
+                            ROUNDLINE_THREAD const ConeGeometry& coneR,
+                            ROUNDLINE_THREAD float& lower, ROUNDLINE_THREAD float& upper)
     {
         /* calculate front and back hit with end sphere */
         const float3 O1 = org - p1;
@@ -382,9 +410,9 @@ struct ConeGeometryIntersector : public ConeGeometry
 #endif
     }
 
-    __device__
+    ROUNDLINE_DEVICE
     void intersectBeginSphere(const bool valid,
-                              float& lower, float& upper)
+                              ROUNDLINE_THREAD float& lower, ROUNDLINE_THREAD float& upper)
     {
         /* calculate front and back hit with end sphere */
         const float3 O1 = org - p0;
@@ -449,7 +477,7 @@ struct ConeGeometryIntersector : public ConeGeometry
 
         Ng'''' = (dP^2-dr^2)*h - dP*(dot(h,dP) + r0*dr)
 */
-    __device__
+    ROUNDLINE_DEVICE
     float3 Ng_cone(const bool front_hit) const
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
@@ -465,7 +493,7 @@ struct ConeGeometryIntersector : public ConeGeometry
 
     /* compute geometry normal of sphere hit as the difference
      * vector from hit point to sphere center */
-    __device__
+    ROUNDLINE_DEVICE
     float3 Ng_sphere1(const bool front_hit) const
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
@@ -476,7 +504,7 @@ struct ConeGeometryIntersector : public ConeGeometry
 #endif
     }
 
-    __device__
+    ROUNDLINE_DEVICE
     float3 Ng_sphere0(const bool front_hit) const
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
@@ -493,7 +521,7 @@ struct ConeGeometryIntersector : public ConeGeometry
     at the first cone clipping plane) and divide by distance
     g between the clipping planes.
 */
-    __device__
+    ROUNDLINE_DEVICE
     float u_cone(const bool front_hit) const
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
@@ -536,11 +564,11 @@ private:
 
 struct RoundLinearCurveEpilog
 {
-    inline __device__
-    RoundLinearCurveEpilog(EmbreeRayHit* ray) : ray(ray) {}
+    inline ROUNDLINE_DEVICE
+    RoundLinearCurveEpilog(ROUNDLINE_THREAD EmbreeRayHit* ray) : ray(ray) {}
 
-    __device__
-    bool operator() (const bool valid_i, RoundLineIntersectorHit& hit) const
+    ROUNDLINE_DEVICE
+    bool operator() (const bool valid_i, ROUNDLINE_THREAD RoundLineIntersectorHit& hit) const
     {
         if (!valid_i) {
             return false;
@@ -555,16 +583,16 @@ struct RoundLinearCurveEpilog
         return true;
     }
 
-    EmbreeRayHit* ray;
+    ROUNDLINE_THREAD EmbreeRayHit* ray;
 };
 
-__device__
+ROUNDLINE_DEVICE
 bool intersectConeSphere(const bool valid_i,
-                         const float3& ray_org_in, const float3& ray_dir,
-                         const float ray_tnear, const float& ray_tfar,
-                         const float4& v0, const float4& v1,
-                         const float4& vL, const float4& vR,
-                         const RoundLinearCurveEpilog& epilog)
+                         ROUNDLINE_THREAD const float3& ray_org_in, ROUNDLINE_THREAD const float3& ray_dir,
+                         const float ray_tnear, ROUNDLINE_THREAD const float& ray_tfar,
+                         ROUNDLINE_THREAD const float4& v0, ROUNDLINE_THREAD const float4& v1,
+                         ROUNDLINE_THREAD const float4& vL, ROUNDLINE_THREAD const float4& vR,
+                         ROUNDLINE_THREAD const RoundLinearCurveEpilog& epilog)
 {
     bool valid = valid_i;
 
@@ -677,13 +705,20 @@ bool intersectConeSphere(const bool valid_i,
 
 struct RoundLinearCurveIntersector
 {
-    inline __device__
+    inline ROUNDLINE_DEVICE
     bool intersect(const bool valid_i,
-                   const EmbreeRayHit& ray,
-                   const float4& v0i, const float4& v1i,
-                   const float4& vLi, const float4& vRi,
-                   const RoundLinearCurveEpilog& epilog)
+                   ROUNDLINE_THREAD const EmbreeRayHit& ray,
+                   ROUNDLINE_THREAD const float4& v0i, ROUNDLINE_THREAD const float4& v1i,
+                   ROUNDLINE_THREAD const float4& vLi, ROUNDLINE_THREAD const float4& vRi,
+                   ROUNDLINE_THREAD const RoundLinearCurveEpilog& epilog)
     {
         return intersectConeSphere(valid_i,ray.org,ray.dir,ray.tnear,ray.tfar,v0i,v1i,vLi,vRi,epilog);
     }
 };
+
+#if defined(__METAL__)
+}}} // namespace moonray::rt::roundline
+#endif
+
+#undef ROUNDLINE_THREAD
+#undef ROUNDLINE_DEVICE

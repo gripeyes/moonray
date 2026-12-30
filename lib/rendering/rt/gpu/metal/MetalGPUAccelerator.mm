@@ -71,14 +71,21 @@ public:
         mParentGroup(parentGroup),
         mSharedGroups(groups) {}
 
-    virtual void visitCurves(geom::Curves&) override
+    virtual void visitCurves(geom::Curves& curves) override
     {
-        // Native ribbons and round segments disagree with Embree even for
-        // static linear strands. Reject the whole BVH, including instances.
-        if (!mFailed) {
+        if (mFailed) return;
+
+        const auto* primitive = geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&curves);
+        MNRY_ASSERT_REQUIRE(primitive && primitive->getType() == geom::internal::Primitive::CURVES);
+        const auto& segments = *static_cast<const geom::internal::Curves*>(primitive);
+        if (curves.getCurvesType() != geom::Curves::Type::LINEAR ||
+            curves.getCurvesSubType() != geom::Curves::SubType::ROUND ||
+            segments.getMotionSamplesCount() != 1) {
             mFailed = true;
-            mWhyFailed = "Metal curve shadows differ from Embree. Rendering curves on CPU.";
+            mWhyFailed = "Metal supports static round linear curves. Rendering other curves on CPU.";
+            return;
         }
+        createCurves(segments, curves.getCurvesType(), curves.getTessellationRate());
     }
 
     virtual void visitPoints(geom::Points& p) override
@@ -354,6 +361,14 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     MetalGPUCurve* gpuCurve = new MetalGPUCurve(mContext);
     mParentGroup->mCustomPrimitives.push_back(gpuCurve);
 
+    gpuCurve->mVisibility = resolveVisibilityMask(geomCurves);
+    gpuCurve->mGeomID = geomCurves.mEmbreeGeomID;
+    gpuCurve->mUserData = reinterpret_cast<intptr_t>(geomCurves.mEmbreeUserData);
+    gpuCurve->mVolume = geomCurves.hasVolumeAssignment(mLayer);
+    gpuCurve->mExplicitFrame = geomCurves.hasAttribute(shading::StandardAttributes::sExplicitShading) ||
+                               geomCurves.hasAttribute(shading::StandardAttributes::sSt) ||
+                               geomCurves.hasAttribute(shading::StandardAttributes::sUv);
+    gpuCurve->mRayEpsilon = mGeometry->getRayEpsilon();
     gpuCurve->mInputFlags = 0;
     gpuCurve->mIsSingleSided = false;
     gpuCurve->mIsNormalReversed = false;
@@ -394,12 +409,16 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
 
     const unsigned int* indices = reinterpret_cast<const unsigned int*>(spans.mIndexBufferDesc.mData);
     std::vector<int> assignmentIds(spans.mSpanCount);
+    std::vector<float2> spanSt(spans.mSpanCount);
 
     for (size_t i = 0; i < spans.mSpanCount; i++) {
         // We only want every third element of the index buffer to get the vertex index.
         // See: geom/prim/Curves.h struct IndexData
         gpuCurve->mHostIndices[i] = indices[i * 3];
         assignmentIds[i] = geomCurves.getIntersectionAssignmentId(i);
+        const unsigned chain = indices[i * 3 + 1], span = indices[i * 3 + 2];
+        const float spanRange = 1.f / (geomCurves.getCurvesVertexCount()[chain] - 1);
+        spanSt[i] = {span * spanRange, spanRange};
     }
 
     const geom::Curves::VertexBuffer& verts = geomCurves.getVertexBuffer();
@@ -426,6 +445,11 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mIndices.deviceptr() setLabel:@"GPUCurve: Indices Buf"];
 
+    if (gpuCurve->mSpanSt.allocAndUpload(spanSt) != cudaSuccess) {
+        mFailed = true;
+        mWhyFailed = "There was a problem uploading the curve span coordinates to the GPU";
+        return;
+    }
     if (gpuCurve->mControlPoints.allocAndUpload(gpuCurve->mHostControlPoints)) {
         mFailed = true;
         mWhyFailed = "There was a problem uploading the curve control points to the GPU";
@@ -1448,6 +1472,13 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
     // Each group reached by traversal must have complete Embree hit metadata.
+    const auto hasRoundLinear = [](const MetalGPUPrimitiveGroup* group) {
+        return std::any_of(group->mCustomPrimitives.begin(), group->mCustomPrimitives.end(),
+                           [](const auto* primitive) { return dynamic_cast<const MetalGPUCurve*>(primitive); });
+    };
+    mHasRoundLinear = hasRoundLinear(mRootGroup);
+    for (const auto& entry : mSharedGroups) mHasRoundLinear |= hasRoundLinear(entry.second);
+
     const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group) {
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
@@ -1457,7 +1488,8 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
             if (!supportsRegularSurface(prim) ||
                 !(dynamic_cast<const MetalGPUPoints*>(prim) ||
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
-                  dynamic_cast<const MetalGPUBox*>(prim))) return false;
+                  dynamic_cast<const MetalGPUBox*>(prim) ||
+                  dynamic_cast<const MetalGPUCurve*>(prim))) return false;
         }
         for (const auto* meshes : {&group->mTriMeshes, &group->mTriMeshesMB}) {
             if (!std::all_of(meshes->begin(), meshes->end(), supportsRegularSurface)) return false;
@@ -1548,7 +1580,10 @@ NSArray*
 MetalGPUAccelerator::linkedFunctions(std::string* errorMsg) const
 {
     NSMutableArray* linkedFunctions = [NSMutableArray array];
-    for (const char* name : { "triangle", "box", "points", "sphere" }) {
+    const char* const names[] = { "triangle", "box", "points", "sphere", "roundLinear" };
+    const size_t count = mHasRoundLinear ? 5 : 4;
+    for (size_t i = 0; i < count; ++i) {
+        const char* name = names[i];
         const std::string fullName = "__intersection__" + std::string(name) + sProgramVariants[mHasMotionBlur];
         MTLFunctionDescriptor *desc = [MTLIntersectionFunctionDescriptor functionDescriptor];
         desc.name = @(fullName.c_str());
@@ -1700,7 +1735,7 @@ MetalGPUAccelerator::waitUntilReady() const
 
 std::string
 MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
-                                           bool& pointMotion, bool& analytic) const
+                                           bool& pointMotion, bool& analytic, uint32_t& curveCount) const
 {
     if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
@@ -1716,6 +1751,12 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
             if (custom->mVolume) return "volumes";
+            if (const auto* curve = dynamic_cast<const MetalGPUCurve*>(custom)) {
+                if (!attributes.empty()) return "primitive attributes on curves";
+                if (curve->mExplicitFrame) return "authored curve coordinates or shading frame";
+                ++curveCount;
+                continue;
+            }
             if (!attributes.empty()) return "primitive attributes on analytic surfaces";
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
                 pointMotion |= points->mMotionSamplesCount > 1;
