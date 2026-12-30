@@ -132,9 +132,14 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
                           float(ramp->mInterpolators[i]), ramp->mSlopes[i]});
         }
         // A missing grid has constant density one in VdbLightFilter::sampleVdb.
-        if (vdb->mDensitySampler) {
+        f.cookieTexture = -1;
+        if (!std::equal(f.toFilter, f.toFilter + 12, f.toScreen)) f.motion = -2;
+        const auto saved = mGrids.find(filter);
+        if (saved != mGrids.end()) {
+            f.cookieTexture = saved->second;
+        } else if (vdb->mDensitySampler) {
             const auto& grid = vdb->mDensitySampler->grid();
-            f.motion = int(curves.size());
+            f.cookieTexture = int(curves.size());
             bool ok;
             if (grid.isType<openvdb::FloatGrid>())
                 ok = sparse::pack(static_cast<const openvdb::FloatGrid&>(grid), curves);
@@ -142,6 +147,7 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
                 ok = sparse::pack(static_cast<const openvdb::VectorGrid&>(grid), curves);
             else return "unsupported VDB filter value type";
             if (!ok) return "VDB filter storage limit or unsupported grid transform";
+            mGrids.emplace(filter, f.cookieTexture);
         }
     } else if (const auto* decay = dynamic_cast<const pbr::DecayLightFilter*>(filter)) {
         f.type = native::LIGHTFILTER_DECAY;
