@@ -242,7 +242,7 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
                 hit.side = -hit.side;
                 float unused;
                 const float dial = mappedNormalBlend(frame, tiles, material.normal, material.inputNormalDial,
-                                                     graphContext(hit));
+                                                     graphContext(hit), material.mappedNormalDials & MATERIAL_NORMAL_MAP);
                 normal = mapNormal(frame, tiles, material.normal, hit, -hit.ng, direction, dial, unused);
             }
             path.origin = hit.position;

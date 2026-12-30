@@ -309,6 +309,7 @@ struct Material
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
     Slot inputNormalDial, coatNormalDial, fuzzNormalDial;
+    uint mappedNormalDials;     // corresponding MATERIAL_*_NORMAL bits
     float normalVarianceDial;   // AA dial, premultiplied by constant normal strength squared
     int normalVarianceMoments;  // remaining slope moments, -1 for a direct covariance
     int metalFilm;              // bare optical conductor, -1 is artist reflectivity

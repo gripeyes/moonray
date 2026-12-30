@@ -174,7 +174,7 @@ inline bool diffuseBelow(const device Frame& frame, const device Tile* tiles, co
         if ((material.flags & MATERIAL_WALK_NORMAL_MAP) && (material.flags & MATERIAL_NORMAL_MAP)) {
             float unused;
             const float dial = mappedNormalBlend(frame, tiles, material.normal, material.inputNormalDial,
-                                                 graphContext(hit));
+                                                 graphContext(hit), material.mappedNormalDials & MATERIAL_NORMAL_MAP);
             shade = mapNormal(frame, tiles, material.normal, hit, hit.ng, -dir, dial, unused);
         }
         const float3 response = diffusionValue(p, r);

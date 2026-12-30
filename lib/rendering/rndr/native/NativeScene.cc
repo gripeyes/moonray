@@ -1754,7 +1754,8 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
         if (c.ior != m.ior || c.glassIor != m.glassIor || c.coatIor != m.coatIor ||
             c.normalFiltering != m.normalFiltering || !same(c.normal, m.normal) ||
             !same(c.coatNormal, m.coatNormal) || !same(c.shadingTangent, m.shadingTangent) ||
-            !same(c.inputNormalDial, m.inputNormalDial) || !same(c.coatNormalDial, m.coatNormalDial))
+            c.mappedNormalDials != m.mappedNormalDials || !same(c.inputNormalDial, m.inputNormalDial) ||
+            !same(c.coatNormalDial, m.coatNormalDial))
             return fail("DWA blend with independent normals, tangents or indices");
         constexpr uint varying = MATERIAL_NO_CAUSTICS | MATERIAL_PRESENCE | MATERIAL_DWA_EMISSION;
         if ((c.flags ^ m.flags) & ~varying) return fail("DWA blend with different uniform models");
@@ -2067,16 +2068,17 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.filmThickness = off;
     m.shadingTangent = {{1.f, 0.f, 0.f}, -1};
     m.inputNormalDial = m.coatNormalDial = m.fuzzNormalDial = MaterialReader::constant(1.f);
-    const auto mappedNormalDial = [&](const char* name, float dial) {
+    const auto mappedNormalDial = [&](const char* name, float dial, uint32_t flag) {
         read.requireUnbound(name);
-        return read.scalar(name, dial);
+        if (read.binding(name)) m.mappedNormalDials |= flag;
+        return isZero(dial) ? MaterialReader::constant(dial) : read.scalar(name, dial);
     };
     const auto normalMap = [&](native::Slot& slot, native::Slot& dialSlot,
                                const char* name, const char* dialName, uint32_t flag) {
         const float dial = read.get<rdl2::Float>(dialName, 1.f);
         const auto* map = read.get<rdl2::SceneObject*>(name, nullptr);
         if (!map || dial == 0.f) return;
-        dialSlot = mappedNormalDial(dialName, dial);
+        dialSlot = mappedNormalDial(dialName, dial, flag);
         slot = {{dial, dial, dial}, addTexture(map, true)};
         m.flags |= flag;
     };
@@ -2456,11 +2458,14 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
                 (dial != 0.f || read.binding("input_normal_dial"))) {
                 read.requireUnbound("input_normal_dial");
-                if (!(m.flags & native::MATERIAL_NORMAL_MAP)) m.inputNormalDial = read.scalar("input_normal_dial", dial);
+                if (!(m.flags & native::MATERIAL_NORMAL_MAP)) {
+                    m.inputNormalDial = mappedNormalDial("input_normal_dial", dial, native::MATERIAL_NORMAL_MAP);
+                }
                 // LayerExit adds the visible interfaces before DwaBase
                 // installs normal variance. Only the surviving base uses it.
                 m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
-                m.normalVarianceDial = m.inputNormalDial.texture == -1 ? filterDial * dial * dial : filterDial;
+                m.normalVarianceDial = m.mappedNormalDials & native::MATERIAL_NORMAL_MAP
+                    ? filterDial : filterDial * dial * dial;
                 m.normalVarianceMoments = -1;
                 if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
                     const int first = addNormalVarianceTexture(map);
@@ -3368,8 +3373,7 @@ NativeScene::extraFeatures() const
 {
     uint32_t extra = mToonData.empty() ? 0u : native::EXTRA_TOON;
     for (const auto& material : mMaterials) {
-        if (material.inputNormalDial.texture != -1 || material.coatNormalDial.texture != -1 ||
-            material.fuzzNormalDial.texture != -1) {
+        if (material.mappedNormalDials) {
             extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
             break;
         }

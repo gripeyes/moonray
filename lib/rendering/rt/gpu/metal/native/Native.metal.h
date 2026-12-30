@@ -1076,18 +1076,22 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         float unused;
         const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
         const GraphContext ctx = graphContext(hit);
-        surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, material.normal.value.x);
+        const bool mappedNormal = material.mappedNormalDials & MATERIAL_NORMAL_MAP;
+        surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, mappedNormal,
+                                             material.normal.value.x);
         if (material.flags & MATERIAL_NORMAL_MAP) {
-            const float dial = normalBlendDial(material.inputNormalDial, surface.inputNormalDial);
+            const float dial = normalBlendDial(mappedNormal, surface.inputNormalDial);
             surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, dial,
                                   surface.normalLength, facets);
         }
         if (material.flags & MATERIAL_COAT_NORMAL) {
-            const float dial = mappedNormalBlend(frame, tiles, material.coatNormal, material.coatNormalDial, ctx);
+            const float dial = mappedNormalBlend(frame, tiles, material.coatNormal, material.coatNormalDial, ctx,
+                                                  material.mappedNormalDials & MATERIAL_COAT_NORMAL);
             surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, dial, unused, facets);
         }
         if (material.flags & MATERIAL_FUZZ_NORMAL) {
-            const float dial = mappedNormalBlend(frame, tiles, material.fuzzNormal, material.fuzzNormalDial, ctx);
+            const float dial = mappedNormalBlend(frame, tiles, material.fuzzNormal, material.fuzzNormalDial, ctx,
+                                                  material.mappedNormalDials & MATERIAL_FUZZ_NORMAL);
             surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, dial, unused);
         }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
