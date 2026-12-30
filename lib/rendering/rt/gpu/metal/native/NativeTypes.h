@@ -535,7 +535,7 @@ struct Layer
     uint offset;                // first float in the pixel
     uint attribute;             // first float in the corner's attributes
     float fallback;             // value when nothing is hit
-    uint pad0;
+    uint assignmentMask;        // 1 + offset in lightLists, or 0 for no label filter
     uint pad1;
 };
 
