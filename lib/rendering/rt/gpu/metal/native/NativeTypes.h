@@ -566,7 +566,7 @@ enum CameraProjection { CAMERA_PROJECTIVE, CAMERA_SPHERICAL, CAMERA_FISHEYE, CAM
 enum BakeCameraFlags { CAMERA_BAKE_MODE_MASK = 3, CAMERA_BAKE_RELATIVE_BIAS = 4,
                        CAMERA_BAKE_HAS_NORMALS = 8 };
 enum CameraProjectionFlags { CAMERA_ZENITH = 1, CAMERA_FLIP_X = 2, CAMERA_FLIP_Y = 4,
-                             CAMERA_INSIDE_OUT = 8, CAMERA_STEREO = 16 };
+                             CAMERA_INSIDE_OUT = 8, CAMERA_STEREO = 16, CAMERA_LARGE_APERTURE = 32 };
 
 struct Frame
 {

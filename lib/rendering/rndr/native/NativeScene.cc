@@ -6,6 +6,7 @@
 #include "NativeMeshMotion.h"
 #include "NativeLightMotion.h"
 #include "NativeCameras.h"
+#include "NativeLargeAperture.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -3143,29 +3144,33 @@ NativeScene::addCamera(const FrameState& fs)
             const int w = image->getWidth(), h = image->getHeight();
             if (w <= 0 || h <= 0 || uint64_t(w) * h > 16777216) {
                 refuse("invalid aperture image or more than 16M texels");
-                return;
-            }
-            mFrame.apertureWidth = w;
-            mFrame.apertureHeight = h;
-            mCurves.resize(mCurves.size() + h + 1 + size_t(h) * (w + 1));
-            float* rows = mCurves.data() + mFrame.apertureOffset;
-            double total = 0.;
-            for (int y = 0; y < h; ++y) {
-                float* line = rows + h + 1 + size_t(y) * (w + 1);
-                double sum = 0.;
-                for (int x = 0; x < w; ++x) {
-                    sum += image->pdf((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
-                    line[x + 1] = float(sum);
+                if (const char* problem = packNativeLargeAperture(*image, mFrame, mCurves)) {
+                    refuse(problem);
+                    return;
                 }
-                if (sum > 0.) for (int x = 1; x <= w; ++x) line[x] /= float(sum);
-                total += sum;
-                rows[y + 1] = float(total);
+            } else {
+                mFrame.apertureWidth = w;
+                mFrame.apertureHeight = h;
+                mCurves.resize(mCurves.size() + h + 1 + size_t(h) * (w + 1));
+                float* rows = mCurves.data() + mFrame.apertureOffset;
+                double total = 0.;
+                for (int y = 0; y < h; ++y) {
+                    float* line = rows + h + 1 + size_t(y) * (w + 1);
+                    double sum = 0.;
+                    for (int x = 0; x < w; ++x) {
+                        sum += image->pdf((x + .5f) / w, (y + .5f) / h, 0.f, pbr::TEXTURE_FILTER_NEAREST);
+                        line[x + 1] = float(sum);
+                    }
+                    if (sum > 0.) for (int x = 1; x <= w; ++x) line[x] /= float(sum);
+                    total += sum;
+                    rows[y + 1] = float(total);
+                }
+                if (!(total > 0.) || !std::isfinite(total)) {
+                    refuse("invalid aperture density");
+                    return;
+                }
+                for (int y = 1; y <= h; ++y) rows[y] /= float(total);
             }
-            if (!(total > 0.) || !std::isfinite(total)) {
-                refuse("invalid aperture density");
-                return;
-            }
-            for (int y = 1; y <= h; ++y) rows[y] /= float(total);
         } else if (lens.polygonSize()) {
             mFrame.apertureSides = lens.polygonSize();
             for (int i = 0; i < lens.polygonSize(); ++i) {
@@ -3366,7 +3371,8 @@ readAttribute(int index, float missing, const shading::Intersection& isect, floa
 uint32_t
 NativeScene::extraFeatures() const
 {
-    uint32_t extra = mFrame.cameraProjection || (mFrame.orthographic && mFrame.animatedProjection)
+    uint32_t extra = mFrame.cameraProjection || (mFrame.cameraProjectionFlags & native::CAMERA_LARGE_APERTURE) ||
+                     (mFrame.orthographic && mFrame.animatedProjection)
         ? native::EXTRA_CAMERA_PROJECTION : 0;
     for (const auto& filter : mFilters) {
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;

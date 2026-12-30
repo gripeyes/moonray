@@ -68,9 +68,13 @@ inline float2 sampleImage(const device float* table, uint width, uint height, fl
                   (row + saturate((u.y - table[row]) / max(rows, 1e-20f))) / height);
 }
 
+#include "NativeLargeAperture.metal.h"
+
 inline float2 aperturePoint(const device Frame& frame, float2 u)
 {
     if (frame.apertureWidth) {
+        if ((kExtraFeatures & EXTRA_CAMERA_PROJECTION) && (frame.cameraProjectionFlags & CAMERA_LARGE_APERTURE))
+            return sampleLargeAperture(frame, u);
         float pdf;
         return 2.f * sampleImage(frame.curves + frame.apertureOffset, frame.apertureWidth,
                                   frame.apertureHeight, u, pdf) - 1.f;
