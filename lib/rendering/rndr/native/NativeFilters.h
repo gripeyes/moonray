@@ -35,7 +35,7 @@ public:
 private:
     class NativeScene& mScene;
     // Per scene preparation, share the decoded image across assignments.
-    std::map<const pbr::LightFilter*, int> mCookies;
+    std::map<const pbr::LightFilter*, int> mCookies, mGrids;
 
     std::string add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth, unsigned live,
                            std::vector<native::LightFilter>& filters, std::vector<float>& curves);
