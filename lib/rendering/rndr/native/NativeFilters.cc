@@ -140,11 +140,12 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         } else if (vdb->mDensitySampler) {
             const auto& grid = vdb->mDensitySampler->grid();
             f.cookieTexture = int(curves.size());
+            const auto project = [](const auto& value) { return sparse::red(value); };
             bool ok;
             if (grid.isType<openvdb::FloatGrid>())
-                ok = sparse::pack(static_cast<const openvdb::FloatGrid&>(grid), curves);
+                ok = sparse::pack(static_cast<const openvdb::FloatGrid&>(grid), curves, project, sparse::kNativeFrustumQualified);
             else if (grid.isType<openvdb::VectorGrid>())
-                ok = sparse::pack(static_cast<const openvdb::VectorGrid&>(grid), curves);
+                ok = sparse::pack(static_cast<const openvdb::VectorGrid&>(grid), curves, project, sparse::kNativeFrustumQualified);
             else return "unsupported VDB filter value type";
             if (!ok) return "VDB filter storage limit or unsupported grid transform";
             mGrids.emplace(filter, f.cookieTexture);

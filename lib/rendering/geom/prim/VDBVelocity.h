@@ -90,6 +90,8 @@ public:
         }
     }
 
+    bool hasVelocityGrid() const { return bool(mVelocityGrid); }
+
     size_t getMemory()
     {
         size_t mem = 0;

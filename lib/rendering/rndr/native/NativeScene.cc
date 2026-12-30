@@ -1,8 +1,12 @@
 // Copyright 2026 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include <moonray/rendering/rt/gpu/metal/NativeMediaPolicy.h>
+
 #include "NativeScene.h"
 #include "NativeFilters.h"
+#include "NativeVdbVolume.h"
+#include "NativeDisjointMedia.h"
 
 #include <moonray/common/noise/Perlin.h>
 #include <moonray/rendering/rndr/RenderOutputDriver.h>
@@ -2667,6 +2671,7 @@ NativeScene::addAssignments(const FrameState& fs)
     NativeFilters compiler(*this);
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
+        if (rt::kNativeMediaQualified && layer.lookupVolumeShader(id)) mVolumeAssignments.insert(id);
         native::Assignment assignment = {};
         assignment.material = -1;
         const auto part = layer.lookupGeomAndPart(id);
@@ -2749,7 +2754,7 @@ NativeScene::addAssignments(const FrameState& fs)
                     mCurves.insert(mCurves.end(), {v.x, v.y, v.z});
                 }
             }
-            if (layer.lookupVolumeShader(id)) refuse("volumes");
+            if (!rt::kNativeMediaQualified && layer.lookupVolumeShader(id)) refuse("volumes");
         }
         mAssignments.push_back(assignment);
     }
@@ -2793,6 +2798,153 @@ NativeScene::addAssignments(const FrameState& fs)
         m.diffuseLightSet = child.diffuseLightSet;
         m.specularLightSet = child.specularLightSet;
     }
+}
+
+bool
+NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBox>& boxes)
+{
+    const auto reject = [&](const char* reason) {
+        refuse(reason);
+        return false;
+    };
+    if (boxes.size() > native::kMaxNativeMedia) return reject("too many homogeneous volumes");
+    std::set<int> geometryAssignments;
+    for (const auto& box : boxes) geometryAssignments.insert(box.assignment);
+    if (mVolumeAssignments != geometryAssignments) return reject("unsupported volume geometry");
+    if (geometryAssignments.size() != boxes.size()) return reject("overlapping parts of one volume assignment");
+    for (const auto& box : boxes) {
+        if (!addMedium(fs, box)) return false;
+    }
+    for (size_t i = 0; i < mMedia.size(); ++i) {
+        for (size_t j = i + 1; j < mMedia.size(); ++j) {
+            if ((mMedia[i].grid >= 0 || mMedia[j].grid >= 0) &&
+                !disjointMediumBounds(mMedia[i], mMedia[j], mVolumeGrids)) {
+                return reject("overlapping heterogeneous media");
+            }
+        }
+    }
+    std::sort(mMedia.begin(), mMedia.end(), [](const auto& a, const auto& b) {
+        return a.assignment < b.assignment;
+    });
+    return true;
+}
+
+bool
+NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box)
+{
+    const auto reject = [&](const char* reason) {
+        refuse(reason);
+        return false;
+    };
+    const rdl2::Layer& layer = *fs.mLayer;
+    const auto* shader = layer.lookupVolumeShader(box.assignment);
+    if (layer.lookupMaterial(box.assignment) || layer.lookupDisplacement(box.assignment)) {
+        return reject("a volume box with a surface assignment");
+    }
+    const bool bakedExtinction = box.vdb && box.vdb->getBakedExtinctionGrid();
+    if (shader->getSceneClass().getName() != "BaseVolume" || shader->isCutout() ||
+        (!shader->isHomogenous() && !bakedExtinction)) {
+        return reject("a volume shader other than homogeneous BaseVolume");
+    }
+    const auto& cls = shader->getSceneClass();
+    for (auto it = cls.beginAttributes(); it != cls.endAttributes(); ++it) {
+        const auto& attr = **it;
+        if (attr.isBindable() && shader->getBinding(attr)) {
+            const auto& name = attr.getName();
+            if (!(bakedExtinction && (name == "attenuation_color" ||
+                    name == "attenuation_intensity" || name == "attenuation_factor"))) {
+                return reject("a volume shader with map bindings");
+            }
+        }
+    }
+    const MaterialReader read(*this, shader);
+    const auto densities = read.get<rdl2::FloatVector>("densities", {});
+    if (read.get<rdl2::Bool>("use_diffuse_ramp", false) ||
+        read.get<rdl2::Bool>("use_attenuation_ramp", false) ||
+        densities.size() != 2 || densities[0] != densities[1] || !std::isfinite(densities[0]) ||
+        read.get<rdl2::FloatVector>("density_distances", {}) != rdl2::FloatVector{0.f, 1.f} ||
+        read.get<rdl2::IntVector>("density_interpolations", {}) != rdl2::IntVector{1, 1} ||
+        !std::isfinite(read.get<rdl2::Float>("density_min_depth", 0.f)) ||
+        !std::isfinite(read.get<rdl2::Float>("density_max_depth", 0.f))) {
+        return reject("a volume shader with depth-dependent coefficients");
+    }
+
+    const auto& vars = fs.mRenderContext->getSceneContext().getSceneVariables();
+    static_assert(int(rdl2::VolumeOverlapMode::SUM) == native::VOLUME_SUM);
+    static_assert(int(rdl2::VolumeOverlapMode::MAX) == native::VOLUME_MAX);
+    static_assert(int(rdl2::VolumeOverlapMode::RND) == native::VOLUME_RND);
+    const int overlapMode = vars.get(rdl2::SceneVariables::sVolumeOverlapMode);
+    if (vars.get(rdl2::SceneVariables::sMaxVolumeDepth) != 1 ||
+        vars.get(rdl2::SceneVariables::sVolumeIndirectSamples) != 0 ||
+        vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples) != 4 ||
+        vars.get(rdl2::SceneVariables::sVolumeOpacityThreshold) != 0.995f ||
+        (overlapMode < native::VOLUME_SUM || overlapMode > native::VOLUME_RND) ||
+        vars.get(rdl2::SceneVariables::sPropagateVisibilityBounceType)) {
+        return reject("unsupported volume integration settings");
+    }
+    for (const auto& entry : *fs.mAovSchema) {
+        if (entry.type() != pbr::AOV_TYPE_BEAUTY && entry.type() != pbr::AOV_TYPE_ALPHA) {
+            return reject("a render output alongside a volume");
+        }
+    }
+    const native::Assignment& assignment = mAssignments[box.assignment];
+    for (uint32_t i = 0; i < assignment.lightCount; ++i) {
+        const auto& light = mLights[mLightLists[assignment.firstLight + i]];
+        if (light.flags & (native::LIGHT_SAMPLED_ONLY | native::LIGHT_TERMINATOR)) {
+            return reject("unsupported volume light shadow settings");
+        }
+    }
+
+    // Match Primitive::evalVolumeCoefficients and PathIntegratorVolume for a
+    // non-grid primitive: extinction, albedo and temperature inputs are white.
+    // With no maps or depth dependence, neither TLS nor ray chord matters.
+    shading::Intersection isect;
+    const auto* geometry = layer.lookupGeomAndPart(box.assignment).first;
+    if (!geometry) return reject("a missing volume geometry assignment");
+    isect.init(geometry);
+    const shading::State state(&isect);
+    const Color extinction = bakedExtinction ? sWhite : (box.vdb
+        ? box.vdb->getUniformExtinction() : shader->extinct(nullptr, state, sWhite, 0.f));
+    const Color albedo = shader->albedo(nullptr, state, sWhite, 0.f);
+    const Color temperature = (shader->getProperties() & rdl2::VolumeShader::IS_EMISSIVE)
+        ? sWhite : sBlack;
+    const Color emission = shader->emission(nullptr, state, temperature);
+    const float g = shader->anisotropy(nullptr, state);
+    const auto nonnegative = [](const Color& c) {
+        return std::isfinite(c.r) && std::isfinite(c.g) && std::isfinite(c.b) &&
+            c.r >= 0.f && c.g >= 0.f && c.b >= 0.f;
+    };
+    if (bakedExtinction && (shader->getProperties() & rdl2::VolumeShader::IS_SCATTERING)) {
+        return reject("a scattering VDB with baked extinction");
+    }
+    if (!nonnegative(extinction) || !nonnegative(albedo) || !nonnegative(emission) ||
+        max(albedo.r, max(albedo.g, albedo.b)) > 1.f || !std::isfinite(g) || std::abs(g) >= 1.f) {
+        return reject("invalid homogeneous volume coefficients");
+    }
+    native::Medium medium = {};
+    std::copy_n(box.toLocal, 12, medium.toLocal);
+    medium.halfSize = {box.halfSize[0], box.halfSize[1], box.halfSize[2]};
+    medium.extinction = toNative(extinction);
+    medium.albedo = toNative(albedo);
+    medium.emission = toNative(emission);
+    medium.g = g;
+    medium.visibility = box.visibility;
+    medium.assignment = box.assignment;
+    medium.grid = -1;
+    medium.temperatureGrid = -1;
+    medium.extinctionGrid = -1;
+    if (box.vdb) {
+        const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
+        if (reason) return reject(reason);
+    }
+    medium.planeOffset = uint32_t(mVolumeGrids.size());
+    medium.planeCount = uint32_t(box.planes.size() / 4);
+    mVolumeGrids.insert(mVolumeGrids.end(), box.planes.begin(), box.planes.end());
+    mMedia.push_back(medium);
+    mFrame.mediumCount = uint32_t(mMedia.size());
+    mFrame.volumeSamples = vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples);
+    mFrame.volumeOverlapMode = uint32_t(overlapMode);
+    return true;
 }
 
 void
@@ -3334,7 +3486,12 @@ readAttribute(int index, float missing, const shading::Intersection& isect, floa
 uint32_t
 NativeScene::extraFeatures() const
 {
-    uint32_t extra = 0;
+    uint32_t extra = mMedia.empty() ? 0u : native::EXTRA_MEDIA;
+    if (mMedia.size() > 1) extra |= native::EXTRA_MEDIA_OVERLAP;
+    for (const auto& medium : mMedia) {
+        if (medium.grid >= 0) extra |= native::EXTRA_VDB_MEDIUM;
+        if (medium.planeCount) extra |= native::EXTRA_CONVEX_MEDIA;
+    }
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     return extra;

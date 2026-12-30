@@ -4,7 +4,7 @@
 
 // Sparse Tree4 records from NativeSparseGrid.h. Probe the finest block
 // first. Empty slots terminate each chain, even for an all-background grid.
-inline float sparseVoxel(const device float* grid, int3 p)
+inline float sparseVoxel(const device float* grid, int3 p, uint header = 20u)
 {
     const uint mask = as_type<uint>(grid[19]);
     for (uint level = 1; level <= 3; ++level) {
@@ -13,7 +13,7 @@ inline float sparseVoxel(const device float* grid, int3 p)
         const uint3 q = as_type<uint3>(key) >> 3;
         uint h = q.x * 73856093u ^ q.y * 19349663u ^ q.z * 83492791u;
         for (;;) {
-            const device float* entry = grid + 20 + 5 * (h++ & mask);
+            const device float* entry = grid + header + 5 * (h++ & mask);
             const uint kind = uint(entry[3]);
             if (kind == 0) break;
             if ((kind == level || (kind == 4 && level == 1)) &&
@@ -33,6 +33,39 @@ inline float sparseInterpolate(float3 v, float t, bool quadratic)
     return t * (t * (.5f * (v.x + v.z) - v.y) + .5f * (v.z - v.x)) + v.y;
 }
 
+inline float sparseFilteredSample(const device float* grid, int3 base, float3 t, uint mode, uint header)
+{
+    const bool quadratic = mode == 2;
+    const int count = quadratic ? 3 : 2;
+    const int3 start = base - int(quadratic);
+    float3 x = 0.f;
+    for (int i = 0; i < count; ++i) {
+        float3 y = 0.f;
+        for (int j = 0; j < count; ++j) {
+            float3 z = 0.f;
+            for (int k = 0; k < count; ++k)
+                z[k] = sparseVoxel(grid, start + int3(i, j, k), header);
+            y[j] = sparseInterpolate(z, t.z, quadratic);
+        }
+        x[i] = sparseInterpolate(y, t.y, quadratic);
+    }
+    return sparseInterpolate(x, t.x, quadratic);
+}
+
+
+inline float sparseIndexSample(const device float* grid, float3 index, uint mode, uint header)
+{
+    if (!all(isfinite(index)) || any(abs(index) >= 2147483648.f)) return grid[18];
+    if (mode == 0) return sparseVoxel(grid, int3(round(index)), header);
+    const float3 base = floor(index);
+    return sparseFilteredSample(grid, int3(base), index - base, mode, header);
+}
+
+inline float sparseIndexSample(const device float* grid, float3 index, uint mode)
+{
+    return sparseIndexSample(grid, index, mode, 20u);
+}
+
 inline float sparseSample(const device float* grid, float3 p, uint mode)
 {
     float3 index = rowsTimes(grid, p, 1.f);
@@ -41,25 +74,10 @@ inline float sparseSample(const device float* grid, float3 p, uint mode)
         index.z *= grid[14];
         index += float3(grid[15], grid[16], grid[17]);
     }
-    if (!all(isfinite(index)) || any(abs(index) >= 2147483648.f)) return grid[18];
-    if (mode == 0) return sparseVoxel(grid, int3(round(index)));
-    const bool quadratic = mode == 2;
-    const int count = quadratic ? 3 : 2;
-    const int3 start = int3(floor(index)) - int(quadratic);
-    const float3 t = index - floor(index);
-    float3 x = 0.f;
-    for (int i = 0; i < count; ++i) {
-        float3 y = 0.f;
-        for (int j = 0; j < count; ++j) {
-            float3 z = 0.f;
-            for (int k = 0; k < count; ++k)
-                z[k] = sparseVoxel(grid, start + int3(i, j, k));
-            y[j] = sparseInterpolate(z, t.z, quadratic);
-        }
-        x[i] = sparseInterpolate(y, t.y, quadratic);
-    }
-    return sparseInterpolate(x, t.x, quadratic);
+    return sparseIndexSample(grid, index, mode);
 }
+
+#include "NativeFrustumGrid.h"
 
 // FloatRampControl uses the left knot's interpolation mode. Its final
 // endpoint belongs to the last span, including constant spans.
@@ -108,7 +126,11 @@ inline float3 vdbFilter(const device Frame& frame, const device LightFilter& f,
             v += f.radius * pow(w, 1.f/3.f) * float3(r*cos(phi), r*sin(phi), z);
         }
     }
-    float d = f.cookieTexture < 0 ? 1.f : sparseSample(frame.curves + f.cookieTexture, v, f.mode);
+    float d = 1.f;
+    if (f.cookieTexture >= 0) {
+        const device float* grid = frame.curves + f.cookieTexture;
+        d = grid[12] < 0.f ? sparseFrustumSample(grid, v, f.mode) : sparseSample(grid, v, f.mode);
+    }
     if (f.flags & LIGHTFILTER_INVERT) d = 1.f - d;
     return mix(float3(f.color), float3(1.f), max(0.f, densityRamp(frame.curves + f.curve, d)));
 }
