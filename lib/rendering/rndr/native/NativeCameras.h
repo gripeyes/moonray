@@ -3,13 +3,15 @@
 
 #pragma once
 
+#include "NativeBakeCamera.h"
+
 #include <moonray/rendering/pbr/camera/DomeMaster3DCamera.h>
 #include <moonray/rendering/pbr/camera/FisheyeCamera.h>
 #include <moonray/rendering/pbr/camera/SphericalCamera.h>
 
 namespace moonray::rndr {
 
-inline const char* packNativeCameraProjection(const pbr::Camera& camera, native::Frame& frame)
+inline const char* packNativeCameraProjection(const pbr::Camera& camera, native::Frame& frame, std::vector<float>& curves)
 {
     if (const auto* spherical = dynamic_cast<const pbr::SphericalCamera*>(&camera)) {
         bool insideOut;
@@ -30,6 +32,8 @@ inline const char* packNativeCameraProjection(const pbr::Camera& camera, native:
                                       (flipY ? native::CAMERA_FLIP_Y : 0) |
                                       (stereo ? native::CAMERA_STEREO : 0);
         frame.cameraProjection = native::CAMERA_DOME;
+    } else if (const auto* bake = dynamic_cast<const pbr::BakeCamera*>(&camera)) {
+        return packNativeBakeCamera(*bake, frame, curves);
     } else {
         return "unsupported nonprojective camera";
     }

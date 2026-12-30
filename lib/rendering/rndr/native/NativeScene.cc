@@ -3106,7 +3106,7 @@ NativeScene::addCamera(const FrameState& fs)
     const bool projective = mFrame.orthographic || cameraType == "PerspectiveCamera";
     if (!projective) {
         refuse(camera.getRdlCamera()->getSceneClass().getName()); // Phase 1 gate.
-        if (const char* problem = packNativeCameraProjection(camera, mFrame)) {
+        if (const char* problem = packNativeCameraProjection(camera, mFrame, mCurves)) {
             refuse(problem);
             return;
         }

@@ -752,6 +752,7 @@ inline float3 cameraPoint(const device Frame& frame, float3 p, float t)
 }
 
 #include "NativeCameras.metal.h"
+#include "NativeBakeCamera.metal.h"
 
 inline float2 screenPoint(const device Frame& frame, float3 p, float t)
 {
@@ -785,8 +786,10 @@ inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float 
     }
     const float3 d = -hit.wo;
     float3 delta = 0.f, aux = d;
-    if (angularCamera(frame)) aux = angularPrimaryAux(frame, hit, time, vertical, raster);
-    else if (frame.orthographic) delta = frame.primaryDifferential * step;
+    if (nonProjectiveCamera(frame)) {
+        if (frame.cameraProjection == CAMERA_BAKE) bakePrimaryAux(frame, raster, time, vertical, d, delta, aux);
+        else aux = angularPrimaryAux(frame, hit, time, vertical, raster);
+    } else if (frame.orthographic) delta = frame.primaryDifferential * step;
     else aux = normalize(mix(d, normalize(d + dot(d, forward) * step), frame.primaryDifferential));
     const float denom = dot(hit.ng, aux);
     if (denom == 0.f) return 0.f;
@@ -848,7 +851,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_DSDX: case LAYER_DSDY: case LAYER_DTDX: case LAYER_DTDY: case LAYER_WIRE:
             if (!haveUV) {
                 Random random = {sample, seed, 0};
-                const float2 raster = angularCamera(frame) ? float2(coordinates) + filterOffset(frame, random.pair()) : float2(0.f);
+                const float2 raster = nonProjectiveCamera(frame) ? float2(coordinates) + filterOffset(frame, random.pair()) : float2(0.f);
                 dx = primaryUV(frame, hit, time, false, raster);
                 dy = primaryUV(frame, hit, time, true, raster);
                 haveUV = true;
@@ -979,7 +982,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     } else {
         const float3 backward = camera && frame.cameraFlags ?
             cameraRender(frame, cameraRotate(frame, float3(0, 0, 1), path.time)) : float3(frame.viewZ);
-        const float farthest = !camera ? kInfinity : angularCamera(frame) ? frame.farPlane : frame.orthographic ? frame.farPlane - frame.nearPlane :
+        const float farthest = !camera ? kInfinity : nonProjectiveCamera(frame) ? frame.farPlane : frame.orthographic ? frame.farPlane - frame.nearPlane :
                                frame.farPlane / -dot(direction, backward);
         // PathIntegratorSubsurface preserves the parent origin for legacy
         // indirect rays. BSDF-sampled lights still see the exit point.
@@ -1447,8 +1450,9 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     float3 origin(frame.eye);
     float3 direction = float3(frame.through) + raster.x * float3(frame.right) + raster.y * float3(frame.up);
     float footprint = frame.pixelAngle;
-    if (angularCamera(frame)) {
-        initializeAngularCamera(frame, raster, t, path, origin, direction);
+    if (nonProjectiveCamera(frame)) {
+        if (frame.cameraProjection == CAMERA_BAKE) initializeBakeCamera(frame, raster, t, path, origin, direction);
+        else initializeAngularCamera(frame, raster, t, path, origin, direction);
     } else {
         if (frame.animatedProjection) {
             const float3 end = float3(frame.closeThrough) + raster.x * float3(frame.closeRight) +

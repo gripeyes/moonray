@@ -3,7 +3,7 @@
 
 #pragma once
 
-inline bool angularCamera(const device Frame& frame)
+inline bool nonProjectiveCamera(const device Frame& frame)
 {
     return (kExtraFeatures & EXTRA_CAMERA_PROJECTION) && frame.cameraProjection != CAMERA_PROJECTIVE;
 }
