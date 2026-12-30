@@ -102,6 +102,8 @@ public:
 
 private:
     std::vector<int> mInstanceObjectAttributeKeys;
+    int addChannelMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
+                      unsigned depth, std::vector<native::MapInstruction>& program);
     int addInstanceObjectMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
                              unsigned depth, std::vector<native::MapInstruction>& program);
     void resolveInstanceMapAttributes(uint32_t offset);

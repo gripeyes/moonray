@@ -254,6 +254,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     switch (op.operation) {
     case MAP_LEAF:
     case MAP_STATE: return;
+    case MAP_MONO_COLOR:
     case MAP_MX_EXTRACT:
     case MAP_MX_RGB_TO_HSV:
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
@@ -298,6 +299,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
         [[fallthrough]];
     case MAP_MX_RAMPLR: case MAP_MX_RAMPTB:
     case MAP_CHECKER:
+    case MAP_CHANNEL_COLOR:
     case MAP_PACK:
     case MAP_MX_COMBINE3:
     case MAP_MX_CLAMP:
@@ -397,7 +399,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     const bool instanceObject = type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT");
-    if (!projected && !displacement && !instanceObject && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    if (!projected && !displacement && !instanceObject && !isTrialChannelMap(type) && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "MultiChannelToFloatMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
@@ -1012,6 +1014,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 }
                 if (invert) std::swap(op.colorA, op.colorB);
             }
+        } else if (isTrialChannelMap(type)) {
+            return addChannelMap(map, op, depth, program);
         } else if (type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT")) {
             return addInstanceObjectMap(map, op, depth, program);
         } else if (type == "ProjectTriplanarMap_v2") {
@@ -1058,6 +1062,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 #include "NativeNoiseDomain.inl"
 #include "NativeMaterialXChannel.inl"
 #include "NativeInstanceMap.inl"
+#include "NativeChannelMaps.inl"
 
 int
 NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
@@ -3409,7 +3414,8 @@ NativeScene::extraFeatures() const
             if (op.lowerInput == native::NOISE_REFERENCE) extra |= native::EXTRA_NOISE_REFERENCE;
             if (op.flags & native::MAP_NOISE_DOMAIN) extra |= native::EXTRA_NOISE_DOMAIN;
         }
-        if (isMaterialXChannelOperation(op.operation) || op.operation == native::MAP_INSTANCE_OBJECT)
+        if (isMaterialXChannelOperation(op.operation) || op.operation == native::MAP_INSTANCE_OBJECT ||
+            op.operation == native::MAP_CHANNEL_COLOR || op.operation == native::MAP_MONO_COLOR)
             extra |= native::EXTRA_MX_CHANNEL;
     }
     return extra;

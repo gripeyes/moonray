@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdlib>
+#include <string>
 
 namespace moonray::rndr {
 
@@ -16,6 +17,12 @@ inline bool nativeMapTrial(const char* name)
     (void)name;
     return false;
 #endif
+}
+
+inline bool isTrialChannelMap(const std::string& type)
+{
+    return (type == "FloatToRgbMap" || type == "RgbToFloatMap" || type == "ND_combine2_vector2") &&
+           nativeMapTrial("MOONRAY_NATIVE_TRIAL_CHANNEL_MAPS");
 }
 
 // RampMap accepts twenty points. ColorRampControl stores the first ten
