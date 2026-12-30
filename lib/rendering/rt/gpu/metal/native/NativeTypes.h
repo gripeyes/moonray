@@ -62,7 +62,8 @@ enum MapOperation : uint
     MAP_MX_MIX, MAP_MX_PLUS, MAP_MX_MINUS, MAP_MX_DIFFERENCE, MAP_MX_OVERLAY, MAP_MX_SCREEN,
     MAP_MX_BURN, MAP_MX_DODGE,
     MAP_MX_ATAN2, MAP_MX_SAFEPOWER, MAP_MX_DISTANCE, MAP_MX_REFLECT,
-    MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE
+    MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE,
+    MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -453,9 +454,7 @@ struct Assignment
 {
     int material;               // -1 is not renderable
     uint firstLight, lightCount;
-    Slot bumpHeight, bumpMultiplier;
-    float bumpZero;
-    uint autobump;
+    Slot displacement;          // vector program evaluated on the smooth mesh
     uint fiberTransform;        // three basis vectors in curves when fibers are enabled
     uint filtered;              // the light list is followed by one chain of filters per light
 };

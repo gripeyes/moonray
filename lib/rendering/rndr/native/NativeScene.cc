@@ -225,6 +225,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     switch (op.operation) {
     case MAP_LEAF:
     case MAP_STATE: return;
+    case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
     case MAP_PRIMVAR:
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
@@ -339,7 +340,9 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     if (type == "ConstantScalarMap") return {toNative(value * read.get<rdl2::Float>("scalar_value", 1.f)), -1};
     if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
     const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) == 2;
-    if (!projected && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
+                              type == "CombineDisplacement";
+    if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "BlendMap" && type != "OpMap" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
@@ -413,7 +416,36 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
-        if (type == "AttributeMap") {
+        if (type == "NormalDisplacement") {
+            MaterialReader d(*this, map);
+            op.operation = native::MAP_NORMAL_DISPLACEMENT;
+            op.colorA = addMapOperand(d, "height", depth + 1, program);
+            op.colorB = addMapOperand(d, "height_multiplier", depth + 1, program);
+            if (op.colorA < 0 || op.colorB < 0) return -1;
+            if (d.binding("height")) {
+                op.amount = d.get<rdl2::Float>("height", 1.f) * d.get<rdl2::Float>("zero_value", 0.f);
+            }
+        } else if (type == "VectorDisplacement") {
+            MaterialReader d(*this, map);
+            op.operation = native::MAP_VECTOR_DISPLACEMENT;
+            op.colorA = addMapOperand(d, "vector", depth + 1, program);
+            if (op.colorA < 0) return -1;
+            op.amount = d.get<rdl2::Float>("factor", 1.f);
+            op.lowerInput = d.get<rdl2::Int>("source_space", 0) ? 2 : d.get<rdl2::Int>("tangent_space_style", 0);
+        } else if (type == "CombineDisplacement") {
+            MaterialReader d(*this, map);
+            op.operation = native::MAP_COMBINE_DISPLACEMENT;
+            op.lowerInput = d.get<rdl2::Int>("operation", 0);
+            const auto child = [&](const char* name, const char* scale) {
+                const auto* input = d.get<rdl2::SceneObject*>(name, nullptr);
+                return addMapInstruction(input, input ? Color(d.get<rdl2::Float>(scale, 1.f)) : sBlack,
+                                         depth + 1, program);
+            };
+            op.colorA = child("input_1", "scale_1");
+            if (op.colorA < 0) return -1;
+            op.colorB = child("input_2", "scale_2");
+            if (op.colorB < 0) return -1;
+        } else if (type == "AttributeMap") {
             MaterialReader read(*this, map);
             const int field = read.get<rdl2::Int>("map_type", 0);
             if (field == 9) {
@@ -2188,27 +2220,24 @@ NativeScene::addAssignments(const FrameState& fs)
         }
         if (part.first) {
             assignment.material = addMaterial(layer.lookupMaterial(id));
-            if (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f) {
+            const auto* displacement = layer.lookupDisplacement(id);
+            assignment.displacement.texture = -1;
+            if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {
+                if (displacement->getSceneClass().getName() == "SwitchDisplacement") {
+                    refuse("autobump with SwitchDisplacement");
+                } else {
+                    assignment.displacement = mapSlot(displacement, sWhite);
+                    if (assignment.displacement.texture >= -1) refuse("unsupported autobump graph");
+                }
+            }
+            if (assignment.displacement.texture < -1 ||
+                (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f)) {
                 // Same object-to-render vector transform as shading::Xform.
                 assignment.fiberTransform = mCurves.size();
                 const auto xform = part.first->getRender2Object().inverse();
                 for (const Vec3f& axis : {Vec3f(1,0,0), Vec3f(0,1,0), Vec3f(0,0,1)}) {
                     const Vec3f v = transformVector(xform, axis);
                     mCurves.insert(mCurves.end(), {v.x, v.y, v.z});
-                }
-            }
-            const auto* displacement = layer.lookupDisplacement(id);
-            if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {
-                if (displacement->getSceneClass().getName() != "NormalDisplacement") {
-                    refuse("autobump requires NormalDisplacement");
-                } else {
-                    MaterialReader d(*this, displacement);
-                    assignment.autobump = 1;
-                    assignment.bumpHeight = d.scalar("height", 1.f);
-                    assignment.bumpMultiplier = d.scalar("height_multiplier", 1.f);
-                    if (d.binding("height")) {
-                        assignment.bumpZero = d.get<rdl2::Float>("height", 1.f) * d.get<rdl2::Float>("zero_value", 0.f);
-                    }
                 }
             }
             if (layer.lookupVolumeShader(id)) refuse("volumes");
@@ -2769,7 +2798,7 @@ NativeScene::features() const
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
-    for (const auto& a : mAssignments) if (a.autobump) features |= native::FEATURE_AUTOBUMP;
+    for (const auto& a : mAssignments) if (a.displacement.texture < -1) features |= native::FEATURE_AUTOBUMP;
     if (!mAdjustments.empty()) features |= native::FEATURE_ADJUST;
     if (!mCorrections.empty()) features |= native::FEATURE_COLOR_CORRECTION;
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;

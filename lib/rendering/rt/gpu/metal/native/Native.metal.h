@@ -73,8 +73,7 @@ inline void autobump(const device Frame& frame, const device Tile* tiles,
         sample.st = st[0] + w.y * s + w.z * t;
         sample.ng = sample.n = normalize(w.x * n[0] + w.y * n[1] + w.z * n[2]);
         const GraphContext ctx = graphContext(sample);
-        const float h = average(evaluate(frame, tiles, a.bumpHeight, ctx)) - a.bumpZero;
-        offset[j] = sample.n * (h * average(evaluate(frame, tiles, a.bumpMultiplier, ctx)));
+        offset[j] = evaluate(frame, tiles, a.displacement, ctx);
     }
     const float3 x = e1 - dot(e1, smooth) * smooth + (offset[1] - offset[0]) / d.x;
     const float3 y = e2 - dot(e2, smooth) * smooth + (offset[2] - offset[0]) / d.y;
@@ -898,7 +897,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             ? frame.materials[(hit.entering ? assigned.frontMaterial : assigned.backMaterial) - 1]
             : assigned;
         const uint flags = sided ? (material.flags & ~uint(kSidedUniformFlags)) | assigned.flags : material.flags;
-        if ((kFeatures & FEATURE_AUTOBUMP) && assignment->autobump) {
+        if ((kFeatures & FEATURE_AUTOBUMP) && assignment->displacement.texture < -1) {
             autobump(frame, tiles, records, *assignment, hit);
         }
         surface.position = hit.position;
