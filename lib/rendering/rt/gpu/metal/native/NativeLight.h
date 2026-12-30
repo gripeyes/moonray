@@ -770,7 +770,8 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
     }
 }
 
-inline float3 filterLight(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& sample,
+template<uint registerCount>
+inline float3 filterLightWithStack(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& sample,
                           uint diffuse, uint specular, const device Light& light, float t, Random rng)
 {
     if (!kLightExtras) return 1.f;
@@ -781,7 +782,7 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
     // Preserve authored order for subtraction and stochastic cookies.
     // CPU CombineLightFilter passes the same 3D sample to every child.
     const Random volumeSample = rng;
-    float3 stack[kFilterRegisters];
+    float3 stack[registerCount];
     uint depth = 0;
     float3 total = 1.f;
     for (uint i = first; frame.filters[i].type != LIGHTFILTER_END; ++i) {
@@ -830,6 +831,8 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
     }
     return total;
 }
+
+#include "NativeFilterLimits.metal.h"
 
 } // namespace native
 } // namespace moonray

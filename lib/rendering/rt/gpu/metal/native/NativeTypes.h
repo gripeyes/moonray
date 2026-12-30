@@ -174,7 +174,8 @@ enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_PORTAL_LIGHT = 1u << 21,
-    EXTRA_MESH_LIGHT_TREE = 1u << 22
+    EXTRA_MESH_LIGHT_TREE = 1u << 22,
+    EXTRA_DEEP_LIGHT_FILTERS = 1u << 23
 };
 
 enum MaterialFlags
@@ -447,13 +448,14 @@ enum LightFilterFlags
     LIGHTFILTER_RADIAL      = 1 << 5,   // or to the filter, or else along an axis
     LIGHTFILTER_MIRROR      = 1 << 6,
     LIGHTFILTER_FIRST       = 1 << 7,
-    LIGHTFILTER_LAST        = 1 << 8
+    LIGHTFILTER_LAST        = 1 << 8,
+    LIGHTFILTER_WIDE_STACK  = 1 << 9
 };
 
 enum { kCurveSteps = 512 };
 
 // Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
-enum { kFilterRegisters = 16 };
+enum { kFilterRegisters = 16, kWideFilterRegisters = 64 };
 
 struct LightFilter
 {

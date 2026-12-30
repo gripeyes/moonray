@@ -3331,8 +3331,10 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = 0;
-    for (const auto& filter : mFilters)
+    for (const auto& filter : mFilters) {
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+        if (filter.flags & native::LIGHTFILTER_WIDE_STACK) extra |= native::EXTRA_DEEP_LIGHT_FILTERS;
+    }
     for (const auto& light : mLights) {
         if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
         if (light.flags & native::LIGHT_MESH_TREE) extra |= native::EXTRA_MESH_LIGHT_TREE;
