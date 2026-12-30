@@ -193,11 +193,8 @@ public:
 
     void getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const override;
     int getFuncTableOffset() const override;
-    void hasMotionBlur(uint32_t *flags) const override {
-        if (mMotionSamplesCount > 1) {
-            *flags = *flags | GPU_MOTION_PRIMITIVES;
-        }
-    }
+    // The custom acceleration structure uses bounds swept across the shutter.
+    void hasMotionBlur(uint32_t*) const override {}
     void freeHostMemory() override;
 
     bool mExplicitFrame = false;

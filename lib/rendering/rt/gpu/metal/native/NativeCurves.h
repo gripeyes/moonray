@@ -12,7 +12,8 @@ inline bool describeRoundLinear(const device Frame& frame, thread const Found& f
 {
     const device auto& curve = record.u.curve;
     const uint index = curve.mIndices[found.primitive_id];
-    const float4 p0 = curve.mControlPoints[index], p1 = curve.mControlPoints[index + 1];
+    const float4 p0 = roundLinearControlPoint(curve, index, time);
+    const float4 p1 = roundLinearControlPoint(curve, index + 1, time);
     const float u = prd.customUV.x;
     const float2 span = curve.mSpanSt[found.primitive_id];
 
@@ -42,8 +43,15 @@ inline bool describeRoundLinear(const device Frame& frame, thread const Found& f
     hit.st = float2(span.x + u * span.y, 0.5f + 0.5f * prd.customUV.y);
     hit.n = hit.ng = normalize(cross(dpdt, dpds));
     hit.curveEpsilon = curve.mRayEpsilon > 0.f ? curve.mRayEpsilon : 1.5f * mix(p0.w, p1.w, u);
-    if ((kFeatures & FEATURE_OUTPUTS) && frame.motionOutput && frame.geometryMotion && !prd.closestShadow)
-        hit.motion = primitiveMotion(frame, found, time, mix(p0.xyz, p1.xyz, u), 0.f);
+    if ((kFeatures & FEATURE_OUTPUTS) && frame.motionOutput && frame.geometryMotion && !prd.closestShadow) {
+        float3 delta = 0.f;
+        if (curve.mMotionSamplesCount > 1) {
+            const uint close = curve.mNumControlPoints + index;
+            delta = mix(curve.mControlPoints[close].xyz - curve.mControlPoints[index].xyz,
+                        curve.mControlPoints[close + 1].xyz - curve.mControlPoints[index + 1].xyz, u);
+        }
+        hit.motion = primitiveMotion(frame, found, time, mix(p0.xyz, p1.xyz, u), delta);
+    }
     finishHit(frame, found, record, time, width, spread, direction, dpds, dpdt, hit);
     hit.position = origin + found.distance * direction;
     return true;

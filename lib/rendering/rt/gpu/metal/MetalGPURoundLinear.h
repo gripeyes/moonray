@@ -6,6 +6,15 @@
 // Included by MetalGPUPrograms.metal, after the common custom-hit callbacks.
 #include "../optix/EmbreeRoundlineIntersector.h"
 
+template <typename Curve>
+inline float4 roundLinearControlPoint(const device Curve& curve, uint index, float time)
+{
+    const float4 first = curve.mControlPoints[index];
+    if (curve.mMotionSamplesCount < 2) return first;
+    const float4 second = curve.mControlPoints[curve.mNumControlPoints + index];
+    return first * (1.f - time) + second * time;
+}
+
 static BoundingBoxIntersectionResult
 intersectionRoundLinear(const device void* hgData, ray_data PerRayData& prd,
                         uint prim, float3 origin, float3 direction, float tNear, float tFar,
@@ -17,15 +26,16 @@ intersectionRoundLinear(const device void* hgData, ray_data PerRayData& prd,
 
     const device auto& curve = static_cast<const device HitGroupData*>(hgData)[leaf].u.curve;
     const uint vertex = curve.mIndices[prim];
-    const float4 v0 = curve.mControlPoints[vertex];
-    const float4 v1 = curve.mControlPoints[vertex + 1];
+    const float time = clamp(prd.pointTime, 0.f, 1.f);
+    const float4 v0 = roundLinearControlPoint(curve, vertex, time);
+    const float4 v1 = roundLinearControlPoint(curve, vertex + 1, time);
     // Embree generates neighbor flags from consecutive primitive indices when
     // the geometry doesn't provide a flags buffer.
     const float4 missing(roundline::pos_inf);
     const float4 left = prim > 0 && curve.mIndices[prim - 1] + 1 == vertex
-                      ? curve.mControlPoints[vertex - 1] : missing;
+                      ? roundLinearControlPoint(curve, vertex - 1, time) : missing;
     const float4 right = prim + 1 < curve.mNumSpans && curve.mIndices[prim + 1] == vertex + 1
-                       ? curve.mControlPoints[vertex + 2] : missing;
+                       ? roundLinearControlPoint(curve, vertex + 2, time) : missing;
 
     roundline::EmbreeRayHit hit = {origin, direction, tNear, tFar, float3(0.f), 0.f, 0.f};
     const roundline::RoundLinearCurveEpilog epilog(&hit);

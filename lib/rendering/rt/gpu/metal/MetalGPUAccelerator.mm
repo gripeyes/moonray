@@ -80,9 +80,9 @@ public:
         const auto& segments = *static_cast<const geom::internal::Curves*>(primitive);
         if (curves.getCurvesType() != geom::Curves::Type::LINEAR ||
             curves.getCurvesSubType() != geom::Curves::SubType::ROUND ||
-            segments.getMotionSamplesCount() != 1) {
+            segments.getMotionSamplesCount() > 2) {
             mFailed = true;
-            mWhyFailed = "Metal supports static round linear curves. Rendering other curves on CPU.";
+            mWhyFailed = "Metal supports round linear curves with up to two motion keys. Rendering other curves on CPU.";
             return;
         }
         createCurves(segments, curves.getCurvesType(), curves.getTessellationRate());
@@ -1735,7 +1735,7 @@ MetalGPUAccelerator::waitUntilReady() const
 
 std::string
 MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
-                                           bool& pointMotion, bool& analytic, uint32_t& curveCount) const
+                                           bool& customMotion, bool& analytic, uint32_t& curveCount) const
 {
     if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
@@ -1754,12 +1754,13 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             if (const auto* curve = dynamic_cast<const MetalGPUCurve*>(custom)) {
                 if (!attributes.empty()) return "primitive attributes on curves";
                 if (curve->mExplicitFrame) return "authored curve coordinates or shading frame";
+                customMotion |= curve->mMotionSamplesCount > 1;
                 ++curveCount;
                 continue;
             }
             if (!attributes.empty()) return "primitive attributes on analytic surfaces";
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
-                pointMotion |= points->mMotionSamplesCount > 1;
+                customMotion |= points->mMotionSamplesCount > 1;
                 if (points->mExplicitFrame) return "authored point coordinates or shading frame";
             } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
                 return "unsupported procedural primitive";
