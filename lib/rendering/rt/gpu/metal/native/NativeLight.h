@@ -228,77 +228,7 @@ inline float3 meshVector(const device float* data)
     return float3(data[0], data[1], data[2]);
 }
 
-inline LightSample meshEmission(const device Light& light, const device float* table, uint index,
-                                float3 direction, float distance, float3 normal, float omega)
-{
-    const float cosine = -dot(normalize(normal), direction);
-    if (!(cosine >= 1.e-5f && distance > kLightEpsilon)) return {};
-    const device float* row = table + 10 * index;
-    const float area = .5f * length(normal);
-    const float prob = (row[9] - (index ? row[-1] : 0.f)) / light.area;
-    const float pdf = omega > 0.f ? prob / omega : prob * distance * distance / (area * cosine);
-    return {direction, distance, float3(light.radiance), pdf};
-}
-
-inline LightSample sampleMesh(const device Frame& frame, const device Light& light, float3 p, float2 random)
-{
-    const device float* table = frame.curves + light.meshStart;
-    const float pick = random.x * light.area;
-    uint left = 0, right = light.meshCount - 1;
-    while (left < right) {
-        const uint mid = (left + right) >> 1;
-        if (pick < table[mid * 10 + 9]) right = mid;
-        else left = mid + 1;
-    }
-    const device float* row = table + left * 10;
-    const float prior = left ? row[-1] : 0.f;
-    const float t = saturate((pick - prior) / (row[9] - prior));
-    const float3 a = meshVector(row) - p, u = meshVector(row + 3), v = meshVector(row + 6);
-    const float omega = meshAngle(a, u, v);
-    float b, c;
-    if (omega > 0.f) {
-        pbr::sphericalTriangleSample(a, a + u, a + v, omega, t, random.y, b, c);
-    } else {
-        const float r = sqrt(t);
-        b = r * (1.f - random.y);
-        c = r * random.y;
-    }
-    const float3 segment = a + b * u + c * v;
-    const float d = length(segment);
-    if (!(d > kLightEpsilon)) return {};
-    return meshEmission(light, table, left, segment / d, d, cross(u, v), omega);
-}
-
-inline void hitMeshTriangle(const device Light& light, const device float* table, uint i,
-                            float3 p, float3 wi, thread float& limit, thread LightSample& best)
-{
-    const device float* row = table + i * 10;
-    const float3 a = meshVector(row) - p, u = meshVector(row + 3), v = meshVector(row + 6);
-    const float3 normal = cross(u, v);
-    const float det = dot(normal, wi);
-    if (det == 0.f) return;
-    const float t = dot(normal, a) / det;
-    if (!(t > kLightEpsilon && t < limit)) return;
-    const float3 q = cross(a, wi);
-    const float b = dot(q, v) / det, c = -dot(q, u) / det;
-    if (b < 0.f || c < 0.f || b + c > 1.f) return;
-    best = meshEmission(light, table, i, wi, t, normal, meshAngle(a, u, v));
-    limit = t;
-}
-
 #include "NativeMeshLights.metal.h"
-
-inline LightSample hitMesh(const device Frame& frame, const device Light& light, float3 p, float3 wi, float limit)
-{
-    if ((kExtraFeatures & EXTRA_MESH_LIGHT_TREE) && (light.flags & LIGHT_MESH_TREE))
-        return hitMeshTree(frame, light, p, wi, limit);
-    const device float* table = frame.curves + light.meshStart;
-    LightSample best = {};
-    for (uint i = 0; i < light.meshCount; ++i) {
-        hitMeshTriangle(light, table, i, p, wi, limit, best);
-    }
-    return best;
-}
 
 inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n,
@@ -582,6 +512,13 @@ inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
 inline LightSample componentLightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n, float t)
 {
+    if ((kExtraFeatures & EXTRA_DEFORMING_MESH_LIGHT) && (light.flags & LIGHT_DEFORMING_MESH)) {
+        if (!(light.flags & LIGHT_MOVING)) return hitMeshTree<true>(frame, light, p, direction, limit, t);
+        const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
+        LightSample s = hitMeshTree<true>(frame, light, lightOpenPoint(light, p, t), d, limit, t);
+        s.direction = direction;
+        return s;
+    }
     if (!kLightExtras || !(light.flags & LIGHT_MOVING))
         return lightAlongOpen(frame, tiles, light, p, direction, limit, camera, n);
     const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
@@ -594,6 +531,12 @@ inline LightSample componentLightAlong(const device Frame& frame, const device T
 inline LightSample sampleComponentLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
                                float3 p, float2 u, float t, float3 n)
 {
+    if ((kExtraFeatures & EXTRA_DEFORMING_MESH_LIGHT) && (light.flags & LIGHT_DEFORMING_MESH)) {
+        if (!(light.flags & LIGHT_MOVING)) return sampleMesh<true>(frame, light, p, u, t);
+        LightSample s = sampleMesh<true>(frame, light, lightOpenPoint(light, p, t), u, t);
+        if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
+        return s;
+    }
     if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u, n);
     n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
     LightSample s = sampleLightOpen(frame, tiles, light, lightOpenPoint(light, p, t), u, n);

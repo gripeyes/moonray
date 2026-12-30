@@ -176,7 +176,8 @@ enum ExtraFeatures : uint
     EXTRA_PORTAL_LIGHT = 1u << 21,
     EXTRA_MESH_LIGHT_TREE = 1u << 22,
     EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
-    EXTRA_SHADOW_FALLOFF = 1u << 24
+    EXTRA_SHADOW_FALLOFF = 1u << 24,
+    EXTRA_DEFORMING_MESH_LIGHT = 1u << 25
 };
 
 enum MaterialFlags
@@ -401,7 +402,8 @@ enum LightFlags
     LIGHT_MOVING = 1 << 10,
     LIGHT_TERMINATOR = 1 << 11,
     LIGHT_PORTAL = 1 << 12,
-    LIGHT_MESH_TREE = 1 << 13
+    LIGHT_MESH_TREE = 1 << 13,
+    LIGHT_DEFORMING_MESH = 1 << 14
 };
 
 struct Light

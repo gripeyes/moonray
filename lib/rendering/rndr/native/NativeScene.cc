@@ -3,7 +3,7 @@
 
 #include "NativeScene.h"
 #include "NativePortals.h"
-#include "NativeMeshLights.h"
+#include "NativeMeshMotion.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -2504,17 +2504,23 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
         l.y = toNative(-y);
         l.z = toNative(-z);
         if (type == "MeshLight") {
-            std::vector<Vec3f> vertices;
+            std::vector<Vec3f> vertices, endVertices;
             const auto& mesh = static_cast<const pbr::MeshLight&>(light);
             const bool mapped = light.getDistribution() || light.getIesData();
             const bool small = !mapped && mesh.getEmitterTriangles(vertices, 128);
             if (!small) {
                 refuse("deforming, mapped, empty or large mesh emitter"); // Phase 1 gate.
                 vertices.clear();
-                if (mapped || !mesh.getEmitterTriangles(vertices, kNativeMeshTriangleLimit)) return;
+                if (mapped) return;
+                if (!mesh.getEmitterTriangles(vertices, kNativeMeshTriangleLimit)) {
+                    vertices.clear();
+                    if (!mesh.getEmitterMotionTriangles(vertices, endVertices, kNativeMeshTriangleLimit)) return;
+                }
             }
             l.type = native::LIGHT_MESH;
-            if (const char* problem = packNativeMeshEmitter(vertices, !small, l, mCurves)) {
+            const char* problem = endVertices.empty() ? packNativeMeshEmitter(vertices, !small, l, mCurves)
+                : packNativeMovingEmitter(vertices, endVertices, l, mCurves);
+            if (problem) {
                 refuse(problem);
                 return;
             }
@@ -3338,6 +3344,7 @@ NativeScene::extraFeatures() const
     for (const auto& light : mLights) {
         if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
         if (light.flags & native::LIGHT_MESH_TREE) extra |= native::EXTRA_MESH_LIGHT_TREE;
+        if (light.flags & native::LIGHT_DEFORMING_MESH) extra |= native::EXTRA_DEFORMING_MESH_LIGHT;
         if (light.shadowCurve > 3 && light.maxShadowDistance > light.minShadowDistance)
             extra |= native::EXTRA_SHADOW_FALLOFF;
     }

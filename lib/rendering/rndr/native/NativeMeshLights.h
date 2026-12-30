@@ -27,8 +27,9 @@ struct NativeEmitterTriangle
     float center(int axis) const { return lower()[axis] * .5f + upper()[axis] * .5f; }
 };
 
+template <class Triangle>
 inline void
-buildEmitterTree(std::vector<NativeEmitterTriangle>& triangles, size_t first, size_t end,
+buildEmitterTree(std::vector<Triangle>& triangles, size_t first, size_t end,
                  std::vector<float>& nodes)
 {
     using Point = NativeEmitterTriangle::Point;

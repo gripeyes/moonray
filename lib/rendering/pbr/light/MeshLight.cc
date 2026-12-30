@@ -1593,6 +1593,8 @@ MeshLight::getEmitterTriangles(std::vector<scene_rdl2::math::Vec3f>& points, siz
     return !points.empty();
 }
 
+#include "MeshLightNativeMotion.h"
+
 float
 MeshLight::getFaceSolidAngle(const Face& face, const scene_rdl2::math::Vec3f& p, float time, float& first) const
 {
