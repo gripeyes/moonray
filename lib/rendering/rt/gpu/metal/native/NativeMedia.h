@@ -29,11 +29,13 @@ inline bool mediumInterval(const device Medium& m, float3 origin, float3 dir, ui
 }
 
 #include "NativeVdbMedium.h"
+#include "NativeMediaOverlap.h"
 
 inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction,
                       float begin, float end, uint mask, float jitter = .5f, uint depth = 1u)
 {
     if (!kMedia || !frame.mediumCount) return 1.f;
+    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask);
     const device Medium& m = frame.media[0];
     if (!mediumInterval(m, origin, direction, mask, begin, end)) return 1.f;
     if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, jitter, depth);

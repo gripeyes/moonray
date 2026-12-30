@@ -174,7 +174,8 @@ enum ExtraFeatures : uint
 {
     EXTRA_MEDIA = 1u << 0,
     EXTRA_VDB_FILTER = 1u << 1,
-    EXTRA_VDB_MEDIUM = 1u << 2
+    EXTRA_VDB_MEDIUM = 1u << 2,
+    EXTRA_MEDIA_OVERLAP = 1u << 3
 };
 
 enum MaterialFlags
@@ -550,6 +551,8 @@ struct Layer
     uint assignmentMask;        // 1 + offset in lightLists, or 0 for no label filter
     uint pad1;
 };
+
+enum { kMaxNativeMedia = 4 };
 
 struct Medium
 {

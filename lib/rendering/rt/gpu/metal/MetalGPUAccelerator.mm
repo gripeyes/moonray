@@ -33,6 +33,7 @@
 #include <moonray/rendering/geom/prim/Sphere.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 #include <moonray/rendering/rt/AcceleratorUtils.h>
+#include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
 #include <scene_rdl2/render/util/BitUtils.h>
 #include <scene_rdl2/render/util/GetEnv.h>
 
@@ -1730,7 +1731,7 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
                 if (!kNativeMediaQualified) return "volumes";
                 const auto* box = dynamic_cast<const MetalGPUBox*>(custom);
                 if (!box || group != mRootGroup) return "unsupported volume geometry";
-                if (!boxes.empty()) return "multiple volumes";
+                if (boxes.size() == native::kMaxNativeMedia) return "too many homogeneous volumes";
                 if ((box->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE) || box->mAssignmentIds.count() != 1) {
                     return "a volume box with a surface assignment";
                 }

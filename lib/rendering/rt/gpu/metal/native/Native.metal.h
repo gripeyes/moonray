@@ -996,7 +996,10 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
         float3 segmentT = 1.f;
-        if (kMedia && frame.mediumCount && !(path.flags & PATH_ONLY_LIGHTS)) {
+        if (kMediaOverlap && !(path.flags & PATH_ONLY_LIGHTS)) {
+            radiance += throughput * integrateOverlap(frame, indirectOrigin, direction, path.tMin,
+                found ? hit.distance : farthest, mask, segmentT);
+        } else if (kMedia && frame.mediumCount && !(path.flags & PATH_ONLY_LIGHTS)) {
             const device Medium& medium = frame.media[0];
             float begin = path.tMin, end = found ? hit.distance : farthest;
             if (mediumInterval(medium, indirectOrigin, direction, mask, begin, end)) {

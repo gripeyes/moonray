@@ -2670,10 +2670,7 @@ NativeScene::addAssignments(const FrameState& fs)
     NativeFilters compiler(*this);
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
-        if (rt::kNativeMediaQualified && layer.lookupVolumeShader(id)) {
-            if (mVolumeAssignment >= 0) refuse("multiple volumes");
-            mVolumeAssignment = id;
-        }
+        if (rt::kNativeMediaQualified && layer.lookupVolumeShader(id)) mVolumeAssignments.insert(id);
         native::Assignment assignment = {};
         assignment.material = -1;
         const auto part = layer.lookupGeomAndPart(id);
@@ -2809,14 +2806,24 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
         refuse(reason);
         return false;
     };
-    if (boxes.empty()) {
-        return mVolumeAssignment < 0 || reject("unsupported volume geometry");
+    if (boxes.size() > native::kMaxNativeMedia) return reject("too many homogeneous volumes");
+    std::set<int> geometryAssignments;
+    for (const auto& box : boxes) geometryAssignments.insert(box.assignment);
+    if (mVolumeAssignments != geometryAssignments) return reject("unsupported volume geometry");
+    if (geometryAssignments.size() != boxes.size()) return reject("overlapping parts of one volume assignment");
+    for (const auto& box : boxes) {
+        if (!addMedium(fs, box, boxes.size() > 1)) return false;
     }
-    const auto& box = boxes.front();
-    if (boxes.size() > 1) return reject("multiple volumes");
-    if (box.assignment < 0 || box.assignment != mVolumeAssignment) {
-        return reject("an invalid volume assignment");
-    }
+    return true;
+}
+
+bool
+NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, bool overlap)
+{
+    const auto reject = [&](const char* reason) {
+        refuse(reason);
+        return false;
+    };
     const rdl2::Layer& layer = *fs.mLayer;
     const auto* shader = layer.lookupVolumeShader(box.assignment);
     if (layer.lookupMaterial(box.assignment) || layer.lookupDisplacement(box.assignment)) {
@@ -2896,6 +2903,9 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
     medium.visibility = box.visibility;
     medium.assignment = box.assignment;
     medium.grid = -1;
+    if (overlap && (box.vdb || !isBlack(extinction * albedo))) {
+        return reject("overlapping scattering or heterogeneous media");
+    }
     if (box.vdb) {
         const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
         if (reason) return reject(reason);
@@ -3446,6 +3456,7 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = mMedia.empty() ? 0u : native::EXTRA_MEDIA;
+    if (mMedia.size() > 1) extra |= native::EXTRA_MEDIA_OVERLAP;
     for (const auto& medium : mMedia)
         if (medium.grid >= 0) extra |= native::EXTRA_VDB_MEDIUM;
     for (const auto& filter : mFilters)

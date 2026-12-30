@@ -70,6 +70,7 @@ public:
     bool update(const FrameState& fs);
     /// Validate every volume assignment against the accelerator's export before rendering.
     bool addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBox>& boxes);
+    bool addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, bool overlap);
 
     /// Normals, texture coordinates and the attributes asked for by layers.
     /// False when cancelled or something cannot be drawn.
@@ -104,7 +105,7 @@ public:
     std::vector<float> mAttributes;
 
 private:
-    int mVolumeAssignment = -1;
+    std::set<int> mVolumeAssignments;
 
     int addMetal(const scene_rdl2::rdl2::Material* material);
     int addBlend(const scene_rdl2::rdl2::Material* object, bool layer);
