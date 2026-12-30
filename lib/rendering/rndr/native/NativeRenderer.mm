@@ -132,7 +132,7 @@ struct NativeRenderer::Impl
            mLights, mLightLists,
         mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
         mPhysicalLayers, mCorrections, mAdjustments, mToonData;
-    Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
+    Buffer mPaths, mWalks, mSignedRays, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
     std::vector<Held<id<MTLTexture>>> mLightTextures;
@@ -803,6 +803,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mPaths, paths * sizeof(native::Path));
         const size_t walkBytes = sizeof(native::Walk) + (frame.walkEntry ? sizeof(native::WalkEntry) : 0);
         allocate(m.mWalks, m.mScene.mWalkWaves ? paths * walkBytes : sizeof(native::Walk));
+        const bool signedRays = m.mScene.extraFeatures() & native::EXTRA_GLITTER;
+        allocate(m.mSignedRays, (signedRays ? paths : 1) * sizeof(native::SignedRayDifferentials));
         allocate(m.mLive[0], paths * sizeof(uint32_t));
         allocate(m.mLive[1], paths * sizeof(uint32_t));
         allocate(m.mCounts, 4 * sizeof(uint32_t));
@@ -810,7 +812,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mPixels, pixels * sizeof(native::Pixel));
         allocate(m.mPixelList, pixels * 2 * sizeof(uint32_t));
         allocate(m.mLayerValues, std::max<size_t>(pixels * frame.layerFloats, 4) * sizeof(float));
-        for (const Buffer* b : { &m.mPaths, &m.mWalks, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
+        for (const Buffer* b : { &m.mPaths, &m.mWalks, &m.mSignedRays, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
                                  &m.mPixelList, &m.mLayerValues }) {
             if (!b->get()) return m.fail("not enough GPU memory");
         }
@@ -915,6 +917,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                         [encoder setBuffer:m.mLayerValues offset:0 atIndex:11];
                         [encoder setBuffer:m.mPixelList offset:0 atIndex:12];
                         [encoder setBuffer:m.mWalks offset:0 atIndex:13];
+                        [encoder setBuffer:m.mSignedRays offset:0 atIndex:14];
                         [encoder dispatchThreadgroupsWithIndirectBuffer:m.mArguments
                                                    indirectBufferOffset:0
                                                   threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];

@@ -662,6 +662,12 @@ struct Wave
 // Same inherited-set limit as the CPU's Rdl2LightSetList.
 enum { kParentLightSets = 8 };
 
+struct SignedRayDifferentials
+{
+    NativeVec3 px, py, dx, dy;
+    uint valid;
+};
+
 struct Path
 {
     NativeVec3 origin;     uint pixel;

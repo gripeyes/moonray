@@ -437,6 +437,7 @@ struct GraphContext {
     float2 st, footprint;
     float3 position, normal, geometric, dpds, dpdt, wo;
     thread const Hit* hit;
+    float2 signedDx, signedDy;
 };
 
 #include "NativeMapNoise.h"

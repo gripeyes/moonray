@@ -28,7 +28,7 @@ constant uint kMirrorRay = 1u << 6;
 
 inline GraphContext graphContext(thread const Hit& hit)
 {
-    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit};
+    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit, 0.f, 0.f};
 }
 
 struct AutobumpInstance
@@ -192,7 +192,7 @@ inline void finishHit(const device Frame& frame, thread const Found& found, cons
         hit.position = transformPoint(m, hit.position);
         hit.ng = transformNormal(m, hit.ng);
         hit.n = normalize(transformNormal(m, hit.n));
-        if (kFeatures & FEATURE_CURVATURE) {
+        if (kGlitter || (kFeatures & FEATURE_CURVATURE)) {
             hit.dnds = transformNormal(m, hit.dnds);
             hit.dndt = transformNormal(m, hit.dndt);
         }
@@ -277,7 +277,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         hit.ng = analyticNormal(sphere.mP2L, p);
         ds = sphere.mL2P.transformVector(float3(-p.y, p.x, 0.f) * sphere.mPhiMax);
         dt = sphere.mL2P.transformVector(float3(p.z * normalize(p.xy), -r * sin(theta)) * span);
-        if (kFeatures & FEATURE_CURVATURE) {
+        if (kGlitter || (kFeatures & FEATURE_CURVATURE)) {
             hit.dnds = ds / r;
             hit.dndt = dt / r;
         }
@@ -394,7 +394,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float area = sb.x * sc.y - sb.y * sc.x;
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
-    if (kFeatures & FEATURE_CURVATURE) {
+    if (kGlitter || (kFeatures & FEATURE_CURVATURE)) {
         const float3 a = normals[1] - normals[0], b = normals[2] - normals[0];
         hit.dnds = abs(area) > 1e-20f ? (a * sc.y - b * sb.y) / area : float3(0.f);
         hit.dndt = abs(area) > 1e-20f ? (b * sb.x - a * sc.x) / area : float3(0.f);
@@ -772,9 +772,9 @@ inline float2 screenPoint(const device Frame& frame, float3 p, float t)
 
 inline float3 subsurfaceColor(const device Material& material, thread const Scatter& scatter);
 
-// RayDifferential::scaleDifferentials and transfer, followed by
-// Intersection's projected two-by-two solve. Camera rays share a lens sample.
-inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
+// RayDifferential::scaleDifferentials. Camera rays share a lens sample.
+inline void primaryDifferential(const device Frame& frame, thread const Hit& hit, float time, bool vertical,
+                                thread float3& delta, thread float3& aux)
 {
     float3 step = vertical ? float3(frame.up) : float3(frame.right);
     if (frame.animatedProjection)
@@ -785,9 +785,19 @@ inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float 
         forward = cameraRender(frame, cameraRotate(frame, float3(0,0,-1), time));
     }
     const float3 d = -hit.wo;
-    float3 delta = 0.f, aux = d;
+    delta = 0.f;
+    aux = d;
     if (frame.orthographic) delta = frame.primaryDifferential * step;
     else aux = normalize(mix(d, normalize(d + dot(d, forward) * step), frame.primaryDifferential));
+}
+
+#include "NativeSignedDifferentials.h"
+
+inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
+{
+    float3 delta, aux;
+    primaryDifferential(frame, hit, time, vertical, delta, aux);
+    const float3 d = -hit.wo;
     const float denom = dot(hit.ng, aux);
     if (denom == 0.f) return 0.f;
     const float3 r = delta - d * hit.distance;
@@ -928,7 +938,7 @@ inline float3 subsurfaceColor(const device Material& material, thread const Scat
 template <typename Trace>
 inline bool stepPath(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
                      thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
-                     device float* layers, uint2 coordinates)
+                     device SignedRayDifferentials* signedRay, device float* layers, uint2 coordinates)
 {
     if (kWalk && (path.flags & PATH_WALKING)) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
 
@@ -941,6 +951,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const uint mask = rayMask(path.flags);
 
     Hit hit;
+    DifferentialHit differential{};
     AutobumpInstance bump;
     Surface surface;
     surface.shadowFix = frame.shadowFix;
@@ -1080,7 +1091,21 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         surface.normalLength = 1.f;
         float unused;
         const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
-        const GraphContext ctx = graphContext(hit);
+        GraphContext ctx = graphContext(hit);
+        if (kGlitter) {
+            SignedRayDifferentials ray;
+            if (camera) {
+                float3 px, py, dx, dy;
+                primaryDifferential(frame, hit, path.time, false, px, dx);
+                primaryDifferential(frame, hit, path.time, true, py, dy);
+                ray = {px, py, dx, dy, 1};
+            } else {
+                ray = *signedRay;
+            }
+            differential = transferDifferentials(hit, ray, frame.differentialScale);
+            ctx.signedDx = differential.stx;
+            ctx.signedDy = differential.sty;
+        }
         const bool mappedNormal = material.mappedNormalDials & MATERIAL_NORMAL_MAP;
         surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, mappedNormal,
                                              material.normal.value.x);
@@ -1263,6 +1288,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         } else path.direction = -cosineAround(hit.n, entrySample);
         path.throughput = throughput;
         if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_BELOW);
+        if (kGlitter) signedRay->valid = 0;
         path.flags = (path.flags & ~uint(PATH_WALK_ENTERED)) | PATH_WALKING |
                      (hit.entering ? PATH_WALK_ENTERED : 0u);
         path.distance += hit.distance;
@@ -1376,6 +1402,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         throughput /= keep;
     }
 
+    if (kGlitter) scatterDifferentials(frame, hit, lobe, next, differential, *signedRay);
     path.origin = hit.position;
     path.direction = next;
     path.throughput = throughput;
@@ -1525,6 +1552,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
                  device float* layers [[buffer(11)]],                                                   \
                  const device uint2* pixelList [[buffer(12)]],                                          \
                  device moonray::native::Walk* walks [[buffer(13)]],                                    \
+                 device moonray::native::SignedRayDifferentials* signedRays [[buffer(14)]],              \
                  uint index [[thread_position_in_grid]])                                                \
 {                                                                                                       \
     using namespace moonray::native;                                                                    \
@@ -1539,7 +1567,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
     const uint stride = sizeof(Walk) + (kSpatialGraph && frame.walkEntry ? sizeof(WalkEntry) : 0);      \
     device uchar* base = reinterpret_cast<device uchar*>(walks);                                        \
     device Walk* walk = reinterpret_cast<device Walk*>(base + slot * stride);                           \
-    if (stepPath(frame, tiles, records, tracer, path, walk, pixel,                              \
+    if (stepPath(frame, tiles, records, tracer, path, walk, pixel, kGlitter ? signedRays + slot : nullptr, \
                  layers + path.pixel * frame.layerFloats,                                               \
                  uint2(packed & 0xffffu, packed >> 16))) {                                              \
         nextLive[atomic_fetch_add_explicit(counts + filling, 1, memory_order_relaxed)] = slot;          \
