@@ -649,6 +649,7 @@ struct Frame
     uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
     uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
     uint mediumCount, volumeSamples, volumeOverlapMax;
+    uint deepVolumeEnabled;
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

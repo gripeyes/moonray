@@ -109,7 +109,10 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
             };
             return renderNativeSampleMapPass(batch, samples, sampleLimit, submit, rendered);
         }
-        if (!native.renderPass(fs, film, batch, samples, cancelled)) return false;
+        const bool good = native.hasDeepVolume()
+            ? native.renderDeepVolume(fs, film, batch, samples, primary, cancelled)
+            : native.renderPass(fs, film, batch, samples, cancelled);
+        if (!good) return false;
         rendered += batch.size() * samples;
         return true;
     };
@@ -156,7 +159,8 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
             const double fitting = limit / (secondsPerSample * pixels.size());
             samples = std::min(samples, unsigned(std::min(std::max(fitting, 1.), 4096.)));
         }
-        samples = deep ? 1u : std::min(samples, (done < uniform ? uniform : most) - done);
+        samples = native.hasDeepVolume() ? uniform :
+                  deep ? 1u : std::min(samples, (done < uniform ? uniform : most) - done);
 
         const double before = scene_rdl2::util::getSeconds();
         const bool first = done == 0;

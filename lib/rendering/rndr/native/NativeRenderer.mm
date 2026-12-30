@@ -5,6 +5,7 @@
 #include "NativeOutputSampleMap.h"
 #include "NativeOutputCryptomatte.h"
 #include "NativeOutputDeep.h"
+#include "NativeOutputDeepVolume.h"
 #include "NativeOutputHeatMap.h"
 #include "NativeScene.h"
 
@@ -138,6 +139,7 @@ struct NativeRenderer::Impl
         mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
         mPhysicalLayers, mCorrections, mAdjustments;
     Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
+    Buffer mDeepVolumeRays;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
     std::vector<Held<id<MTLTexture>>> mLightTextures;
@@ -817,6 +819,10 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mPixels, pixels * sizeof(native::Pixel));
         allocate(m.mPixelList, pixels * 2 * sizeof(uint32_t));
         allocate(m.mLayerValues, std::max<size_t>(pixels * frame.layerFloats, 4) * sizeof(float));
+        if (frame.deepVolumeEnabled) {
+            allocate(m.mDeepVolumeRays, kDeepVolumeBatchPixels * sizeof(native::DeepVolumeRay));
+            if (!m.mDeepVolumeRays) return m.fail("not enough GPU memory for deep volume events");
+        }
         for (const Buffer* b : { &m.mPaths, &m.mWalks, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
                                  &m.mPixelList, &m.mLayerValues }) {
             if (!b->get()) return m.fail("not enough GPU memory");
@@ -828,9 +834,68 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
     return true;
 }
 
+struct NativeRenderer::DeepVolumePass
+{
+    NativeDeepVolumeSample* output;
+    unsigned stride;
+    bool replay;
+};
+
+bool
+NativeRenderer::hasDeepVolume() const
+{
+    return mImpl->mScene.mFrame.deepVolumeEnabled != 0;
+}
+
+bool
+NativeRenderer::renderDeepVolume(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
+                                 pbr::TLState* tls, const std::function<bool()>& cancelled)
+{
+    auto* deep = film.getDeepBuffer();
+    if (!deep || samples == 0 || samples > kDeepVolumeBatchBytes / sizeof(NativeDeepVolumeSample)) {
+        return mImpl->fail("deep volume sample storage exceeds its frame budget");
+    }
+    const size_t batchSize = std::min<size_t>(kDeepVolumeBatchPixels,
+        kDeepVolumeBatchBytes / sizeof(NativeDeepVolumeSample) / samples);
+    std::vector<Pixel> batch, replay;
+    std::vector<NativeDeepVolumeSample> records(batchSize * samples);
+    const DeepVolumePass hardSurfaces{nullptr, 0, true};
+    for (size_t first = 0; first < pixels.size(); first += batchSize) {
+        const size_t end = std::min(first + batchSize, pixels.size());
+        batch.assign(pixels.begin() + first, pixels.begin() + end);
+        for (unsigned sample = 0; sample < samples; ++sample) {
+            const DeepVolumePass camera{records.data() + sample, samples, false};
+            if (!renderPassImpl(fs, film, batch, 1, cancelled, 0, &camera)) return false;
+            replay.clear();
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (nativeDeepVolumeHit(camera.output[i * camera.stride].ray)) replay.push_back(batch[i]);
+                ++batch[i].samples;
+            }
+            if (!replay.empty() && !renderPassImpl(fs, film, replay, 1, cancelled, 0, &hardSurfaces)) return false;
+        }
+        for (size_t i = 0; i < batch.size(); ++i) {
+            if (!nativeDeepVolumeCompressionFits(records.data() + i * samples, samples)) {
+                return mImpl->fail("deep volume compression exceeds its pixel budget");
+            }
+        }
+        for (size_t i = 0; i < batch.size(); ++i) {
+            mergeNativeDeepVolume(*deep, tls, batch[i].x, batch[i].y, records.data() + i * samples, samples);
+        }
+    }
+    return true;
+}
+
 bool
 NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
                            const std::function<bool()>& cancelled, unsigned differentialSamples)
+{
+    return renderPassImpl(fs, film, pixels, samples, cancelled, differentialSamples, nullptr);
+}
+
+bool
+NativeRenderer::renderPassImpl(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
+                               const std::function<bool()>& cancelled, unsigned differentialSamples,
+                               const DeepVolumePass* volumePass)
 {
     if (pixels.empty()) return true;
     Impl& m = *mImpl;
@@ -852,7 +917,10 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     auto* list = static_cast<uint32_t*>([m.mPixelList.get() contents]);
     pbr::DeepBuffer* deep = frame.deepOffset ? film.getDeepBuffer() : nullptr;
     if (deep && samples != 1) return m.fail("one camera sample per deep record is required");
-    if (deep && deep->getFormat() == pbr::DeepFormat::OpenDCX2_0) {
+    if (frame.deepVolumeEnabled && (!volumePass || pixels.size() > kDeepVolumeBatchPixels)) {
+        return m.fail("invalid deep volume render batch");
+    }
+    if (deep && (volumePass || deep->getFormat() == pbr::DeepFormat::OpenDCX2_0)) {
         const auto stereo = fs.mScene->getCamera()->getStereoView();
         const unsigned target = differentialSamples ? differentialSamples : fs.mMaxSamplesPerPixel;
         auto* values = static_cast<float*>([m.mLayerValues.get() contents]);
@@ -922,7 +990,8 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                         compute(encoder, m.mClear, pixels.size());
                         first = false;
                     }
-                    const native::Wave wave = {begin, count, sample, split};
+                    const native::Wave wave = {begin, count, sample,
+                        split | (volumePass && volumePass->replay ? native::kDeepVolumeReplay : 0u)};
                     [encoder setBuffer:m.mFrame offset:0 atIndex:0];
                     [encoder setBytes:&wave length:sizeof(wave) atIndex:1];
                     [encoder setBuffer:m.mPixelList offset:0 atIndex:2];
@@ -953,6 +1022,10 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                         [encoder setBuffer:m.mLayerValues offset:0 atIndex:11];
                         [encoder setBuffer:m.mPixelList offset:0 atIndex:12];
                         [encoder setBuffer:m.mWalks offset:0 atIndex:13];
+                        if (frame.mediumCount && (frame.deepOffset || frame.cryptomatteSettings)) {
+                            [encoder setBuffer:frame.deepVolumeEnabled ? m.mDeepVolumeRays.get() : m.mLayerValues.get()
+                                         offset:0 atIndex:15];
+                        }
                         [encoder dispatchThreadgroupsWithIndirectBuffer:m.mArguments
                                                    indirectBufferOffset:0
                                                   threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
@@ -992,6 +1065,20 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     if (frame.cryptomatteSettings) {
         if (const char* reason = nativeCryptomatteFailure(frame, values, pixels.size())) return m.fail(reason);
     }
+    const auto* volumeRays = static_cast<const native::DeepVolumeRay*>([m.mDeepVolumeRays.get() contents]);
+    if (volumePass && !volumePass->replay) {
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            const auto& ray = volumeRays[i];
+            if (ray.overflow) return m.fail("a ray exceeds the deep volume event bound");
+            auto& target = volumePass->output[i * volumePass->stride];
+            target.ray.events = ray.events;
+            target.ray.rayZ = ray.rayZ;
+            std::copy_n(ray.records, ray.events, target.ray.records);
+            const float* raster = values + i * frame.layerFloats + frame.deepOffset - 1 + native::kDeepSurfaceRaster;
+            target.x = raster[0];
+            target.y = raster[1];
+        }
+    }
     const pbr::AovSchema& schema = *fs.mAovSchema;
     const bool layers = !schema.empty();
     pbr::CryptomatteBuffer* cryptomatte = frame.cryptomatteAttribute >= 0 ? film.getCryptomatteBuffer() : nullptr;
@@ -999,12 +1086,16 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         std::vector<float> aovs(schema.numChannels());
         for (size_t i = range.begin(); i < range.end(); ++i) {
             const native::Pixel& p = results[i];
+            const float* own = values + i * frame.layerFloats;
+            if (volumePass && volumePass->replay) {
+                mergeNativeDeep(*deep, frame, p, own, pixels[i].x, pixels[i].y, true);
+                continue;
+            }
             using scene_rdl2::fb_util::RenderColor;
             const RenderColor sum(p.sum[0], p.sum[1], p.sum[2], p.sum[3]);
             const RenderColor odd = fastPreview ? RenderColor(0.f, 0.f, 0.f, 0.f)
                                                : RenderColor(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
             film.addSamplesToRenderBuffer(pixels[i].x, pixels[i].y, sum, float(samples), &odd);
-            const float* own = values + i * frame.layerFloats;
             if (cryptomatte && frame.cryptomatteSettings) {
                 mergeNativeCryptomatte(*cryptomatte, pixels[i].x, pixels[i].y, own + frame.cryptomatteOffset);
             } else if (cryptomatte) {
@@ -1017,7 +1108,9 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                 }
             }
             if (frame.heatMapOffset) heatMap.merge(film, i, pixels[i].x, pixels[i].y);
-            if (deep) mergeNativeDeep(*deep, frame, p, own, pixels[i].x, pixels[i].y);
+            if (deep && (!volumePass || !nativeDeepVolumeHit(volumeRays[i]))) {
+                mergeNativeDeep(*deep, frame, p, own, pixels[i].x, pixels[i].y);
+            }
             if (!layers) continue;
             if (fastPreview) {
                 schema.initFloatArray(aovs.data());

@@ -922,6 +922,7 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
 #include "NativeOutputCryptomatte.metal.h"
 #include "NativeOutputDeep.metal.h"
 #include "NativeMedia.h"
+#include "NativeOutputDeepVolume.h"
 
 namespace moonray {
 namespace native {
@@ -936,7 +937,7 @@ inline float3 subsurfaceColor(const device Material& material, thread const Scat
 template <typename Trace>
 inline bool stepPath(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
                      thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
-                     device float* layers, uint2 coordinates)
+                     device float* layers, uint2 coordinates, device DeepVolumeRay* deepVolume)
 {
     if (kWalk && (path.flags & PATH_WALKING)) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
 
@@ -1022,7 +1023,24 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
                              mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
             bool scattered = (path.flags & PATH_VOLUME) != 0;
-            if (kMediaOverlap) {
+            if (kDeepVolume && deepVolume && camera) {
+                const bool firstSplit = path.sample % frame.splits == 0;
+                if (firstSplit) {
+                    deepVolume->events = 0;
+                    deepVolume->overflow = 0;
+                    deepVolume->rayZ = direction.z;
+                }
+                DeepVolumeRecorder recorder{*deepVolume, firstSplit, 1.f / frame.splits};
+                if (kMediaOverlap) {
+                    radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin,
+                        direction, begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT,
+                        scattered, recorder);
+                } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end)) {
+                    radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0],
+                        indirectOrigin, direction, begin, end, path.time, depths.x, nonMirror, volumeRng,
+                        segmentT, scattered, recorder);
+                }
+            } else if (kMediaOverlap) {
                 radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
                     begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
             } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end)) {
@@ -1466,7 +1484,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     Random random = {sample, mixBits(pixel.x + mixBits(pixel.y + mixBits(frame.frameNumber))), 0};
     const float2 jitter = random.pair();
     const float2 raster = float2(pixel) + (kOutputCryptomatte && frame.deepOffset &&
-                                          frame.layers[frame.layerCount].filter
+                                          (frame.layers[frame.layerCount].filter || (kDeepVolume && frame.deepVolumeEnabled))
         ? deepRaster(frame, layers, slot) : filterOffset(frame, jitter));
 
     const float2 lens = frame.lensRadius > 0.f ? aperturePoint(frame, random.pair()) * frame.lensRadius : float2(0.f);
@@ -1520,7 +1538,10 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     path.lightPathScale = float3(1.f);
     path.lightPath = frame.lightPathStart;
     path.pixel = slot;
-    path.sample = sample * frame.splits + wave.split;
+    if (kDeepVolume && frame.deepVolumeEnabled && (wave.split & kDeepVolumeReplay)) {
+        path.flags |= PATH_IGNORE_MEDIA;
+    }
+    path.sample = sample * frame.splits + (wave.split & ~kDeepVolumeReplay);
     live[index] = index;
 }
 
@@ -1553,6 +1574,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
                  device float* layers [[buffer(11)]],                                                   \
                  const device uint2* pixelList [[buffer(12)]],                                          \
                  device moonray::native::Walk* walks [[buffer(13)]],                                    \
+                 device moonray::native::DeepVolumeRay* deepVolume [[buffer(15), function_constant(moonray::native::kDeepVolume)]], \
                  uint index [[thread_position_in_grid]])                                                \
 {                                                                                                       \
     using namespace moonray::native;                                                                    \
@@ -1570,7 +1592,8 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
     device Walk* walk = reinterpret_cast<device Walk*>(base + slot * stride);                           \
     if (stepPath(frame, tiles, records, tracer, path, walk, pixel,                              \
                  layers + path.pixel * frame.layerFloats,                                               \
-                 uint2(packed & 0xffffu, packed >> 16))) {                                              \
+                 uint2(packed & 0xffffu, packed >> 16),                                             \
+                 kDeepVolume && frame.deepVolumeEnabled ? deepVolume + slot : nullptr)) {                                              \
         nextLive[atomic_fetch_add_explicit(counts + filling, 1, memory_order_relaxed)] = slot;          \
     } else {                                                                                            \
         finish(frame, path, pixel);                                                                     \
