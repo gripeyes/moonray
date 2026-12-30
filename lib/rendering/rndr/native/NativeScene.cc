@@ -3338,7 +3338,11 @@ NativeScene::features() const
         return slot.texture != -1 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
     };
     uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
-    if (!mLayers.empty() || mFrame.cryptomatteAttribute >= 0) features |= native::FEATURE_OUTPUTS;
+    // A standard beauty/alpha schema is populated by the film from Pixel::sum.
+    // Only closest filters need hit depth even for a film-owned output.
+    if (mFrame.cryptomatteAttribute >= 0 || std::any_of(mLayers.begin(), mLayers.end(), [](const auto& layer) {
+            return layer.source != native::LAYER_ZERO || layer.filter == native::FILTER_CLOSEST;
+        })) features |= native::FEATURE_OUTPUTS;
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
