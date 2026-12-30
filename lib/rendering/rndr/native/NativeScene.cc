@@ -244,6 +244,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
         if (op.lowerInput == NOISE_INPUT) visit(op.amountInput);
         if (op.flags & MAP_NOISE_RGB) return;
         break;
+    case MAP_DWA_MIX:
     case MAP_BLEND:
         optional(op.lowerInput);
         optional(op.upperInput);
@@ -1471,6 +1472,140 @@ NativeScene::addPhysicalLayers(const rdl2::Material* object, const native::Mater
 }
 
 int
+NativeScene::addBlend(const rdl2::Material* object, bool layer)
+{
+    using namespace native;
+    MaterialReader read(*this, object);
+    std::vector<int> children;
+    const auto fail = [&](const char* reason) { refuse(reason); return -1; };
+    for (int i = 0; i < (layer ? 2 : 64); ++i) {
+        const std::string name = layer ? (i ? "material_A" : "material_B") : "material" + std::to_string(i);
+        const auto* child = read.get<rdl2::SceneObject*>(name.c_str(), nullptr);
+        if (!child) break;
+        if (!(child->getType() & rdl2::INTERFACE_DWABASELAYERABLE)) return fail("non-layerable DWA input");
+        const int id = addMaterial(child->asA<rdl2::Material>());
+        if (id < 0) return fail("cyclic or unresolved DWA blend");
+        MaterialReader input(*this, child);
+        input.requireOff("prevent_light_culling", "DWA blend light culling override");
+        input.requireOff("diffuse_lightset", "per-child diffuse links in DWA blend");
+        input.requireOff("specular_lightset", "per-child specular links in DWA blend");
+        children.push_back(id);
+    }
+    if (children.empty()) return fail("missing DWA blend background");
+    const int space = read.get<rdl2::Int>("blend_color_space", 0);
+    const int mode = layer ? -1 : read.get<rdl2::Int>("mix_interpolation", 0);
+    if (space < 0 || space > 2 || mode < -1 || mode > 3) return fail("invalid DWA blend mode");
+    const float multiplier = !layer && read.get<rdl2::Bool>("remap_mix_to_inputs", true)
+                           ? float(children.size() - 1) : 1.f;
+    const Slot control = read.scalar(layer ? "mask" : "mix", 0.f);
+    const auto used = [](const Slot& s) {
+        return s.texture != -1 || s.value.x != 0.f || s.value.y != 0.f || s.value.z != 0.f;
+    };
+    const auto same = [](const Slot& a, const Slot& b) {
+        return a.texture == b.texture && a.value.x == b.value.x && a.value.y == b.value.y && a.value.z == b.value.z;
+    };
+    native::Material m = mMaterials[children.front()];
+    bool caustics = false;
+    for (int id : children) {
+        const auto& c = mMaterials[id];
+        if (c.adjustment || c.correction || c.backMaterial || c.layers >= 0 || c.metalFilm >= 0 ||
+            c.filmTarget || c.iridescenceTarget || c.abbeNumber || used(c.fuzz) || used(c.translucency) ||
+            (c.flags & (MATERIAL_WALK | MATERIAL_FACETS | MATERIAL_COAT_DARKEN | MATERIAL_DIRECTIONAL_NORMAL |
+                        MATERIAL_PIGMENT | MATERIAL_COAT_RETURNS | MATERIAL_COAT_ROUGHEN)))
+            return fail("DWA blend with child-specific shading");
+        if (c.ior != m.ior || c.glassIor != m.glassIor || c.coatIor != m.coatIor ||
+            c.normalFiltering != m.normalFiltering || !same(c.normal, m.normal) ||
+            !same(c.coatNormal, m.coatNormal) || !same(c.shadingTangent, m.shadingTangent))
+            return fail("DWA blend with independent normals, tangents or indices");
+        constexpr uint varying = MATERIAL_NO_CAUSTICS | MATERIAL_PRESENCE | MATERIAL_DWA_EMISSION;
+        if ((c.flags ^ m.flags) & ~varying) return fail("DWA blend with different uniform models");
+        caustics |= !(c.flags & MATERIAL_NO_CAUSTICS);
+        m.flags |= c.flags & (MATERIAL_PRESENCE | MATERIAL_DWA_EMISSION);
+    }
+    if (caustics) m.flags &= ~MATERIAL_NO_CAUSTICS;
+    if (children.size() == 1) return children.front();
+
+    // Inline previously compiled slots, recovering SSA operands before the
+    // register allocator sees the combined graph. Never recurse on the GPU.
+    using Field = Slot native::Material::*;
+    const auto blend = [&](Field field, bool color = false, Field active = nullptr) {
+        const auto value = [&](size_t i, Field f) -> const Slot& { return mMaterials[children[i]].*f; };
+        bool identical = true;
+        for (size_t i = 1; i < children.size(); ++i) identical &= same(value(0, field), value(i, field));
+        if (identical) return true;
+        std::vector<MapInstruction> program;
+        const auto emit = [&](Slot slot) -> int {
+            if (slot.texture >= -1) {
+                MapInstruction leaf = {};
+                leaf.input = slot;
+                return appendMapInstruction(program, leaf);
+            }
+            std::array<int, kMapRegisters> reg{};
+            for (size_t i = size_t(-2 - slot.texture); i < mMapInstructions.size(); ++i) {
+                MapInstruction op = mMapInstructions[i];
+                const uint dest = op.flags >> kMapDestinationShift;
+                const bool end = op.flags & MAP_END;
+                op.flags &= ((1u << kMapDestinationShift) - 1u) & ~MAP_END;
+                mapOperands(op, [&](int& v) { v = reg[v]; });
+                const int next = appendMapInstruction(program, op);
+                if (next < 0) return -1;
+                if (end) {
+                    if (slot.value.x == 1.f && slot.value.y == 1.f && slot.value.z == 1.f) return next;
+                    MapInstruction scale = {};
+                    scale.input = {slot.value, -1};
+                    scale.operation = MAP_PASS;
+                    scale.colorA = scale.colorB = next;
+                    return appendMapInstruction(program, scale);
+                }
+                reg[dest] = next;
+            }
+            return -1;
+        };
+        const int mask = emit(control);
+        int current = emit(value(0, field));
+        if (mask < 0 || current < 0) return false;
+        int left = active ? emit(value(0, active)) : -1;
+        for (size_t i = 1; i < children.size(); ++i) {
+            MapInstruction op = {};
+            op.operation = MAP_DWA_MIX;
+            op.input = {toNative(sWhite), -1};
+            op.amountInput = mask;
+            op.amount = multiplier;
+            op.thresholdMin = float(i - 1);
+            op.thresholdMax = float(mode);
+            op.colorA = current;
+            op.colorB = emit(value(i, field));
+            op.lowerInput = left;
+            op.upperInput = active ? emit(value(i, active)) : -1;
+            if (op.colorB < 0 || (active && (left < 0 || op.upperInput < 0))) return false;
+            if (color) op.flags = space == 1 ? MAP_DWA_HSV : space == 2 ? MAP_DWA_HSL : 0;
+            current = appendMapInstruction(program, op);
+            if (current < 0) return false;
+            left = op.upperInput;
+        }
+        if (!allocateMapRegisters(program) && !scheduleMap(program)) return false;
+        program.back().flags |= MAP_END;
+        m.*field = {toNative(sWhite), -2 - int(mMapInstructions.size())};
+        mMapInstructions.insert(mMapInstructions.end(), program.begin(), program.end());
+        return true;
+    };
+    using Mat = native::Material;
+    if (!blend(&Mat::albedo, true) || !blend(&Mat::diffuseRoughness, false, &Mat::albedo) ||
+        !blend(&Mat::specular) || !blend(&Mat::roughness, false, &Mat::specular) ||
+        !blend(&Mat::anisotropy, false, &Mat::specular) || !blend(&Mat::secondarySpecular, false, &Mat::specular) ||
+        !blend(&Mat::secondaryRoughness, false, &Mat::secondarySpecular) || !blend(&Mat::metallic) ||
+        !blend(&Mat::metallicColor, true, &Mat::metallic) || !blend(&Mat::metallicEdgeColor, true, &Mat::metallic) ||
+        !blend(&Mat::transmission) || !blend(&Mat::transmissionColor, true, &Mat::transmission) ||
+        !blend(&Mat::transmissionRoughness, false, &Mat::transmission) || !blend(&Mat::coat) ||
+        !blend(&Mat::coatRoughness, false, &Mat::coat) || !blend(&Mat::coatColor, true, &Mat::coat) ||
+        !blend(&Mat::coatThickness, false, &Mat::coat) || !blend(&Mat::emission, true) || !blend(&Mat::presence))
+        return fail("DWA blend exceeds map instruction or register budget");
+    const int result = int(mMaterials.size());
+    mMaterials.push_back(m);
+    return result;
+}
+
+int
 NativeScene::addMaterial(const rdl2::Material* object)
 {
     if (!object) return -1;
@@ -1479,6 +1614,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     MaterialReader read(*this, object);
     const std::string& type = object->getSceneClass().getName();
+    if (type == "DwaLayerMaterial" || type == "DwaMixMaterial") {
+        int& index = mMaterialIndices[object];
+        index = -1;
+        return index = addBlend(object, type == "DwaLayerMaterial");
+    }
     if (type == "DwaAdjustMaterial") {
         int& index = mMaterialIndices[object];
         index = -1;

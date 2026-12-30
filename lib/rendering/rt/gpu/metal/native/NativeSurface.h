@@ -178,6 +178,17 @@ inline float3 mapPower(float3 value, float3 exponent)
     return select(result, float3(nanValue), negative & (exponent != floor(exponent)));
 }
 
+inline float irisHue(float3 c);
+inline float3 hueSpectrum(float h);
+
+inline float3 blendComponents(float3 c, bool hsl)
+{
+    const float top = maxOf(c), low = -maxOf(-c);
+    const float v = hsl ? .5f * (top + low) : top;
+    const float scale = hsl ? 1.f - abs(2.f * v - 1.f) : top;
+    return float3(irisHue(c), abs(scale) > kMapEpsilon ? (top - low) / scale : 0.f, v);
+}
+
 inline float3 evaluateMapOperation(const device MapInstruction& op, thread const float3* results)
 {
     const float3 a = results[op.colorA];
@@ -212,6 +223,29 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
         return op.lowerInput ? max(0.f, v) : v;
     }
     case MAP_PACK: return float3(a.x, b.x, results[op.amountInput].x);
+    case MAP_DWA_MIX: {
+        float x = max(0.f, average(results[op.amountInput]) * op.amount);
+        if (op.thresholdMax >= 0.f) {
+            if (op.thresholdMax == 1.f) x = floor(x);
+            else if (op.thresholdMax == 2.f) x = floor(x + .5f);
+            else if (op.thresholdMax == 3.f) x -= sin(2.f * kPi * x) / (2.f * kPi);
+            if (abs(round(x) - x) < .001f) x = round(x);
+        }
+        // Completed intervals yield their right endpoint. Later intervals
+        // leave this result alone. Only one interval mixes parameters.
+        const float t = saturate(x - op.thresholdMin);
+        if (t <= 0.f) return a;
+        if (t >= 1.f) return b;
+        if (op.lowerInput >= 0) {
+            if (maxOf(abs(results[op.lowerInput])) <= kMapEpsilon) return b;
+            if (maxOf(abs(results[op.upperInput])) <= kMapEpsilon) return a;
+        }
+        if (!(op.flags & (MAP_DWA_HSV | MAP_DWA_HSL))) return mix(a, b, t);
+        const bool hsl = op.flags & MAP_DWA_HSL;
+        const float3 v = mix(blendComponents(a, hsl), blendComponents(b, hsl), t);
+        const float chroma = v.y * (hsl ? 1.f - abs(2.f * v.z - 1.f) : v.z);
+        return (v.z - (hsl ? .5f : 1.f) * chroma) + chroma * hueSpectrum(v.x);
+    }
     case MAP_MIX: {
         const float amount = op.amountInput >= 0 ? results[op.amountInput].x : op.amount;
         if (abs(amount) <= kMapEpsilon) return a;
