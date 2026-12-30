@@ -244,7 +244,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
     }
     switch (light.type) {
     case LIGHT_MESH:
-        if (kFeatures & FEATURE_MESH_LIGHT) return hitMesh(frame, light, p, direction, limit);
+        if (kFeatures & FEATURE_MESH_LIGHT) return hitMesh(frame, tiles, light, p, direction, limit);
         return {};
     case LIGHT_RECT:
     case LIGHT_DISK:
@@ -385,7 +385,7 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
     float limit = kInfinity;
     switch (light.type) {
     case LIGHT_MESH:
-        if (kFeatures & FEATURE_MESH_LIGHT) return sampleMesh(frame, light, p, u);
+        if (kFeatures & FEATURE_MESH_LIGHT) return sampleMesh(frame, tiles, light, p, u);
         return {};
     case LIGHT_RECT:
     case LIGHT_DISK:
@@ -512,10 +512,10 @@ inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
 inline LightSample componentLightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n, float t)
 {
-    if ((kExtraFeatures & EXTRA_DEFORMING_MESH_LIGHT) && (light.flags & LIGHT_DEFORMING_MESH)) {
-        if (!(light.flags & LIGHT_MOVING)) return hitMeshTree<true>(frame, light, p, direction, limit, t);
+    if ((kExtraFeatures & EXTRA_MESH_LIGHT_VERTEX_DATA) && (light.flags & LIGHT_MESH_VERTEX_DATA)) {
+        if (!(light.flags & LIGHT_MOVING)) return hitMeshTree<true>(frame, tiles, light, p, direction, limit, t);
         const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
-        LightSample s = hitMeshTree<true>(frame, light, lightOpenPoint(light, p, t), d, limit, t);
+        LightSample s = hitMeshTree<true>(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, t);
         s.direction = direction;
         return s;
     }
@@ -531,9 +531,9 @@ inline LightSample componentLightAlong(const device Frame& frame, const device T
 inline LightSample sampleComponentLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
                                float3 p, float2 u, float t, float3 n)
 {
-    if ((kExtraFeatures & EXTRA_DEFORMING_MESH_LIGHT) && (light.flags & LIGHT_DEFORMING_MESH)) {
-        if (!(light.flags & LIGHT_MOVING)) return sampleMesh<true>(frame, light, p, u, t);
-        LightSample s = sampleMesh<true>(frame, light, lightOpenPoint(light, p, t), u, t);
+    if ((kExtraFeatures & EXTRA_MESH_LIGHT_VERTEX_DATA) && (light.flags & LIGHT_MESH_VERTEX_DATA)) {
+        if (!(light.flags & LIGHT_MOVING)) return sampleMesh<true>(frame, tiles, light, p, u, t);
+        LightSample s = sampleMesh<true>(frame, tiles, light, lightOpenPoint(light, p, t), u, t);
         if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
         return s;
     }

@@ -177,7 +177,7 @@ enum ExtraFeatures : uint
     EXTRA_MESH_LIGHT_TREE = 1u << 22,
     EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
     EXTRA_SHADOW_FALLOFF = 1u << 24,
-    EXTRA_DEFORMING_MESH_LIGHT = 1u << 25
+    EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25
 };
 
 enum MaterialFlags
@@ -403,7 +403,7 @@ enum LightFlags
     LIGHT_TERMINATOR = 1 << 11,
     LIGHT_PORTAL = 1 << 12,
     LIGHT_MESH_TREE = 1 << 13,
-    LIGHT_DEFORMING_MESH = 1 << 14
+    LIGHT_MESH_VERTEX_DATA = 1 << 14
 };
 
 struct Light
@@ -424,7 +424,7 @@ struct Light
     int image;                  // tile table index of the emission image
     union { uint meshStart; uint portalReference; }; // triangle table offset or light index
     uint meshCount;
-    int distribution;           // first entry in the distribution table
+    union { int distribution; int meshMap; }; // distribution table or map-program slot
     int imageWidth, imageHeight;
     uint ies;                   // 1 + LM-63 table offset, or zero
     uint falloff;               // curve of a spot light, as in FalloffCurve

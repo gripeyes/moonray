@@ -2505,21 +2505,30 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
         l.z = toNative(-z);
         if (type == "MeshLight") {
             std::vector<Vec3f> vertices, endVertices;
+            std::vector<Vec2f> st;
             const auto& mesh = static_cast<const pbr::MeshLight&>(light);
-            const bool mapped = light.getDistribution() || light.getIesData();
+            const auto* map = read.get<rdl2::SceneObject*>("map_shader", nullptr);
+            const bool mapped = light.getDistribution() || light.getIesData() || map;
             const bool small = !mapped && mesh.getEmitterTriangles(vertices, 128);
             if (!small) {
                 refuse("deforming, mapped, empty or large mesh emitter"); // Phase 1 gate.
                 vertices.clear();
-                if (mapped) return;
-                if (!mesh.getEmitterTriangles(vertices, kNativeMeshTriangleLimit)) {
+                if (light.getDistribution() || light.getIesData()) return;
+                if (map) {
+                    const MaterialReader mapReader(*this, map);
+                    if (map->getSceneClass().getName() != "CheckerboardMap" ||
+                        mapReader.get<rdl2::Int>("texture_coordinates", 0) != 0) return;
+                    if (!mesh.getEmitterVertexData(vertices, endVertices, kNativeMeshTriangleLimit, &st)) return;
+                    l.meshMap = mapSlot(map, sWhite).texture;
+                    if (l.meshMap >= -1) return;
+                } else if (!mesh.getEmitterTriangles(vertices, kNativeMeshTriangleLimit)) {
                     vertices.clear();
-                    if (!mesh.getEmitterMotionTriangles(vertices, endVertices, kNativeMeshTriangleLimit)) return;
+                    if (!mesh.getEmitterVertexData(vertices, endVertices, kNativeMeshTriangleLimit, nullptr)) return;
                 }
             }
             l.type = native::LIGHT_MESH;
             const char* problem = endVertices.empty() ? packNativeMeshEmitter(vertices, !small, l, mCurves)
-                : packNativeMovingEmitter(vertices, endVertices, l, mCurves);
+                : packNativeMovingEmitter(vertices, endVertices, st, l, mCurves);
             if (problem) {
                 refuse(problem);
                 return;
@@ -3344,7 +3353,7 @@ NativeScene::extraFeatures() const
     for (const auto& light : mLights) {
         if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
         if (light.flags & native::LIGHT_MESH_TREE) extra |= native::EXTRA_MESH_LIGHT_TREE;
-        if (light.flags & native::LIGHT_DEFORMING_MESH) extra |= native::EXTRA_DEFORMING_MESH_LIGHT;
+        if (light.flags & native::LIGHT_MESH_VERTEX_DATA) extra |= native::EXTRA_MESH_LIGHT_VERTEX_DATA;
         if (light.shadowCurve > 3 && light.maxShadowDistance > light.minShadowDistance)
             extra |= native::EXTRA_SHADOW_FALLOFF;
     }
