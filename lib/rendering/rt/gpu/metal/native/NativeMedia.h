@@ -18,7 +18,7 @@ inline bool mediumInterval(const device Medium& m, float3 origin, float3 dir, ui
     const float3 extent(m.halfSize);
     for (uint i = 0; i != 3; ++i) {
         if (d[i] == 0.f) {
-            if (abs(p[i]) > extent[i]) return false;
+            if (abs(p[i]) >= extent[i]) return false;
         } else {
             const float a = (-extent[i] - p[i]) / d[i], b = (extent[i] - p[i]) / d[i];
             begin = max(begin, min(a, b));
