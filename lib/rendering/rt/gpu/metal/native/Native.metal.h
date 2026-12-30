@@ -14,6 +14,7 @@
 #include "NativeMath.h"
 #include "NativeSurface.h"
 #include "NativeLight.h"
+#include "NativeOutputSampling.metal.h"
 
 namespace moonray {
 namespace native {
@@ -818,6 +819,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
     for (uint i = 0; i < frame.layerCount; ++i) {
         const device Layer& layer = frame.layers[i];
         if (layer.filter == FILTER_CLOSEST && !closest) continue;
+        if (kOutputSampleCutoff && skipOutputSample(frame, layer, sample)) continue;
         if (layer.assignmentMask) {
             const uint assignment = uint(hit.assignment);
             const uint bits = frame.lightLists[layer.assignmentMask - 1 + assignment / 32];

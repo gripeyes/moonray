@@ -172,7 +172,8 @@ enum Features
 
 enum ExtraFeatures : uint
 {
-    EXTRA_VDB_FILTER = 1u << 1
+    EXTRA_VDB_FILTER = 1u << 1,
+    EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26
 };
 
 enum MaterialFlags
@@ -579,7 +580,7 @@ struct Frame
     uint width, height;         // of the rendered region
     uint originX, originY;
     uint frameNumber;
-    uint samplesPerPixel;
+    uint samplesPerPixel; // fixed normalization count of consistent-sampling AOVs
 
     uint filterType;            // 0 box, 1 cubic, 2 quadratic, 3 tabulated
     uint filterCdf, filterBins;

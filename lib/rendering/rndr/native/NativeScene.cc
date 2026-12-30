@@ -2882,6 +2882,14 @@ NativeScene::addLayers(const FrameState& fs)
         case AOV_FILTER_MIN: layer.filter = native::FILTER_MIN; layer.fallback = pos_inf; break;
         case AOV_FILTER_MAX: layer.filter = native::FILTER_MAX; layer.fallback = neg_inf; break;
         case AOV_FILTER_CLOSEST: layer.filter = native::FILTER_CLOSEST; break;
+        case AOV_FILTER_FORCE_CONSISTENT_SAMPLING:
+            if (entry.type() == AOV_TYPE_STATE_VAR || entry.type() == AOV_TYPE_PRIM_ATTR) {
+                layer.filter = native::FILTER_FIRST_SAMPLES;
+                mFrame.samplesPerPixel = fs.mRenderContext->getNumConsistentSamples();
+                refuse("an unusual pixel filter on a render output");
+                break;
+            }
+            [[fallthrough]];
         default: refuse("an unusual pixel filter on a render output"); break;
         }
 
@@ -3337,6 +3345,8 @@ NativeScene::extraFeatures() const
     uint32_t extra = 0;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+    for (const auto& layer : mLayers)
+        if (layer.filter == native::FILTER_FIRST_SAMPLES) extra |= native::EXTRA_OUTPUT_SAMPLE_CUTOFF;
     return extra;
 }
 
