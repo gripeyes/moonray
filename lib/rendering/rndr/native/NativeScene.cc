@@ -3046,6 +3046,21 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
             }
         }
     }
+    // The CPU also samples emissive volumes as lights (EmissiveRegion). Without that
+    // on the GPU, whatever they illuminate would be too dark.
+    const auto positive = [](const auto& c) { return c.x > 0.f || c.y > 0.f || c.z > 0.f; };
+    int lit = 0;
+    for (const native::Medium& medium : mMedia) if (positive(medium.emission)) lit |= medium.visibility;
+    constexpr int surfaces = rdl2::DIFFUSE_REFLECTION | rdl2::DIFFUSE_TRANSMISSION | rdl2::GLOSSY_REFLECTION |
+        rdl2::GLOSSY_TRANSMISSION | rdl2::MIRROR_REFLECTION | rdl2::MIRROR_TRANSMISSION;
+    bool receiver = (lit & rdl2::PHASE_REFLECTION) &&
+        std::any_of(mMedia.begin(), mMedia.end(), [&](const auto& m) { return positive(m.albedo); });
+    const rdl2::Layer& layer = *fs.mLayer;
+    for (int id = 0; (lit & surfaces) && id < layer.getAssignmentCount() && !receiver; ++id) {
+        const auto* material = layer.lookupMaterial(id);
+        receiver = material && material->getSceneClass().getName() != "DwaEmissiveMaterial";
+    }
+    if (receiver) return reject("a volume that lights other objects");
     std::sort(mMedia.begin(), mMedia.end(), [](const auto& a, const auto& b) {
         return a.assignment < b.assignment;
     });
