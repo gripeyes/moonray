@@ -16,7 +16,7 @@ namespace native {
 constant uint kWalkFlights = 4096;              // most flights, as on the CPU
 constant uint kWalkFirstFlights = 16;           // in one dispatch, then it doubles
 
-struct Medium
+struct WalkMedium
 {
     float3 sigma, albedo;
 };
@@ -47,9 +47,9 @@ inline float walkAnisotropy(const device Material& material)
     return abs(material.walkAnisotropy) <= .001f ? 0.f : clamp(material.walkAnisotropy, -.5f, .8f);
 }
 
-inline Medium makeMedium(const device Frame& frame, const device Material& material, float3 color, float3 millimeters)
+inline WalkMedium makeMedium(const device Frame& frame, const device Material& material, float3 color, float3 millimeters)
 {
-    Medium m;
+    WalkMedium m;
     const float g = walkAnisotropy(material);
     if (kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK)) {
         // VolumeSubsurface_init uses the original scene-space Burley fit.
@@ -137,7 +137,7 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
     if (kDiffusion && material.diffusion)
         return diffuseBelow(frame, tiles, records, tracer, path, walk, coordinates);
     const bool overlaps = material.flags & MATERIAL_WALK_OVERLAPS;
-    Medium medium = makeMedium(frame, material, float3(walk.color), float3(walk.distance));
+    WalkMedium medium = makeMedium(frame, material, float3(walk.color), float3(walk.distance));
     const bool interior = material.flags & MATERIAL_WALK_INTERIOR;
     const bool aligned = material.fiberRoughness > 0.f;
     shading::Microflake fibers;

@@ -10,6 +10,7 @@
 #include <moonray/rendering/pbr/Types.h>
 #include <moonray/rendering/rndr/FrameState.h>
 #include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
+#include <moonray/rendering/rt/gpu/metal/NativeVolumeBox.h>
 
 #include <functional>
 #include <map>
@@ -66,6 +67,8 @@ public:
     /// Materials, lights, camera, layers and settings. Quick, done every frame.
     /// False when mObstacles has something in it.
     bool update(const FrameState& fs);
+    /// Validate every volume assignment against the accelerator's export before rendering.
+    bool addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBox>& boxes);
 
     /// Normals, texture coordinates and the attributes asked for by layers.
     /// False when cancelled or something cannot be drawn.
@@ -81,6 +84,7 @@ public:
     std::vector<NativeImage> mImages;       // one per texture
     std::vector<native::MapInstruction> mMapInstructions;
     std::vector<native::Assignment> mAssignments;
+    std::vector<native::Medium> mMedia;
     std::vector<native::Light> mLights;
     std::vector<const pbr::ImageDistribution*> mLightImages;    // one per light, may be null
     std::vector<uint32_t> mLightLists;
@@ -98,6 +102,8 @@ public:
     std::vector<float> mAttributes;
 
 private:
+    int mVolumeAssignment = -1;
+
     int addMetal(const scene_rdl2::rdl2::Material* material);
     int addBlend(const scene_rdl2::rdl2::Material* object, bool layer);
     int addMaterial(const scene_rdl2::rdl2::Material* material);
