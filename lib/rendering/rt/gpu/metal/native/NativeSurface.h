@@ -735,7 +735,7 @@ enum LobeKind : uint
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
     LOBE_FLAKES, LOBE_THREADS, LOBE_RETURN, LOBE_POLISHED_MIRROR,
-    LOBE_LAMBERT, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
+    LOBE_LAMBERT, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
     LOBE_LAYERS                         // what comes out of the physical layers
 };
 
@@ -1117,6 +1117,17 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         pdf = ci * kInvPi;
         return pigmentColor(lobe, co, ci, false) * lobe.weight * lobe.under * (fix * pdf);
     }
+    if (lobe.kind == LOBE_OREN) {
+        // Legacy FlatDiffuse uses the Fujii intensity for both f*cos and
+        // the reported MIS density, even though its sampler is cosine.
+        const float sigma = .5f * kPi * lobe.roughness;
+        const float v = sigma * sigma;
+        const float a = 1.f - .5f * v / (v + .33f);
+        const float b = .45f * v / (v + .09f);
+        const float s = dot(wi, wo) - ci * co;
+        pdf = ci * kInvPi * (a + b * s / (s > 0.f ? max(ci, co) + 1.e-6f : 1.f));
+        return lobe.color * lobe.weight * (lobe.under * fix * pdf);
+    }
     if (lobe.kind == LOBE_LAMBERT) {
         pdf = ci * kInvPi;
         // The way out of a random walk may have a Fresnel boundary
@@ -1344,7 +1355,7 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         return axes.toGlobal(float3(disk, sqrt(max(0.f, 1.f - dot(disk, disk)))));
     }
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return reflect(-wo, n);
-    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
+    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_OREN || lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
         const float2 p = toDisk(u);
         const float z = sqrt(max(0.f, 1.f - dot(p, p)));
         return basis.toGlobal(float3(p, lobe.kind == LOBE_TRANSLUCENT ? -z : z));
@@ -1537,6 +1548,7 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
     const float c = saturate(dot(lobe.normal, wo));
     switch (lobe.kind) {
     case LOBE_LAMBERT:
+    case LOBE_OREN:
     case LOBE_EON:
     case LOBE_POROUS:
     case LOBE_LAYERS:
@@ -2308,9 +2320,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             scatter.color = legacy ? albedo * stays : albedo;
             scatter.distance = distance;
         } else if (through > 0.f && maxOf(albedo * stays) > 0.f && surface.count < kMaxLobes) {
-            lobe.kind = eon ? LOBE_EON : LOBE_LAMBERT;
+            const float diffuseWidth = AMOUNT(diffuseRoughness);
+            lobe.kind = eon ? LOBE_EON : diffuseWidth > 0.f ? LOBE_OREN : LOBE_LAMBERT;
             lobe.color = albedo * stays;
-            lobe.roughness = eon ? AMOUNT(diffuseRoughness) : 1.f;
+            lobe.roughness = lobe.kind == LOBE_LAMBERT ? 1.f : diffuseWidth;
             if (polished) {
                 lobe.kind = LOBE_PIGMENT;
                 lobe.ratio = material.coatIor;
