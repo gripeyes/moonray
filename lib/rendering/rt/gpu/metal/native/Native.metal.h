@@ -751,6 +751,8 @@ inline float3 cameraPoint(const device Frame& frame, float3 p, float t)
     return frame.cameraFlags ? cameraRotate(frame, v, -t) + t * float3(frame.inverseShift) : v;
 }
 
+#include "NativeCameras.metal.h"
+
 inline float2 screenPoint(const device Frame& frame, float3 p, float t)
 {
     const float4 v(cameraPoint(frame, p, t), 1.f);
@@ -771,7 +773,7 @@ inline float3 subsurfaceColor(const device Material& material, thread const Scat
 
 // RayDifferential::scaleDifferentials and transfer, followed by
 // Intersection's projected two-by-two solve. Camera rays share a lens sample.
-inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
+inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical, float2 raster)
 {
     float3 step = vertical ? float3(frame.up) : float3(frame.right);
     if (frame.animatedProjection)
@@ -783,7 +785,8 @@ inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float 
     }
     const float3 d = -hit.wo;
     float3 delta = 0.f, aux = d;
-    if (frame.orthographic) delta = frame.primaryDifferential * step;
+    if (angularCamera(frame)) aux = angularPrimaryAux(frame, hit, time, vertical, raster);
+    else if (frame.orthographic) delta = frame.primaryDifferential * step;
     else aux = normalize(mix(d, normalize(d + dot(d, forward) * step), frame.primaryDifferential));
     const float denom = dot(hit.ng, aux);
     if (denom == 0.f) return 0.f;
@@ -813,7 +816,7 @@ inline float wireCoverage(thread const Hit& hit, float2 dx, float2 dy)
 
 inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
                         thread const Hit& hit, thread const Surface& surface, const device Material& material,
-                        float time, uint sample, uint seed)
+                        float time, uint sample, uint2 coordinates, uint seed)
 {
     const bool closest = hit.distance < pixel.depth;
     bool haveUV = false;
@@ -844,8 +847,10 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_DPDT: v = hit.dpdt; break;
         case LAYER_DSDX: case LAYER_DSDY: case LAYER_DTDX: case LAYER_DTDY: case LAYER_WIRE:
             if (!haveUV) {
-                dx = primaryUV(frame, hit, time, false);
-                dy = primaryUV(frame, hit, time, true);
+                Random random = {sample, seed, 0};
+                const float2 raster = angularCamera(frame) ? float2(coordinates) + filterOffset(frame, random.pair()) : float2(0.f);
+                dx = primaryUV(frame, hit, time, false, raster);
+                dy = primaryUV(frame, hit, time, true, raster);
                 haveUV = true;
             }
             v.x = layer.source == LAYER_DSDX ? dx.x : layer.source == LAYER_DSDY ? dy.x :
@@ -927,6 +932,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                      thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
                      device float* layers, uint2 coordinates)
 {
+    if ((kExtraFeatures & EXTRA_CAMERA_PROJECTION) && (path.flags & PATH_INVALID_CAMERA)) return false;
     if (kWalk && (path.flags & PATH_WALKING)) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
 
     const float3 origin(path.origin), direction(path.direction);
@@ -973,7 +979,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     } else {
         const float3 backward = camera && frame.cameraFlags ?
             cameraRender(frame, cameraRotate(frame, float3(0, 0, 1), path.time)) : float3(frame.viewZ);
-        const float farthest = !camera ? kInfinity : frame.orthographic ? frame.farPlane - frame.nearPlane :
+        const float farthest = !camera ? kInfinity : angularCamera(frame) ? frame.farPlane : frame.orthographic ? frame.farPlane - frame.nearPlane :
                                frame.farPlane / -dot(direction, backward);
         // PathIntegratorSubsurface preserves the parent origin for legacy
         // indirect rays. BSDF-sampled lights still see the exit point.
@@ -1095,7 +1101,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (camera) {
             path.flags |= PATH_ALPHA;
             if (kOutputs && path.sample % frame.splits == 0) {
-                addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits,
+                addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits, coordinates,
                             mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
                 if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
             }
@@ -1441,38 +1447,42 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     float3 origin(frame.eye);
     float3 direction = float3(frame.through) + raster.x * float3(frame.right) + raster.y * float3(frame.up);
     float footprint = frame.pixelAngle;
-    if (frame.animatedProjection) {
-        const float3 end = float3(frame.closeThrough) + raster.x * float3(frame.closeRight) +
-                           raster.y * float3(frame.closeUp);
-        direction = mix(direction, end, t);
-        footprint = mix(footprint, frame.closePixelAngle, t);
-    }
-    if (frame.orthographic) {
-        origin += direction;
-        direction = forward;
-        path.width = footprint;
-    } else path.spread = footprint;
-    if (frame.lensRadius > 0.f) {
-        const float3 offset = lens.x * float3(frame.viewX) + lens.y * float3(frame.viewY);
-        if (frame.orthographic) {
-            const float z = dot(origin - center, forward);
-            direction = normalize(forward * frame.focusDistance - offset);
-            origin += offset - z * forward + direction * (dot(direction, forward) * z);
-        } else {
-            const float3 focus = origin + direction * (frame.focusDistance / dot(direction, forward));
-            origin += offset;
-            direction = focus - origin;
+    if (angularCamera(frame)) {
+        initializeAngularCamera(frame, raster, t, path, origin, direction);
+    } else {
+        if (frame.animatedProjection) {
+            const float3 end = float3(frame.closeThrough) + raster.x * float3(frame.closeRight) +
+                               raster.y * float3(frame.closeUp);
+            direction = mix(direction, end, t);
+            footprint = mix(footprint, frame.closePixelAngle, t);
         }
+        if (frame.orthographic) {
+            origin += direction;
+            direction = forward;
+            path.width = footprint;
+        } else path.spread = footprint;
+        if (frame.lensRadius > 0.f) {
+            const float3 offset = lens.x * float3(frame.viewX) + lens.y * float3(frame.viewY);
+            if (frame.orthographic) {
+                const float z = dot(origin - center, forward);
+                direction = normalize(forward * frame.focusDistance - offset);
+                origin += offset - z * forward + direction * (dot(direction, forward) * z);
+            } else {
+                const float3 focus = origin + direction * (frame.focusDistance / dot(direction, forward));
+                origin += offset;
+                direction = focus - origin;
+            }
+        }
+        direction = normalize(direction);
+        path.tMin = frame.orthographic ? 0.f : frame.nearPlane / dot(direction, forward);
+        if (frame.cameraFlags) {
+            origin = center + cameraRender(frame,
+                cameraRotate(frame, cameraLocal(frame, origin - center), t) + t * float3(frame.cameraShift));
+            direction = cameraRender(frame, cameraRotate(frame, cameraLocal(frame, direction), t));
+        }
+        // OrthographicCamera transforms its direction as a homogeneous point.
+        if (frame.orthographic) direction = normalize(direction + center + cameraRender(frame, t * float3(frame.cameraShift)));
     }
-    direction = normalize(direction);
-    path.tMin = frame.orthographic ? 0.f : frame.nearPlane / dot(direction, forward);
-    if (frame.cameraFlags) {
-        origin = center + cameraRender(frame,
-            cameraRotate(frame, cameraLocal(frame, origin - center), t) + t * float3(frame.cameraShift));
-        direction = cameraRender(frame, cameraRotate(frame, cameraLocal(frame, direction), t));
-    }
-    // OrthographicCamera transforms its direction as a homogeneous point.
-    if (frame.orthographic) direction = normalize(direction + center + cameraRender(frame, t * float3(frame.cameraShift)));
     path.origin = origin;
     path.direction = direction;
     path.throughput = float3(1.f);

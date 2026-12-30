@@ -5,6 +5,7 @@
 #include "NativePortals.h"
 #include "NativeMeshMotion.h"
 #include "NativeLightMotion.h"
+#include "NativeCameras.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -3102,12 +3103,15 @@ NativeScene::addCamera(const FrameState& fs)
     const pbr::Camera& camera = *fs.mScene->getCamera();
     const auto& cameraType = camera.getRdlCamera()->getSceneClass().getName();
     mFrame.orthographic = cameraType == "OrthographicCamera";
-    if (!mFrame.orthographic && cameraType != "PerspectiveCamera") {
-        refuse(camera.getRdlCamera()->getSceneClass().getName());
-        return;
+    const bool projective = mFrame.orthographic || cameraType == "PerspectiveCamera";
+    if (!projective) {
+        refuse(camera.getRdlCamera()->getSceneClass().getName()); // Phase 1 gate.
+        if (const char* problem = packNativeCameraProjection(camera, mFrame)) {
+            refuse(problem);
+            return;
+        }
     }
-    const auto& perspective = static_cast<const pbr::ProjectiveCamera&>(camera);
-    MaterialReader read(*this, camera.getRdlCamera());
+    const auto* perspective = projective ? &static_cast<const pbr::ProjectiveCamera&>(camera) : nullptr;
 
     const Mat4f& toRender = camera.getCamera2Render();
     const auto axis = [&](int i) { return Vec3f(toRender[i][0], toRender[i][1], toRender[i][2]); };
@@ -3117,19 +3121,23 @@ NativeScene::addCamera(const FrameState& fs)
     Vec3f eye;
     const auto through = [&](float px, float py, float time) {
         mcrt_common::RayDifferential ray;
-        perspective.createPinholeRay(&ray, px, py, time);
+        perspective->createPinholeRay(&ray, px, py, time);
         // Put both projection endpoints in the open frame. Keep the
         // rigid camera motion separate from raster interpolation.
-        if (mFrame.orthographic) return ray.getOrigin() - axis(3);
+        if (mFrame.orthographic) {
+            Vec3f origin = ray.getOrigin();
+            if (time != 0.f) origin = transformPoint(camera.computeCamera2Render(time).inverse() * toRender, origin);
+            return origin - axis(3);
+        }
         if (time == 0.f) eye = ray.getOrigin();
         Vec3f d = ray.getDirection();
         if (time != 0.f) d = transformVector(camera.computeCamera2Render(time).inverse() * toRender, d);
         return d / -dot(d, backward);
     };
-    if (camera.getIsDofEnabled()) {
+    if (projective && camera.getIsDofEnabled()) {
         // Reuse the CPU lens vertices or the level-zero nearest-filter image
         // density. ProjectiveCamera uses sampleLens for position only.
-        const auto& lens = perspective.getLensDistribution();
+        const auto& lens = perspective->getLensDistribution();
         mFrame.apertureOffset = mCurves.size();
         if (const auto* image = lens.image()) {
             const int w = image->getWidth(), h = image->getHeight();
@@ -3165,11 +3173,11 @@ NativeScene::addCamera(const FrameState& fs)
                 mCurves.insert(mCurves.end(), {v.x, v.y});
             }
         }
-        mFrame.lensRadius = perspective.getDofLensRadius();
-        mFrame.focusDistance = perspective.getDofFocusDistance();
+        mFrame.lensRadius = perspective->getDofLensRadius();
+        mFrame.focusDistance = perspective->getDofFocusDistance();
     }
     const float w = fs.mWidth, h = fs.mHeight;
-    const Mat4f projection = perspective.computeCamera2Screen(0.f);
+    const Mat4f projection = projective ? perspective->computeCamera2Screen(0.f) : Mat4f(one);
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 4; ++c) mFrame.projection[4 * r + c] = projection[c][r == 2 ? 3 : r];
     }
@@ -3178,7 +3186,7 @@ NativeScene::addCamera(const FrameState& fs)
     mFrame.cameraFlags = 0;
     mFrame.shutterBias = camera.getShutterBias();
     if (camera.getMotionBlur()) {
-        const Mat4f close = perspective.computeCamera2Screen(1.f);
+        const Mat4f close = projective ? perspective->computeCamera2Screen(1.f) : projection;
         if (projection != close) {
             if (mFrame.orthographic) refuse("animated orthographic projection");
             mFrame.animatedProjection = 1;
@@ -3201,10 +3209,15 @@ NativeScene::addCamera(const FrameState& fs)
             mFrame.inverseShift = toNative(asVec3(inverse.vw));
         }
     }
-    const Vec3f origin = through(0.f, 0.f, 0.f);
-    const Vec3f right = (through(w, 0.f, 0.f) - origin) / w, up = (through(0.f, h, 0.f) - origin) / h;
+    const Vec3f origin = projective ? through(0.f, 0.f, 0.f) : Vec3f(zero);
+    const Vec3f right = projective ? (through(w, 0.f, 0.f) - origin) / w : Vec3f(zero);
+    const Vec3f up = projective ? (through(0.f, h, 0.f) - origin) / h : Vec3f(zero);
     mFrame.cameraCenter = toNative(axis(3));
-    if (mFrame.orthographic) eye = axis(3);
+    if (mFrame.orthographic || !projective) eye = axis(3);
+    if (!projective) {
+        mFrame.closeThrough = {camera.getRegionToApertureOffsetX(), camera.getRegionToApertureOffsetY(), 0.f};
+        mFrame.closePixelAngle = 1.f / std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
+    }
     if (mFrame.animatedProjection) {
         const Vec3f corner = through(0.f, 0.f, 1.f);
         const Vec3f dx = (through(w, 0.f, 1.f) - corner) / w;
@@ -3353,7 +3366,8 @@ readAttribute(int index, float missing, const shading::Intersection& isect, floa
 uint32_t
 NativeScene::extraFeatures() const
 {
-    uint32_t extra = 0;
+    uint32_t extra = mFrame.cameraProjection || (mFrame.orthographic && mFrame.animatedProjection)
+        ? native::EXTRA_CAMERA_PROJECTION : 0;
     for (const auto& filter : mFilters) {
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
         if (filter.flags & native::LIGHTFILTER_WIDE_STACK) extra |= native::EXTRA_DEEP_LIGHT_FILTERS;

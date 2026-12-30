@@ -1,6 +1,7 @@
 // Copyright 2026 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include "NativeCameraPipeline.h"
 #include "NativeRenderer.h"
 #include "NativeScene.h"
 
@@ -100,7 +101,7 @@ struct NativeRenderer::Impl
     Held<id<MTLIntersectionFunctionTable>> mTable;
     const rt::MetalGPUAccelerator* mAccelerator = nullptr;
     // Separate the intersection ABI from the two shader feature words.
-    static constexpr uint64_t motionMask = uint64_t{3} << 62;
+    uint32_t mMotion = 0;                    // selects the intersection kernel
     uint64_t mFeatures = 0;                 // pipeline key for mStep
     uint64_t mWanted = 0;                   // pipeline key for the scene
     // The program for just the features in use, made while a more general one draws
@@ -192,7 +193,7 @@ NativeRenderer::Impl::make(uint64_t features, const rt::MetalGPUAccelerator::Nat
             id<MTLComputePipelineState> step = nil;
             id<MTLIntersectionFunctionTable> table = nil;
             std::string error;
-            const bool made = maker(making->features & ~motionMask, false, &step, &table, &error);
+            const bool made = maker(making->features, false, &step, &table, &error);
             if (leaving) return;
             making->step = Held<id<MTLComputePipelineState>>(made ? step : nil);
             making->table = Held<id<MTLIntersectionFunctionTable>>(made ? table : nil);
@@ -220,23 +221,21 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     // pipeline, even when its material specialization is a superset.
     const uint32_t motion = accelerator.nativeMotion();
     const uint64_t extra = uint64_t{mScene.extraFeatures()} << 32;
-    if (extra & motionMask) return fail("native feature mask exceeds the pipeline key");
-    const uint64_t signature = (uint64_t{motion} << 62) | extra;
-    static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
-    const uint64_t full = native::FEATURE_ALL | signature;
-    mWanted = mScene.features() | signature | (mScene.mFrame.analytic ? native::FEATURE_ANALYTIC : 0);
-    const bool same = (mFeatures >> 32) == (signature >> 32) && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
+    const uint64_t full = native::FEATURE_ALL | extra;
+    mWanted = mScene.features() | extra | (mScene.mFrame.analytic ? native::FEATURE_ANALYTIC : 0);
+    const bool same = sameNativeCameraPipeline(mMotion, mFeatures, motion, extra) && mStep.get() &&
+                      mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
     if (same) takeMade();
     if (same && mFeatures == mWanted) return true;
     if (same && (mFeatures & mWanted) == mWanted && mMaking && mMaking->features == mWanted) return true;
 
     std::string error;
-    const auto maker = accelerator.getNativePipelineMaker(steps[motion], &error);
+    const auto maker = accelerator.getNativePipelineMaker(nativeStepKernel(motion), &error);
     if (!maker) return fail(error);
     const auto use = [&](uint64_t features, bool onlySaved) {
         id<MTLComputePipelineState> step = nil;
         id<MTLIntersectionFunctionTable> table = nil;
-        if (!maker(features & ~motionMask, onlySaved, &step, &table, &error)) return false;
+        if (!maker(features, onlySaved, &step, &table, &error)) return false;
         mStep = Held<id<MTLComputePipelineState>>(step);
         mTable = Held<id<MTLIntersectionFunctionTable>>(table);
         mFeatures = features;
@@ -245,14 +244,27 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
 
     if (!same) {
         mMaking.reset();
+        mStep = {};
+        mTable = {};
+        mMotion = motion;
         mDevice = accelerator.getDevice();
         mAccelerator = &accelerator;
         mGeneration = 0;
         mQueue = Held<id<MTLCommandQueue>>([mDevice newCommandQueue]);
         mQueue.get().label = @"MoonRay native";
         const auto simple = [&](NSString* name, Held<id<MTLComputePipelineState>>& pipeline) {
-            Held<id<MTLFunction>> function([accelerator.getLibrary() newFunctionWithName:name]);
             NSError* error = nil;
+            Held<id<MTLFunction>> function;
+            if ([name isEqualToString:@"nativeBegin"]) {
+                const uint32_t cameraFeatures = mScene.extraFeatures() & native::EXTRA_CAMERA_PROJECTION;
+                MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
+                [constants setConstantValue:&cameraFeatures type:MTLDataTypeUInt atIndex:1];
+                function = Held<id<MTLFunction>>([accelerator.getLibrary() newFunctionWithName:name
+                                                          constantValues:constants error:&error]);
+                [constants release];
+            } else {
+                function = Held<id<MTLFunction>>([accelerator.getLibrary() newFunctionWithName:name]);
+            }
             if (function) {
                 pipeline = Held<id<MTLComputePipelineState>>(
                     [mDevice newComputePipelineStateWithFunction:function error:&error]);
@@ -932,7 +944,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             // The host can suppress info logs even when profiling was explicitly requested.
             std::fprintf(stderr, "Native Metal pass complete: pixels=%zu samples=%u buffers=%u "
                          "GPU seconds=%.6f features=%llu SIMD width=%zu threadgroup limit=%zu\n",
-                         pixels.size(), samples, buffers, gpuSeconds, static_cast<unsigned long long>(m.mFeatures & ~Impl::motionMask),
+                         pixels.size(), samples, buffers, gpuSeconds, static_cast<unsigned long long>(m.mFeatures),
                          size_t([m.mStep.get() threadExecutionWidth]),
                          size_t([m.mStep.get() maxTotalThreadsPerThreadgroup]));
         }

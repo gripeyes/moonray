@@ -177,7 +177,8 @@ enum ExtraFeatures : uint
     EXTRA_MESH_LIGHT_TREE = 1u << 22,
     EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
     EXTRA_SHADOW_FALLOFF = 1u << 24,
-    EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25
+    EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25,
+    EXTRA_CAMERA_PROJECTION = 1u << 30
 };
 
 enum MaterialFlags
@@ -561,6 +562,10 @@ struct Layer
     uint pad1;
 };
 
+enum CameraProjection { CAMERA_PROJECTIVE, CAMERA_SPHERICAL, CAMERA_FISHEYE, CAMERA_DOME };
+enum CameraProjectionFlags { CAMERA_ZENITH = 1, CAMERA_FLIP_X = 2, CAMERA_FLIP_Y = 4,
+                             CAMERA_INSIDE_OUT = 8, CAMERA_STEREO = 16 };
+
 struct Frame
 {
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
@@ -581,6 +586,8 @@ struct Frame
     NativeVec3 closeUp;
     float projectionDelta[12];
     float projection[12]; // screen x, y and homogeneous denominator
+    uint cameraProjection, cameraProjectionFlags;
+    float cameraParameters[6];
     uint motionOutput, geometryMotion, lightMotion, analytic;
     uint wire;
     float primaryDifferential, differentialScale;
@@ -686,6 +693,7 @@ enum PathFlags
     PATH_WALKING        = 1 << 6,   // below the surface
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
+    PATH_INVALID_CAMERA = 1 << 9,
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
     PATH_WALKS_SHIFT    = 24        // walks so far
 };

@@ -14,6 +14,14 @@ public:
     /// Constructor
     explicit SphericalCamera(const scene_rdl2::rdl2::Camera* rdlCamera);
 
+    void getProjectionParameters(float* params, bool& insideOut) const
+    {
+        params[0] = mPhiScale; params[1] = mPhiOffset;
+        params[2] = mThetaScale; params[3] = mThetaOffset;
+        params[4] = mOffsetRadius;
+        insideOut = mInsideOut;
+    }
+
 private:
     void initAttributeKeys(const scene_rdl2::rdl2::SceneClass& sceneClass);
 
