@@ -71,6 +71,8 @@ struct PerRayData
     // Keep shadow linking and visibility, but collect the nearest hit
     // and its attributes for fractional presence instead of early out.
     bool closestShadow;
+    bool needPointMotion;
+    float3 pointCenter, pointDelta;
 
     float3 customNormal;
     float2 customUV;
@@ -690,7 +692,7 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
         const uint second = primIdx * motionSamplesCount + idx1;
         const device float4& p0 = data->u.points.mPoints[first];
         const device float4& p1 = data->u.points.mPoints[second];
-        if ((prd.regular || prd.closestShadow)) {
+        if (prd.regular || prd.closestShadow) {
             // Points::getPosition uses this lerp order. Radius has no motion keys.
             p4 = float4((p1.xyz - p0.xyz) * t + p0.xyz, p0.w);
         } else {
@@ -729,6 +731,17 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
         result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
         result.continue_search = (prd.regular || prd.closestShadow) || !result.accept;
         if (result.accept && (prd.regular || prd.closestShadow)) {
+            if (prd.needPointMotion && (!prd.hasCustomHit || t < prd.customDistance)) {
+                // Capture the same center keys as Points::postIntersect while
+                // the callback owns the point buffer and primitive index.
+                const uint base = primIdx * motionSamplesCount;
+                prd.pointCenter = data->u.points.mPoints[base].xyz;
+                prd.pointDelta = 0.f;
+                if (motionSamplesCount > 1) {
+                    prd.pointDelta = data->u.points.mPoints[base + 1].xyz - prd.pointCenter;
+                    prd.pointCenter += time * prd.pointDelta;
+                }
+            }
             recordCustomHit(prd, t, primIdx, instanceIdx, Ng / r, float2(0.f));
         }
     }
@@ -848,7 +861,7 @@ intersectionSphere(__gpu_device__ void* hgData,
     const float C = dot(rayOrg, rayOrg) - radius * radius;
     // solve quadratic equation for t values
     float D;
-    if ((prd.regular || prd.closestShadow)) {
+    if (prd.regular || prd.closestShadow) {
         const float radialDistance = length(rayOrg - (B / A) * rayDir);
         if (radius < radialDistance) return result;
         D = A * (radius + radialDistance) * (radius - radialDistance);

@@ -707,8 +707,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
         bool analytic = false;
-        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
-            m.mScene.mFrame.motionOutput, analytic);
+        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys, analytic);
         m.mScene.mFrame.analytic = analytic;
         if (!obstacle.empty()) return m.stop(obstacle);
         m.mScene.mFrame.geometryMotion = accelerator.nativeMotion();
