@@ -167,8 +167,12 @@ enum Features
     FEATURE_CURVATURE       = 1 << 28,
     FEATURE_MESH_LIGHT      = 1 << 29,
     FEATURE_MATERIAL_AOV    = 1u << 30,
-    FEATURE_SPARSE_GRID     = 1u << 31,
-    FEATURE_ALL             = 0xffffffffu
+    FEATURE_ALL             = (1u << 31) - 1
+};
+
+enum ExtraFeatures : uint
+{
+    EXTRA_VDB_FILTER = 1u << 1
 };
 
 enum MaterialFlags

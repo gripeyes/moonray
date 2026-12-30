@@ -781,7 +781,7 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
                 const uint count = f.mode <= 2 ? diffuse + specular : f.mode <= 4 ? diffuse : specular;
                 const bool active = (f.mode & 1u) ? count > 0 : count == 1;
                 next = active ? float3(f.color) : float3(1.f);
-            } else if ((kFeatures & FEATURE_SPARSE_GRID) && f.type == LIGHTFILTER_VDB) {
+            } else if ((kExtraFeatures & EXTRA_VDB_FILTER) && f.type == LIGHTFILTER_VDB) {
                 next = vdbFilter(frame, f, p, t, volumeSample);
             } else if (f.type == LIGHTFILTER_COOKIE) {
                 rng.dimension += 1;
