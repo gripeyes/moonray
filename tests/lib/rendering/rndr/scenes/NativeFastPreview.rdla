@@ -19,6 +19,7 @@ local card = RdlMeshGeometry("/card") {
     ["vertex_list_0"] = {Vec3(-1.7, -1.2, -1.5), Vec3(1.7, -1.2, -1.5), Vec3(1.7, 1.2, -1.5), Vec3(-1.7, 1.2, -1.5)},
     ["face_vertex_count"] = {4},
     ["vertices_by_index"] = {0, 1, 2, 3},
+    ["uv_list"] = {Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)},
     ["is_subd"] = false,
 }
 local cardMaterial = DwaEmissiveMaterial("/cardMaterial") {
