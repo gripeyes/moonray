@@ -327,10 +327,18 @@ inline bool findSurface(const device Frame& frame, thread const Trace& tracer, c
     return true;
 }
 
+inline uint materialAt(const device Frame& frame, uint root, bool entering)
+{
+    const device Material& assigned = frame.materials[root];
+    return kMaterialSides && assigned.backMaterial ?
+        (entering ? assigned.frontMaterial : assigned.backMaterial) - 1 : root;
+}
+
 inline float presenceAt(const device Frame& frame, const device Tile* tiles, thread const Hit& hit)
 {
     if (hit.assignment < 0 || frame.assignments[hit.assignment].material < 0) return 1.f;
-    const device Material& material = frame.materials[frame.assignments[hit.assignment].material];
+    const uint root = frame.assignments[hit.assignment].material;
+    const device Material& material = frame.materials[materialAt(frame, root, hit.entering)];
     if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
     float presence = saturate(average(evaluate(frame, tiles, material.presence, graphContext(hit))));
     if (kAdjust && material.adjustment) {
@@ -893,9 +901,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
         const device Material& assigned = frame.materials[assignment->material];
         const bool sided = kMaterialSides && assigned.backMaterial;
-        const device Material& material = sided
-            ? frame.materials[(hit.entering ? assigned.frontMaterial : assigned.backMaterial) - 1]
-            : assigned;
+        const device Material& material = frame.materials[materialAt(frame, assignment->material, hit.entering)];
         const uint flags = sided ? (material.flags & ~uint(kSidedUniformFlags)) | assigned.flags : material.flags;
         if ((kFeatures & FEATURE_AUTOBUMP) && assignment->displacement.texture < -1) {
             autobump(frame, tiles, records, *assignment, hit);
@@ -1056,7 +1062,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     if (surface.scatter.pick > 0.f) path.flags += 1u << PATH_WALKS_SHIFT;
     float2 pick = random.pair();
     if (surface.scatter.pick > 0.f && pick.x < surface.scatter.pick) {
-        const device Material& material = frame.materials[assignment->material];
+        const uint child = materialAt(frame, assignment->material, hit.entering);
+        const device Material& material = frame.materials[child];
         const Medium medium = makeMedium(frame, material, surface.scatter.color, surface.scatter.distance);
         const float epsilon = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK) ? min(nearest, 1e-5f)
             : min(nearest, max(min(1e-3f, .0001f / maxOf(medium.sigma)), 1e-6f * maxOf(abs(hit.position))));
@@ -1100,7 +1107,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         walk->color = surface.scatter.color;
         walk->distance = surface.scatter.distance;
         walk->normal = hit.n;
-        walk->material = assignment->material;
+        // Keep the entry child for the entire walk. Boundary membership
+        // uses the assignment root independently of this shading index.
+        walk->material = child;
         walk->start = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK) ? hit.position : start;
         walk->footprint = path.width;
         walk->epsilon = epsilon;

@@ -1517,12 +1517,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto corrected = mMaterials[source];
-        // The ISPC wrapper converts fractional presence to bool, even
-        // when grading is disabled. Preserve fallback for that mismatch.
-        if (corrected.flags & native::MATERIAL_PRESENCE) {
-            refuse("fractional presence through DwaColorCorrect");
-            return -1;
-        }
         if (corrected.backMaterial || corrected.layers >= 0 || corrected.irisCount ||
             corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
             (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
@@ -1575,12 +1569,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 refuse(type + " with layered or filmed child shading");
                 return -1;
             }
-            // Wrappers supply their own SSS trace set. Their ISPC presence resolver also
-            // converts the child's fractional presence to a boolean.
-            if (m.flags & (native::MATERIAL_WALK | native::MATERIAL_PRESENCE)) {
-                refuse(type + " with subsurface scattering or non-opaque presence");
-                return -1;
-            }
             MaterialReader(*this, child).requireOff("prevent_light_culling", "a selector child preventing light culling");
             return childIndex;
         };
@@ -1599,6 +1587,13 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (front < 0 || back < 0) return -1;
         const auto& a = mMaterials[front];
         const auto& b = mMaterials[back];
+        // Both children must resolve the same subsurface model. A fallback
+        // profile can require different coefficients from the chosen child.
+        if (((a.flags | b.flags) & native::MATERIAL_WALK) &&
+            (!(a.flags & b.flags & native::MATERIAL_WALK) || a.diffusion != b.diffusion)) {
+            refuse("two-sided scattering with different subsurface profiles");
+            return -1;
+        }
         // Scalar DWA uses either child's caustic opt-in for both sides, while ISPC uses the chosen child's.
         if ((a.flags ^ b.flags) & native::MATERIAL_NO_CAUSTICS) {
             refuse("DwaTwoSidedMaterial with mixed caustic settings");
@@ -1613,6 +1608,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         sided.frontMaterial = front + 1;
         sided.backMaterial = back + 1;
         sided.flags = native::MATERIAL_THIN;
+        sided.fiberRoughness = max(a.fiberRoughness, b.fiberRoughness);
         if (frontBeckmann != beckmann(b) ? read.get<rdl2::Int>("fallback_specular_model", 1) == 0 : frontBeckmann) {
             sided.flags |= native::MATERIAL_BECKMANN;
         }
