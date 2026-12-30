@@ -19,3 +19,7 @@ RenderOutput("/fragments"){
     ["cryptomatte_depth"] = 2, ["cryptomatte_output_positions"] = true,
     ["cryptomatte_output_normals"] = true
 }
+RenderOutput("/diffuse"){
+    ["result"] = "light aov", ["light_aov"] = "diffuse", ["channel_format"] = 0,
+    ["file_name"] = "native-cryptomatte-fragments.exr", ["channel_name"] = "diffuse"
+}
