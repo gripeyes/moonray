@@ -461,7 +461,29 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
     for (uint i = 0; i < kMapInstructions; ++i) {
         const device MapInstruction& op = frame.mapInstructions[first + i];
         float3 value(op.input.value);
-        if (op.operation == MAP_PRIMVAR) {
+        if ((kFeatures & FEATURE_AUTOBUMP) && op.operation == MAP_NORMAL_DISPLACEMENT) {
+            value *= ctx.normal * ((results[op.colorA].x - op.amount) * results[op.colorB].x);
+        } else if ((kFeatures & FEATURE_AUTOBUMP) && op.operation == MAP_VECTOR_DISPLACEMENT) {
+            const float3 v = results[op.colorA] * op.amount;
+            if (op.lowerInput == 2) {
+                const device float* t = frame.curves + frame.assignments[ctx.hit->assignment].fiberTransform;
+                value *= v.x * float3(t[0], t[1], t[2]) + v.y * float3(t[3], t[4], t[5]) +
+                         v.z * float3(t[6], t[7], t[8]);
+            } else {
+                const float3 y = normalize(cross(ctx.normal, ctx.dpds));
+                const float3 x = cross(y, ctx.normal);
+                value *= x * v.x + y * (op.lowerInput ? v.y : v.z) + ctx.normal * (op.lowerInput ? v.z : v.y);
+            }
+        } else if ((kFeatures & FEATURE_AUTOBUMP) && op.operation == MAP_SWITCH_DISPLACEMENT) {
+            const float choice = results[op.amountInput].x;
+            const uint slot = choice >= 0.f && choice < 4294967296.f ? uint(choice) % 64u : 64u;
+            value *= results[slot == uint(op.lowerInput) ? op.colorA : op.colorB];
+        } else if ((kFeatures & FEATURE_AUTOBUMP) && op.operation == MAP_COMBINE_DISPLACEMENT) {
+            const float3 a = results[op.colorA], b = results[op.colorB];
+            if (op.lowerInput == 0) value *= a + b;
+            else if (op.lowerInput == 1) value *= length_squared(a) > length_squared(b) ? a : b;
+            else value *= length_squared(a) < length_squared(b) ? a : b;
+        } else if (op.operation == MAP_PRIMVAR) {
             const float3 attr = ctx.hit ? readPrimvar(frame, *ctx.hit, op.colorA, op.colorB) : float3(NAN);
             value *= !isfinite(attr.x) ? results[op.amountInput] : op.colorB == 1 ? float3(attr.x) : attr;
         } else if (op.operation == MAP_STATE) {

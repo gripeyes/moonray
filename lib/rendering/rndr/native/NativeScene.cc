@@ -9,6 +9,7 @@
 #include <moonray/rendering/geom/IntersectionInit.h>
 #include <moonray/rendering/geom/prim/BVHUserData.h>
 #include <moonray/rendering/geom/prim/Primitive.h>
+#include <moonray/rendering/geom/prim/Mesh.h>
 #include <moonray/rendering/shading/RampControl.h>
 #include <moonray/rendering/shading/ColorCorrect.h>
 #include <moonray/rendering/mcrt_common/ThreadLocalState.h>
@@ -224,6 +225,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     switch (op.operation) {
     case MAP_LEAF:
     case MAP_STATE: return;
+    case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
     case MAP_PRIMVAR:
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
@@ -251,6 +253,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_MX_SMOOTHSTEP:
     case MAP_MX_SATURATE:
     case MAP_GAIN_OFFSET: optional(op.amountInput); break;
+    case MAP_SWITCH_DISPLACEMENT:
     case MAP_MX_MIX: case MAP_MX_PLUS: case MAP_MX_MINUS: case MAP_MX_DIFFERENCE:
     case MAP_MX_OVERLAY: case MAP_MX_SCREEN: case MAP_MX_BURN: case MAP_MX_DODGE:
         visit(op.amountInput);
@@ -338,7 +341,9 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     if (type == "ConstantScalarMap") return {toNative(value * read.get<rdl2::Float>("scalar_value", 1.f)), -1};
     if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
     const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) == 2;
-    if (!projected && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
+                              type == "CombineDisplacement" || type == "SwitchDisplacement";
+    if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "BlendMap" && type != "OpMap" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
@@ -412,7 +417,68 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
-        if (type == "AttributeMap") {
+        if (type == "SwitchDisplacement") {
+            MaterialReader d(*this, map);
+            const auto child = [&](int slot) {
+                const std::string name = "displacement" + std::to_string(slot);
+                return d.get<rdl2::SceneObject*>(name.c_str(), nullptr);
+            };
+            if (!d.binding("choice")) {
+                const float choice = d.get<rdl2::Float>("choice", 0.f);
+                if (!(choice >= 0.f && choice < 4294967296.f)) {
+                    refuse("invalid displacement selection");
+                    return -1;
+                }
+                const auto* selected = child(uint32_t(choice) % 64);
+                return addMapInstruction(selected, selected ? value : sBlack, depth + 1, program);
+            }
+            // Mesh autobump calls scalar displace. Keep the selector live
+            // while evaluating only connected inputs of a varying switch.
+            op.operation = native::MAP_SWITCH_DISPLACEMENT;
+            op.input.value = toNative(sWhite);
+            op.amountInput = addMapOperand(d, "choice", depth + 1, program);
+            if (op.amountInput < 0) return -1;
+            int result = addMapInstruction(nullptr, sBlack, depth + 1, program);
+            for (int i = 0; i < 64 && result >= 0; ++i) {
+                const auto* input = child(i);
+                if (!input) continue;
+                op.lowerInput = i;
+                op.colorA = addMapInstruction(input, value, depth + 1, program);
+                if (op.colorA < 0) return -1;
+                op.colorB = result;
+                result = appendMapInstruction(program, op);
+            }
+            return result;
+        } else if (type == "NormalDisplacement") {
+            MaterialReader d(*this, map);
+            op.operation = native::MAP_NORMAL_DISPLACEMENT;
+            op.colorA = addMapOperand(d, "height", depth + 1, program);
+            op.colorB = addMapOperand(d, "height_multiplier", depth + 1, program);
+            if (op.colorA < 0 || op.colorB < 0) return -1;
+            if (d.binding("height")) {
+                op.amount = d.get<rdl2::Float>("height", 1.f) * d.get<rdl2::Float>("zero_value", 0.f);
+            }
+        } else if (type == "VectorDisplacement") {
+            MaterialReader d(*this, map);
+            op.operation = native::MAP_VECTOR_DISPLACEMENT;
+            op.colorA = addMapOperand(d, "vector", depth + 1, program);
+            if (op.colorA < 0) return -1;
+            op.amount = d.get<rdl2::Float>("factor", 1.f);
+            op.lowerInput = d.get<rdl2::Int>("source_space", 0) ? 2 : d.get<rdl2::Int>("tangent_space_style", 0);
+        } else if (type == "CombineDisplacement") {
+            MaterialReader d(*this, map);
+            op.operation = native::MAP_COMBINE_DISPLACEMENT;
+            op.lowerInput = d.get<rdl2::Int>("operation", 0);
+            const auto child = [&](const char* name, const char* scale) {
+                const auto* input = d.get<rdl2::SceneObject*>(name, nullptr);
+                return addMapInstruction(input, input ? Color(d.get<rdl2::Float>(scale, 1.f)) : sBlack,
+                                         depth + 1, program);
+            };
+            op.colorA = child("input_1", "scale_1");
+            if (op.colorA < 0) return -1;
+            op.colorB = child("input_2", "scale_2");
+            if (op.colorB < 0) return -1;
+        } else if (type == "AttributeMap") {
             MaterialReader read(*this, map);
             const int field = read.get<rdl2::Int>("map_type", 0);
             if (field == 9) {
@@ -2187,7 +2253,14 @@ NativeScene::addAssignments(const FrameState& fs)
         }
         if (part.first) {
             assignment.material = addMaterial(layer.lookupMaterial(id));
-            if (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f) {
+            const auto* displacement = layer.lookupDisplacement(id);
+            assignment.displacement.texture = -1;
+            if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {
+                assignment.displacement = mapSlot(displacement, sWhite);
+                if (assignment.displacement.texture >= -1) refuse("unsupported autobump graph");
+            }
+            if (assignment.displacement.texture < -1 ||
+                (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f)) {
                 // Same object-to-render vector transform as shading::Xform.
                 assignment.fiberTransform = mCurves.size();
                 const auto xform = part.first->getRender2Object().inverse();
@@ -2754,6 +2827,7 @@ NativeScene::features() const
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
+    for (const auto& a : mAssignments) if (a.displacement.texture < -1) features |= native::FEATURE_AUTOBUMP;
     if (!mAdjustments.empty()) features |= native::FEATURE_ADJUST;
     if (!mCorrections.empty()) features |= native::FEATURE_COLOR_CORRECTION;
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
@@ -2817,7 +2891,32 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     for (uint32_t i = 0; i < meshes.size(); ++i) {
         const auto* user = static_cast<const geom::internal::BVHUserData*>(meshes[i].mUserData);
         if (!user) continue;
-        if (user->mPrimitive->hasAutobump()) refuse("bump added to missing detail");
+        if (user->mPrimitive->hasAutobump()) {
+            const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
+            if (!source || source->getIsReference() || source->autobumpKeyCount() > 2) {
+                refuse("instanced or multi-segment autobump");
+                return false;
+            }
+            const size_t count = source->autobumpVertexCount(), keys = source->autobumpKeyCount();
+            if (!count || !keys || mAttributes.size() + 6 * count * keys >= ~0u) {
+                refuse("invalid autobump vertex storage");
+                return false;
+            }
+            native::Mesh& dest = mMeshes[meshes[i].mRecord];
+            dest.bumpStart = uint32_t(mAttributes.size()) + 1;
+            dest.bumpStep = keys == 2 ? uint32_t(6 * count) : 0;
+            mAttributes.resize(mAttributes.size() + 6 * count * keys);
+            float* dst = mAttributes.data() + dest.bumpStart - 1;
+            for (size_t key = 0; key < keys; ++key) {
+                for (size_t v = 0; v < count; ++v) {
+                    if (!(v % runLength) && cancelled()) return false;
+                    Vec3f p, n;
+                    source->autobumpVertex(v, key, p, n);
+                    *dst++ = p.x; *dst++ = p.y; *dst++ = p.z;
+                    *dst++ = n.x; *dst++ = n.y; *dst++ = n.z;
+                }
+            }
+        }
         mMeshes[meshes[i].mRecord].firstCorner = uint32_t(corners);
         if (meshes[i].mKeyStride) {
             mMeshes[meshes[i].mRecord].cornerStride = 3u * meshes[i].mTriangles;
@@ -2966,7 +3065,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         return false;
     }
     if (!floats) return true;
-    size_t size = 0;
+    size_t size = mAttributes.size();
     for (size_t i = 0; i < meshes.size(); ++i) {
         native::Mesh& mesh = mMeshes[meshes[i].mRecord];
         mesh.firstAttribute = uint32_t(size);

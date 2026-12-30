@@ -106,6 +106,15 @@ public:
 
     virtual bool hasAutobump() const override { return mAutobump != nullptr; }
 
+    // Read-only inputs for devices that evaluate the displacement slope at a hit.
+    size_t autobumpVertexCount() const { return mAutobump->mP.size(); }
+    size_t autobumpKeyCount() const { return mAutobump->mP.get_time_steps(); }
+    void autobumpVertex(size_t vertex, size_t key, Vec3f& p, Vec3f& n) const
+    {
+        p = mAutobump->mP(vertex, key);
+        n = mAutobump->mN(vertex, key);
+    }
+
     virtual bool computeAutobumpNormal(mcrt_common::ThreadLocalState &tls,
                                        const mcrt_common::Ray &ray,
                                        const Vec3f &dPdx,
