@@ -4,6 +4,7 @@
 #include "NativeScene.h"
 #include "NativePortals.h"
 #include "NativeMeshMotion.h"
+#include "NativeLightMotion.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -2580,13 +2581,20 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
     if (light.isMb()) {
         const Mat4f end = toFloat(object->get(rdl2::Node::sNodeXformKey, 1.f) * fs.mScene->getWorld2Render());
         const float sz = length(asVec3(xform.vz));
-        const Vec3f a = asVec3(end.vx) / sx, b = asVec3(end.vy) / sy, c = asVec3(end.vz) / sz;
-        auto rigid = [](Vec3f u, Vec3f v, Vec3f w) {
-            return std::abs(dot(u, u) - 1.f) < 1e-5f && std::abs(dot(v, v) - 1.f) < 1e-5f &&
-                   std::abs(dot(w, w) - 1.f) < 1e-5f && std::abs(dot(u, v)) < 1e-5f &&
-                   std::abs(dot(u, w)) < 1e-5f && std::abs(dot(v, w)) < 1e-5f && dot(cross(u, v), w) > 0.f;
-        };
-        if (!rigid(x, y, z) || !rigid(a, b, c)) refuse("non-rigid light motion");
+        Vec3f a = asVec3(end.vx) / sx, b = asVec3(end.vy) / sy, c = asVec3(end.vz) / sz;
+        if (!rigidLightAxes(x, y, z) || !rigidLightAxes(a, b, c)) {
+            refuse("non-rigid light motion"); // Phase 1 gate.
+            const float scale = uniformLightMotionScale(l, sx, sy, sz, x, y, z, a, b, c, light.getIesData());
+            if (!scale) {
+                refuse("unsupported non-rigid emitter transform");
+                return;
+            }
+            l.flags |= native::LIGHT_SCALE_MOTION;
+            l.motionEndScale = scale;
+            a /= scale;
+            b /= scale;
+            c /= scale;
+        }
         // R(open)^T R(close) rotates render-space vectors about the emitter centre.
         Quaternion3f q(x.x*a + y.x*b + z.x*c, x.y*a + y.y*b + z.y*c, x.z*a + y.z*b + z.z*c);
         if (q.r < 0.f) q *= -1.f;

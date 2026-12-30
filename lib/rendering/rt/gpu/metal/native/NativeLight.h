@@ -232,7 +232,7 @@ inline float3 meshVector(const device float* data)
 
 inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n,
-                              float drawnPdf = -1.f)
+                              float drawnPdf = -1.f, float worldScale = 1.f)
 {
     LightSample s = {direction, kLightDistance, float3(light.radiance), 0.f};
     const float3 x(light.x), y(light.y), z(light.z);
@@ -278,7 +278,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
         // Direct draws already computed the density. A BSDF hit must recover it.
         const float closePdf = drawnPdf >= 0.f ? drawnPdf : camera ? 0.f :
             closeLightPdf<false>(light, toLight, n, float2(0.f), direction * t, q);
-        s.pdf = closePdf > 0.f ? closePdf : toAngle / light.area;
+        s.pdf = closePdf > 0.f ? closePdf : square(worldScale) * toAngle / light.area;
         const float2 st = .5f - .5f * unit;
         if (light.image >= 0) {
             s.radiance *= lightImage(tiles, light, st);
@@ -377,7 +377,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
 }
 
 inline LightSample sampleLightOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                               float3 p, float2 u, float3 n)
+                               float3 p, float2 u, float3 n, float worldScale = 1.f)
 {
     float drawnPdf = 0.f;
     const float3 x(light.x), y(light.y), z(light.z);
@@ -497,7 +497,7 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
         break;
     }
     }
-    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false, n, drawnPdf);
+    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false, n, drawnPdf, worldScale);
 }
 
 // Transform both MIS techniques into the same shutter-open frame. Rigid
@@ -508,6 +508,8 @@ inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
     return center + shutterRotate(p - center - t * float3(light.motionShift),
                                    float3(light.rotation), light.motionCos, -t);
 }
+
+#include "NativeLightMotion.metal.h"
 
 inline LightSample componentLightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n, float t)
@@ -523,7 +525,10 @@ inline LightSample componentLightAlong(const device Frame& frame, const device T
         return lightAlongOpen(frame, tiles, light, p, direction, limit, camera, n);
     const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
     n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
-    LightSample s = lightAlongOpen(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, camera, n);
+    const float scale = lightMotionScale(light, t);
+    const float3 open = scaledLightOpenPoint(light, p, t, scale);
+    LightSample s = lightAlongOpen(frame, tiles, light, open, d, limit / scale, camera, n, -1.f, scale);
+    if (s.distance < kLightDistance) s.distance *= scale;
     s.direction = direction;
     return s;
 }
@@ -539,7 +544,9 @@ inline LightSample sampleComponentLight(const device Frame& frame, const device 
     }
     if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u, n);
     n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
-    LightSample s = sampleLightOpen(frame, tiles, light, lightOpenPoint(light, p, t), u, n);
+    const float scale = lightMotionScale(light, t);
+    LightSample s = sampleLightOpen(frame, tiles, light, scaledLightOpenPoint(light, p, t, scale), u, n, scale);
+    if (s.distance < kLightDistance) s.distance *= scale;
     if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
     return s;
 }

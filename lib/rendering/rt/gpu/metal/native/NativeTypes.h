@@ -403,7 +403,8 @@ enum LightFlags
     LIGHT_TERMINATOR = 1 << 11,
     LIGHT_PORTAL = 1 << 12,
     LIGHT_MESH_TREE = 1 << 13,
-    LIGHT_MESH_VERTEX_DATA = 1 << 14
+    LIGHT_MESH_VERTEX_DATA = 1 << 14,
+    LIGHT_SCALE_MOTION = 1 << 15
 };
 
 struct Light
@@ -428,7 +429,8 @@ struct Light
     int imageWidth, imageHeight;
     uint ies;                   // 1 + LM-63 table offset, or zero
     uint falloff;               // curve of a spot light, as in FalloffCurve
-    float focalDistance, focalRadius, focalRadiusY;
+    union { float focalDistance; float motionEndScale; };
+    float focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;
     float shadowStart, shadowEnd;   // occluders only count in this range
     uint shadowCurve;           // PathIntegratorUtil clearRadiusFalloffType
