@@ -549,6 +549,14 @@ struct Layer
     uint pad1;
 };
 
+struct Medium
+{
+    float toLocal[12];
+    NativeVec3 halfSize, extinction, albedo, emission;
+    float g;
+    uint visibility, assignment;
+};
+
 struct Frame
 {
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
@@ -608,6 +616,8 @@ struct Frame
     uint visibilityMask;
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
+    uint mediumCount, volumeSamples;
+
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
     NATIVE_PTR(Corner) corners;
@@ -627,6 +637,7 @@ struct Frame
     NATIVE_PTR(PhysicalLayers) physicalLayers;
     NATIVE_PTR(ColorCorrection) corrections;
     NATIVE_PTR(Adjustment) adjustments;
+    NATIVE_PTR(Medium) media;
 };
 
 // What one dispatch renders
@@ -675,6 +686,7 @@ enum PathFlags
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
+    PATH_VOLUME         = 1 << 11,  // volume depth reached its single-scatter limit
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
 

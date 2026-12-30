@@ -6,6 +6,7 @@
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
+#include <cmath>
 #include <unordered_map>
 
 #include <moonray/rendering/geom/PolygonMesh.h>
@@ -1448,12 +1449,14 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
     // Each group reached by traversal must have complete Embree hit metadata.
-    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group) {
+    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group, bool allowNativeVolume) {
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
         };
         if (group->mHasVdb || !group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
         for (const auto* prim : group->mCustomPrimitives) {
+            // Native Metal handles root volume boxes with a separate slab test.
+            if (allowNativeVolume && prim->mVolume && dynamic_cast<const MetalGPUBox*>(prim)) continue;
             if (!supportsRegularSurface(prim) ||
                 !(dynamic_cast<const MetalGPUPoints*>(prim) ||
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
@@ -1480,9 +1483,9 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         }
         return true;
     };
-    mSupportsRegular = warningMsgs.empty() && supportsRegularGroup(mRootGroup);
+    bool supportedSharedGroups = warningMsgs.empty();
     for (const auto& entry : mSharedGroups) {
-        mSupportsRegular = mSupportsRegular && supportsRegularGroup(entry.second);
+        supportedSharedGroups = supportedSharedGroups && supportsRegularGroup(entry.second, false);
     }
     std::unordered_map<const MetalGPUPrimitiveGroup*, unsigned int> groupDepths;
     const auto instanceDepth = [&](const auto& recurse, const MetalGPUPrimitiveGroup* group) -> unsigned int {
@@ -1497,7 +1500,10 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         groupDepths[group] = depth;
         return depth;
     };
-    mSupportsRegular = mSupportsRegular && instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    const bool supportedGroups = supportedSharedGroups &&
+        instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    mSupportsRegular = supportedGroups && supportsRegularGroup(mRootGroup, false);
+    mSupportsNative = mSupportsRegular || (supportedGroups && supportsRegularGroup(mRootGroup, true));
     if (!mSupportsRegular) {
         scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry and instance metadata.");
     }
@@ -1512,7 +1518,7 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         group->hasMotionBlur(&mHasMotionBlur);
     }
 
-    if (mSupportsRegular) {
+    if (mSupportsNative) {
         mInstanceByUserID.resize(baseID);
         const auto mapInstances = [&](const MetalGPUPrimitiveGroup* group) {
             auto out = mInstanceByUserID.begin() + group->mFirstSceneInstanceID;
@@ -1702,9 +1708,10 @@ MetalGPUAccelerator::waitUntilReady() const
 
 std::string
 MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
-                                           bool& pointMotion, bool& analytic) const
+                                       bool& pointMotion, bool& analytic,
+                                       std::vector<NativeVolumeBox>& boxes) const
 {
-    if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
+    if (!mSupportsNative) return "geometry the GPU cannot trace for the camera";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
     for (int index : attributes) {
         const shading::AttributeKey key(index);
@@ -1717,7 +1724,36 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
     const auto check = [&](const MetalGPUPrimitiveGroup* group) -> std::string {
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
-            if (custom->mVolume) return "volumes";
+            if (custom->mVolume) {
+                const auto* box = dynamic_cast<const MetalGPUBox*>(custom);
+                if (!box || group != mRootGroup) return "unsupported volume geometry";
+                if (!boxes.empty()) return "multiple volumes";
+                if ((box->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE) || box->mAssignmentIds.count() != 1) {
+                    return "a volume box with a surface assignment";
+                }
+                if (box->mShadowLinkLights.count() || box->mShadowLinkReceivers.count()) {
+                    return "volume shadow linking";
+                }
+                NativeVolumeBox input = {};
+                input.assignment = box->mAssignmentIds.cpu_ptr()[0];
+                input.visibility = box->mVisibility >> scene_rdl2::rdl2::sNumVisibilityTypes;
+                input.halfSize[0] = box->mLength * 0.5f;
+                input.halfSize[1] = box->mHeight * 0.5f;
+                input.halfSize[2] = box->mWidth * 0.5f;
+                for (float halfSize : input.halfSize) {
+                    if (!std::isfinite(halfSize) || halfSize <= 0.f) return "degenerate volume box extents";
+                }
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        const float value = box->mP2L.m[r][c];
+                        if (!std::isfinite(value)) return "a nonfinite volume box transform";
+                        input.toLocal[4 * r + c] = value;
+                    }
+                }
+                boxes.push_back(input);
+                analytic = true;
+                continue;
+            }
             if (!attributes.empty()) return "primitive attributes on analytic surfaces";
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
                 pointMotion |= points->mMotionSamplesCount > 1;
