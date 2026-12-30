@@ -100,10 +100,11 @@ inline void scatterDifferentials(const device Frame& frame, thread const Hit& hi
         const float3 n = hit.n * sign;
         const float3 dnX = normalize(n + hit.dnds * at.stx.x + hit.dndt * at.stx.y) * sign - hit.n;
         const float3 dnY = normalize(n + hit.dnds * at.sty.x + hit.dndt * at.sty.y) * sign - hit.n;
-        if (lobe.kind == LOBE_CONDUCTOR || lobe.kind == LOBE_DIELECTRIC || lobe.kind == LOBE_POLISHED_MIRROR) {
+        if (lobe.kind == LOBE_CONDUCTOR || lobe.kind == LOBE_DIELECTRIC ||
+            lobe.kind == LOBE_POLISHED_MIRROR || lobe.kind == LOBE_GLITTER_MACRO || lobe.kind == LOBE_GLITTER_MICRO) {
             float3 h = hit.wo + wi;
             h = lobe.kind != LOBE_POLISHED_MIRROR && length_squared(h) > 1.e-6f ? normalize(h) : lobe.normal;
-            const float factor = 1.f + 7.f * lobe.roughness;
+            const float factor = lobe.kind == LOBE_GLITTER_MICRO ? 1.f : 1.f + 7.f * lobe.roughness;
             dx = reflectionDifferential(hit.wo, h, dnX, dx) * factor;
             dy = reflectionDifferential(hit.wo, h, dnY, dy) * factor;
         } else if (lobe.kind == LOBE_CLEAR || lobe.kind == LOBE_GLASS) {

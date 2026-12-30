@@ -66,10 +66,10 @@ readNativeGlitter(const MaterialReader& read, std::vector<float>& tables,
         for (unsigned i = 0; i < textureCount; ++i) data.textureCdf[i] /= totalFrequency;
     }
 
-    const float randomness = .6f * saturate(read.get<rdl2::Float>("glitter_randomness", .5f));
+    data.flakeRandomness = .6f * saturate(read.get<rdl2::Float>("glitter_randomness", .5f));
     noise::Worley worley(data.seed, native::kGlitterTableSize,
                         ispc::NOISE_WORLEY_V2, ispc::NOISE_WORLEY_DIST_LINEAR,
-                        randomness, true, true, false);
+                        data.flakeRandomness, true, true, false);
     const auto& noise = *worley.getIspcWorley();
     data.tables = tables.size();
     tables.reserve(tables.size() + 7 * native::kGlitterTableSize +

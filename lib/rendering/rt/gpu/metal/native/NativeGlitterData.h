@@ -16,7 +16,7 @@ struct GlitterData
     uint tables;
     int seed, space, layeringMode, debugMode;
     uint deformReference, approximateSecondary;
-    float lodQuality, orientationRandomness;
+    float lodQuality, orientationRandomness, flakeRandomness;
     Slot mask, density, jitter;
     Slot frequency[2], size[2], color[2], hsv[3];
     float roughness[2], textureCdf[2];

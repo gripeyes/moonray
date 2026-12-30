@@ -687,6 +687,7 @@ inline float3 conductorFresnel(float c, float3 eta, float3 k)
 #include "NativeGlitterFootprint.h"
 #include "NativeGlitterLobes.h"
 #include "NativeGlitterBsdf.h"
+#include "NativeGlitterBuild.h"
 
 // ratio is incident / transmitted
 inline float dielectricFresnel(float c, float ratio)
@@ -878,6 +879,7 @@ enum LobeKind : uint
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
     LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR,
+    LOBE_GLITTER_MACRO, LOBE_GLITTER_MICRO,
     LOBE_LAMBERT, LOBE_TOON_DIFFUSE, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
     LOBE_LAYERS                         // what comes out of the physical layers
 };
@@ -1026,7 +1028,9 @@ struct Surface
     float2 facetSeen;
     float4 facetPicks[kCoatFacet + 1];
     float facetRest[kCoatFacet + 1];
-    Lobe lobes[kMaxLobes];
+    Lobe lobes[kMaxLobes + kGlitterMacroCount + 2];
+    GlitterMicroflake glitter;
+    uint glitterCount;
     float layers[LT_FLOATS];    // see LayeredTransport.h, around the normal
 };
 
@@ -1085,11 +1089,17 @@ inline float3 adaptNormal(float3 n, float3 ng, float3 wo)
     return normalize(wo + normalize(r + (.001f - d) * ng));
 }
 
+inline uint surfaceLobeLimit(thread const Surface& surface)
+{
+    return kMaxLobes + (kGlitter ? surface.glitterCount : 0u);
+}
+
 inline float3 lobeFresnel(thread const Lobe& lobe, float c)
 {
     if (kSurfaceExtras && lobe.film) return filmFresnel(lobe.film, lobe.filmBlend, c);
     if (kCoatReturns && lobe.kind == LOBE_RETURN) return 1.f;
-    return lobe.kind == LOBE_CONDUCTOR ? conductorFresnel(c, lobe.color, lobe.k)
+    return (lobe.kind == LOBE_CONDUCTOR || (kGlitter && lobe.kind == LOBE_GLITTER_MACRO))
+                                       ? conductorFresnel(c, lobe.color, lobe.k)
                                        : float3(dielectricFresnel(c, lobe.ratio));
 }
 
@@ -1250,7 +1260,11 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
-    const float3 n = lobe.normal;
+    if (kGlitter && lobe.kind == LOBE_GLITTER_MICRO)
+        return evalGlitterMicro(surface.glitter, wo, wi, pdf) * lobe.under * lobe.weight;
+    const bool macroFlake = kGlitter && lobe.kind == LOBE_GLITTER_MACRO;
+    const float3 n = macroFlake && dot(lobe.tangent, wo) > 0.f && dot(lobe.tangent, wi) > 0.f
+        ? lobe.tangent : lobe.normal;
     const float co = dot(n, wo), ci = dot(n, wi);
     if (kTranslucent && lobe.kind == LOBE_TRANSLUCENT) {
         if (ci >= 0.f) return 0.f;
@@ -1280,7 +1294,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         const float3 x = dot(side, side) > 1e-12f ? normalize(cross(side, n)) : basisAround(n).x;
         return lobe.color * lobe.weight * (lobe.under * ci * shading::ltcEval(co, ci, dot(x, wi), lobe.roughness, pdf));
     }
-    const float fix = inner ? 1.f : shadowTerminator(surface.shadowFix, surface.ng, n, wi);
+    const float fix = inner || macroFlake ? 1.f : shadowTerminator(surface.shadowFix, surface.ng, n, wi);
 
     if (kFuzz && lobe.kind == LOBE_FABRIC) return evalFabric(lobe, wo, wi, pdf) * fix;
 
@@ -1526,8 +1540,11 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
     return f * jacobian;
 }
 
+#include "NativeGlitterSampling.h"
+
 inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
+    if (kGlitter && lobe.kind == LOBE_GLITTER_MACRO) return sampleGlitterMacro(lobe, wo, u);
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
     if (structured(lobe)) {
@@ -1703,6 +1720,7 @@ inline void prepareFacets(const device Frame& frame, thread Surface& surface, fl
 
 inline float3 sampleWithFacets(thread const Surface& surface, thread const Lobe& lobe, float3 wo, float2 u)
 {
+    if (kGlitter && lobe.kind == LOBE_GLITTER_MICRO) return sampleGlitterMicro(surface.glitter, wo, u);
     if (!kFacets || !(lobe.flags >> kFacetShift)) return sampleBare(lobe, wo, u);
     const uint index = (lobe.flags >> kFacetShift) - 1;
     const float4 pick = surface.facetPicks[index];
@@ -1765,6 +1783,7 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
 {
     const float c = saturate(dot(lobe.normal, wo));
     switch (lobe.kind) {
+    case LOBE_GLITTER_MICRO: return lobe.weight * lobe.under;
     case LOBE_LAMBERT:
     case LOBE_TOON_DIFFUSE:
     case LOBE_OREN:
@@ -1805,7 +1824,7 @@ inline float2 addSpecular(thread Surface& surface, const device Frame& frame, th
                         float roughness, float3 weight, float minRoughness,
                         float3 variance = float3(0.f), float3 smooth = float3(0.f))
 {
-    const bool emit = maxOf(weight) >= kLightEpsilon && surface.count < kMaxLobes;
+    const bool emit = maxOf(weight) >= kLightEpsilon && surface.count < surfaceLobeLimit(surface);
     const bool filteredNormal = kSurfaceExtras && any(variance != float3(0.f));
     if (!emit && !filteredNormal) return float2(max(roughness, minRoughness), 0.f);
     float spread = 0.f;
@@ -2015,7 +2034,7 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
         float3 back, transmission;
         layerFlux(table, basis.toLocal(surface.wo), roughAniso, optical, blend, coated,
                   layerFilm, layerBlend, buriedResponse, back, transmission);
-        if (maxOf(back) > 0.f && surface.count < kMaxLobes) {
+        if (maxOf(back) > 0.f && surface.count < surfaceLobeLimit(surface)) {
             Lobe scatter = {};
             scatter.kind = LOBE_LAMBERT;
             scatter.normal = ctx.normal;
@@ -2027,7 +2046,7 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
         }
         return transmission;
     }
-    if (surface.count < kMaxLobes) {
+    if (surface.count < surfaceLobeLimit(surface)) {
         Lobe lobe = {};
         lobe.kind = LOBE_LAYERS;
         lobe.normal = ctx.normal;
@@ -2139,12 +2158,16 @@ inline void adjustColors(const device Frame& frame, thread const Hit& hit, const
 
 #include "NativeUsdParameters.h"
 
+#include "NativeGlitterSurface.h"
+
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
                          thread const GraphContext& ctx, float3 smooth, float side, bool entering, float minRoughness,
-                         bool diffuseOnly, bool walks, uint flags)
+                         bool diffuseOnly, bool walks, uint flags, bool hifi,
+                         thread GlitterFlake* glitterFlakes)
 {
     surface.count = 0;
+    if (kGlitter) surface.glitterCount = 0;
     surface.emission = evaluate(frame, tiles, material.emission, ctx);
     if (material.flags & MATERIAL_DWA_EMISSION) surface.emission = max(float3(0.f), surface.emission);
     surface.scatter = {};
@@ -2454,6 +2477,19 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         lobe.film = nullptr;
     }
 
+    const uint firstGlitter = surface.count;
+    if (kGlitter && material.glitterIndex && !diffuseOnly) {
+        const float pass = addGlitterSurface(surface, frame, tiles, frame.glitterData[material.glitterIndex - 1],
+                                             ctx, smooth, hifi, coated, glitterFlakes);
+        for (uint i = firstBase; i < firstGlitter; ++i) {
+            if (i != coatLobe) surface.lobes[i].under *= pass;
+        }
+        if (surface.glitterCount && coatLobe < firstGlitter) surface.lobes[coatLobe].under = 1.f;
+        above *= pass;
+        walkUnder *= pass;
+        lobe.under = above;
+    }
+
     lobe.flags = coated | (flags & MATERIAL_BECKMANN ? LOBE_BECKMANN : 0);
     if (kIridescence && material.iridescenceTarget == 1) lobe.flags |= LOBE_IRIDESCENT;
     const float anisotropy = clamp(average(VALUE(anisotropy)), -1.f, 1.f);
@@ -2539,7 +2575,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                     glassBlur = sqrt(sqrt(min(1.f, square(square(glassBlur)) + filtered.y)));
                 }
                 lobe.flags = flags;
-                if (transmitted > kLightEpsilon && surface.count < kMaxLobes) {
+                if (transmitted > kLightEpsilon && surface.count < surfaceLobeLimit(surface)) {
                     Lobe glass = lobe;
                     glass.normal = surface.n;
                     glass.color = saturate((grade ? colors.transmission : VALUE(transmissionColor)));
@@ -2594,7 +2630,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             if (kSurfaceExtras && dielectricFilm) scatter.weight *= filmWalkUnder;
             scatter.color = legacy ? albedo * stays : albedo;
             scatter.distance = distance;
-        } else if (through > 0.f && maxOf(albedo * stays) > 0.f && surface.count < kMaxLobes) {
+        } else if (through > 0.f && maxOf(albedo * stays) > 0.f && surface.count < surfaceLobeLimit(surface)) {
             const float diffuseWidth = AMOUNT(diffuseRoughness);
             lobe.kind = eon ? LOBE_EON : diffuseWidth > 0.f ? LOBE_OREN : LOBE_LAMBERT;
             lobe.color = albedo * stays;
@@ -2621,7 +2657,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             }
             surface.lobes[surface.count++] = lobe;
         }
-        if (kTranslucent && through > 0.f && maxOf(translucent) > 0.f && surface.count < kMaxLobes) {
+        if (kTranslucent && through > 0.f && maxOf(translucent) > 0.f && surface.count < surfaceLobeLimit(surface)) {
             lobe.kind = LOBE_TRANSLUCENT;
             lobe.color = translucent;
             lobe.roughness = 1.f;
@@ -2632,7 +2668,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
 #undef VALUE
 
     if (kFlakes && belowFuzz > firstBase) {
-        for (uint i = belowFuzz; i < surface.count; ++i) surface.lobes[i].under *= fuzzTransmission;
+        for (uint i = belowFuzz; i < surface.count; ++i) {
+            if (!kGlitter || !surface.glitterCount || i < firstGlitter || i >= firstGlitter + surface.glitterCount)
+                surface.lobes[i].under *= fuzzTransmission;
+        }
         surface.scatter.weight *= fuzzTransmission;
     }
     if (kLayered && material.layers >= 0 && all(layerTransmission == 0.f)) surface.count = firstBase;

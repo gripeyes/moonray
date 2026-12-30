@@ -978,6 +978,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     DifferentialHit differential{};
     AutobumpInstance bump;
     Surface surface;
+    GlitterFlake glitterFlakes[kGlitterMaxFlakes];
     surface.shadowFix = frame.shadowFix;
     const device Assignment* assignment;
     const bool exit = path.flags & PATH_EXIT;
@@ -1140,7 +1141,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
         buildSurface(surface, frame, tiles, material, ctx, hit.n, hit.side, hit.entering, path.minRoughness,
-                     onlyDiffuse, walks, flags);
+                     onlyDiffuse, walks, flags, camera || nonMirror == 0, kGlitter ? glitterFlakes : nullptr);
 
         if (camera) {
             path.flags |= PATH_ALPHA;
