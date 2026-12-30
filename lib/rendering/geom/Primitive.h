@@ -117,6 +117,15 @@ protected:
 
 
 
+    // Constant UserData carries one vector for the entire primitive. Never
+    // read past a shorter attribute when constructing vertex motion keys.
+    static scene_rdl2::math::Vec3f motionVectorAt(
+        const shading::PrimitiveAttribute<scene_rdl2::math::Vec3f>& attr, size_t i)
+    {
+        if (attr.size() == 1) return attr[0];
+        return i < attr.size() ? attr[i] : scene_rdl2::math::Vec3f(0.f);
+    }
+
     // Use available positions and velocities to generate Bezier control polygons,
     // replacing vertex buffer with one containing the control points.
     template <class VecType, template <typename, typename> class Traits>
@@ -180,8 +189,8 @@ protected:
             tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
                 for (size_t i = r.begin(); i < r.end(); i++) {
                     VecType p = vertices(i, 0);
-                    VecType v = vel[i];
-                    VecType a = acc[i];
+                    VecType v = motionVectorAt(vel, i);
+                    VecType a = motionVectorAt(acc, i);
                     VecType p0 = p + t0 * v + 0.5f * t0 * t0 * a;
                     VecType p1 = p + t1 * v + 0.5f * t1 * t1 * a;
                     VecType v0 = v + t0 * a;
@@ -239,8 +248,8 @@ protected:
             tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
                 for (size_t i = r.begin(); i < r.end(); i++) {
                     bezierControlPoints(i, 0) = vertices(i, 0);
-                    bezierControlPoints(i, 1) = vertices(i, 0) + oneThirdDt * vel0[i];
-                    bezierControlPoints(i, 2) = vertices(i, 1) - oneThirdDt * vel1[i];
+                    bezierControlPoints(i, 1) = vertices(i, 0) + oneThirdDt * motionVectorAt(vel0, i);
+                    bezierControlPoints(i, 2) = vertices(i, 1) - oneThirdDt * motionVectorAt(vel1, i);
                     bezierControlPoints(i, 3) = vertices(i, 1);
                 }
             });
@@ -251,7 +260,7 @@ protected:
             tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
                 for (size_t i = r.begin(); i < r.end(); i++) {
                     VecType p = vertices(i, 0);
-                    VecType v = vel[i];
+                    VecType v = motionVectorAt(vel, i);
                     bezierControlPoints(i, 0) = p + t0 * v;
                     bezierControlPoints(i, 1) = p + t1 * v;
                 }
@@ -319,8 +328,8 @@ protected:
             tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
                 for (size_t i = r.begin(); i < r.end(); i++) {
                     Vec3fa p = vertices(i, 0);
-                    Vec3fa v = Vec3fa(vel[i], 0.f);
-                    Vec3fa a = Vec3fa(acc[i], 0.f);
+                    Vec3fa v = Vec3fa(motionVectorAt(vel, i), 0.f);
+                    Vec3fa a = Vec3fa(motionVectorAt(acc, i), 0.f);
                     Vec3fa p0 = p + t0 * v + 0.5f * t0 * t0 * a;
                     Vec3fa p1 = p + t1 * v + 0.5f * t1 * t1 * a;
                     Vec3fa v0 = v + t0 * a;
@@ -378,8 +387,8 @@ protected:
             tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
                 for (size_t i = r.begin(); i < r.end(); i++) {
                     bezierControlPoints(i, 0) = vertices(i, 0);
-                    bezierControlPoints(i, 1) = vertices(i, 0) + oneThirdDt * Vec3fa(vel0[i], 0.f);
-                    bezierControlPoints(i, 2) = vertices(i, 1) - oneThirdDt * Vec3fa(vel1[i], 0.f);
+                    bezierControlPoints(i, 1) = vertices(i, 0) + oneThirdDt * Vec3fa(motionVectorAt(vel0, i), 0.f);
+                    bezierControlPoints(i, 2) = vertices(i, 1) - oneThirdDt * Vec3fa(motionVectorAt(vel1, i), 0.f);
                     bezierControlPoints(i, 3) = vertices(i, 1);
                 }
             });
@@ -389,7 +398,7 @@ protected:
             tbb::parallel_for(range, [&](const tbb::blocked_range<size_t> &r) {
                 for (size_t i = r.begin(); i < r.end(); i++) {
                     Vec3fa p = vertices(i, 0);
-                    Vec3fa v = Vec3fa(vel[i], 0.f);
+                    Vec3fa v = Vec3fa(motionVectorAt(vel, i), 0.f);
                     bezierControlPoints(i, 0) = p + t0 * v;
                     bezierControlPoints(i, 1) = p + t1 * v;
                 }

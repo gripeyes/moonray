@@ -288,6 +288,10 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
                 if (frame.walkEntry) {
                     const device WalkEntry& entry = *reinterpret_cast<const device WalkEntry*>(&walk + 1);
                     entryHit.time = path.time;
+                    if (kFeatures & FEATURE_CURVATURE) {
+                        entryHit.dnds = entry.dnds;
+                        entryHit.dndt = entry.dndt;
+                    }
                     entryHit.mesh = entry.mesh;
                     entryHit.corner = entry.corner;
                     entryHit.weights = entry.weights;
