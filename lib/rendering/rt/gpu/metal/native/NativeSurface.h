@@ -27,6 +27,7 @@ constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
 constant bool kIridescence = kFeatures & FEATURE_IRIDESCENCE;
 constant bool kMapRamp = kFeatures & FEATURE_MAP_RAMP;
+constant bool kToon = (kExtraFeatures & (1u << 11)) != 0;
 
 // ---- images
 
@@ -856,7 +857,7 @@ enum LobeKind : uint
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
     LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR,
-    LOBE_LAMBERT, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
+    LOBE_LAMBERT, LOBE_TOON_DIFFUSE, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
     LOBE_LAYERS                         // what comes out of the physical layers
 };
 
@@ -898,6 +899,7 @@ struct Lobe
     const device float* film;   // measured or filmed reflection, or null
     float filmBlend;           // interpolation to the next thickness slice
     uint lightSet;
+    uint toonIndex;
 
     bool diffuse() const thread { return kind >= LOBE_LAMBERT; }
     bool transmits() const thread
@@ -1049,6 +1051,8 @@ inline float shadowTerminator(uint mode, float3 ng, float3 n, float3 wi)
     default: return 1.f;
     }
 }
+
+#include "NativeToon.h"
 
 // Bends a normal so that the mirror direction stays above the surface
 inline float3 adaptNormal(float3 n, float3 ng, float3 wo)
@@ -1220,6 +1224,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
+    if (kToon && lobe.kind == LOBE_TOON_DIFFUSE) return evalToonDiffuse(frame, surface, lobe, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
@@ -1527,7 +1532,8 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         return dot(n, wi) > 1e-6f ? wi : float3(0.f);
     }
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return reflect(-wo, n);
-    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_OREN || lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
+    if (lobe.kind == LOBE_LAMBERT || (kToon && lobe.kind == LOBE_TOON_DIFFUSE) || lobe.kind == LOBE_OREN ||
+        lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
         const float2 p = toDisk(u);
         const float z = sqrt(max(0.f, 1.f - dot(p, p)));
         return basis.toGlobal(float3(p, lobe.kind == LOBE_TRANSLUCENT ? -z : z));
@@ -1734,6 +1740,7 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
     const float c = saturate(dot(lobe.normal, wo));
     switch (lobe.kind) {
     case LOBE_LAMBERT:
+    case LOBE_TOON_DIFFUSE:
     case LOBE_OREN:
     case LOBE_EON:
     case LOBE_POROUS:
@@ -2559,7 +2566,12 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.kind = eon ? LOBE_EON : diffuseWidth > 0.f ? LOBE_OREN : LOBE_LAMBERT;
             lobe.color = albedo * stays;
             lobe.roughness = lobe.kind == LOBE_LAMBERT ? 1.f : diffuseWidth;
-            if (polished) {
+            if (kToon && material.toonIndex) {
+                lobe.kind = LOBE_TOON_DIFFUSE;
+                lobe.normal = smooth;
+                lobe.roughness = 1.f;
+                lobe.toonIndex = material.toonIndex;
+            } else if (polished) {
                 lobe.kind = LOBE_PIGMENT;
                 lobe.ratio = material.coatIor;
                 lobe.reflected = coat;
@@ -2624,7 +2636,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
         l.pick = 0.f;
         if (maxOf(l.under) <= 0.f) continue;
-        if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;
+        if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TOON_DIFFUSE && l.kind != LOBE_TRANSLUCENT &&
+            dot(l.normal, surface.wo) <= 0.f) continue;
         float3 strength;
         if (kCoat && (l.flags & LOBE_COATED)) {
             strength = lobeAlbedo(l, surface.coat.ratio == 1.f ? surface.wo : surface.coat.wo) * surface.coat.through;

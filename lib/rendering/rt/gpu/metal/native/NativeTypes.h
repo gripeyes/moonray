@@ -238,8 +238,15 @@ enum FabricFlags
     FABRIC_INDEPENDENT_WEFT = 1 << 2
 };
 
+struct ToonData
+{
+    uint rampOffset, rampCount, version;
+    float inputScale;
+};
+
 struct Material
 {
+    uint toonIndex; // one-based, zero for conventional diffuse
     uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
@@ -547,6 +554,8 @@ struct Layer
 
 struct Frame
 {
+    NATIVE_PTR(ToonData) toonData;
+    uint toonCount;
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
     // Camera. The direction is through + right * px + up * py
     NativeVec3 eye;       float lensRadius;

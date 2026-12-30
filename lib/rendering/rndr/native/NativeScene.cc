@@ -134,6 +134,8 @@ private:
     const rdl2::SceneClass& mClass;
 };
 
+#include "NativeToon.h"
+
 namespace {
 
 int
@@ -1744,7 +1746,7 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
     bool caustics = false;
     for (int id : children) {
         const auto& c = mMaterials[id];
-        if (c.adjustment || c.correction || c.backMaterial || c.layers >= 0 || c.metalFilm >= 0 ||
+        if (c.toonIndex || c.adjustment || c.correction || c.backMaterial || c.layers >= 0 || c.metalFilm >= 0 ||
             c.filmTarget || c.iridescenceTarget || c.abbeNumber || c.fabric || used(c.fuzz) || used(c.translucency) ||
             (c.flags & (MATERIAL_WALK | MATERIAL_FACETS | MATERIAL_COAT_DARKEN | MATERIAL_DIRECTIONAL_NORMAL |
                         MATERIAL_PIGMENT | MATERIAL_COAT_RETURNS | MATERIAL_COAT_ROUGHEN)))
@@ -1866,10 +1868,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto adjusted = mMaterials[source];
-        if (adjusted.backMaterial || adjusted.adjustment || adjusted.fabric || adjusted.layers >= 0 ||
+        if (adjusted.toonIndex || adjusted.backMaterial || adjusted.adjustment || adjusted.fabric || adjusted.layers >= 0 ||
             adjusted.metalFilm >= 0 || adjusted.dielectricFilm >= 0 || adjusted.conductorFilm >= 0 ||
             (adjusted.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
-            refuse("DwaAdjust with sides, nested adjustments, fabric, physical layers, film, SSS or coat darkening");
+            refuse("DwaAdjust with Toon, sides, nested adjustments, fabric, physical layers, film, SSS or coat darkening");
             return -1;
         }
         const int thin = read.get<rdl2::Int>("thin_geometry", 0);
@@ -1930,10 +1932,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto corrected = mMaterials[source];
-        if (corrected.backMaterial || corrected.fabric || corrected.layers >= 0 || corrected.irisCount ||
+        if (corrected.toonIndex || corrected.backMaterial || corrected.fabric || corrected.layers >= 0 || corrected.irisCount ||
             corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
             (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
-            refuse("DwaColorCorrect with sides, fabric, physical layers, film, iridescence ramp, SSS or coat darkening");
+            refuse("DwaColorCorrect with Toon, sides, fabric, physical layers, film, iridescence ramp, SSS or coat darkening");
             return -1;
         }
         if (!read.get<rdl2::Bool>("on", true)) return index = source;
@@ -2041,6 +2043,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
     }
 
     const bool dwaBase = type == "DwaBaseMaterial";
+    const bool dwaToon = type == "DwaToonMaterial";
     const bool dwaSkin = type == "DwaSkinMaterial";
     const bool dwaFabric = type == "DwaFabricMaterial";
     const bool dwaVelvet = type == "DwaVelvetMaterial_v2";
@@ -2102,7 +2105,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
-    } else if (dwaBase || dwaSkin || dwaVelvet || dwaFabric || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
+    } else if (dwaBase || dwaSkin || dwaVelvet || dwaFabric || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive || dwaToon) {
         // The CPU DwaBase models supply unit conductor and transmission
         // weights for DwaMetal and DwaRefractive, respectively.
         const bool showSpecular = !dwaEmissive && !dwaVelvet && !dwaFabric && read.get<rdl2::Bool>("show_specular", true);
@@ -2117,11 +2120,30 @@ NativeScene::addMaterial(const rdl2::Material* object)
         // or metal. Suppressing caustics must not resurrect white diffuse.
         const bool allGlass = showTransmission && !read.binding("transmission") &&
                               isOne(read.get<rdl2::Float>("transmission", 0.f));
-        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet || dwaFabric) &&
+        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet || dwaFabric || dwaToon) &&
                                  !allMetal && !allGlass && read.get<rdl2::Bool>("show_diffuse", true);
         const bool fabricReflectsDiffuse = !dwaFabric ||
             !isZero(read.get<rdl2::Float>("fabric_diffuse_scattering", .2f));
         m.albedo = showDiffuse && fabricReflectsDiffuse ? read.color("albedo", sWhite) : off;
+        if (dwaToon) {
+            // Gate the ramp-only material until the Toon specular, Oren-Nayar
+            // flattening, spherical illumination and subsurface paths are ported.
+            for (const char* attribute : {"prevent_light_culling", "extend_ramp", "show_clearcoat",
+                                         "show_fuzz", "show_glitter", "show_iridescence",
+                                         "transmission", "translucency", "scattering_radius",
+                                         "physical_layers", "microfacet_normals", "input_normal"}) {
+                read.requireOff(attribute, attribute);
+            }
+            const int model = read.get<rdl2::Int>("diffuse_model", 0);
+            native::ToonData toon{};
+            if (showSpecular || metallic != 0.f || read.binding("metallic") || !showDiffuse ||
+                (model != 1 && model != 2) || !readToonRamp(read, model, mCurves, toon)) {
+                refuse("DwaToonMaterial needs unbound diffuse ramp controls and disabled specular");
+                return -1;
+            }
+            mToonData.push_back(toon);
+            m.toonIndex = mToonData.size();
+        }
         m.diffuseRoughness = read.scalar("diffuse_roughness", 0.f);
         m.specular = showSpecular ? read.scalar("specular", 1.f) : off;
         m.roughness = read.scalar("roughness", .5f);
