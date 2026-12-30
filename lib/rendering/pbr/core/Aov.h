@@ -480,7 +480,7 @@ public:
               AovSchemaId lpeSchemaId, int lpeLabelId, bool subsurface,
               bool allowSecondaryRays);
 
-        enum class Property { ALBEDO, COLOR, EMISSION, MATTE, NORMAL, RADIUS, ROUGHNESS, OTHER };
+        enum class Property { Albedo, Color, Emission, Matte, Normal, Radius, Roughness, Other };
         Property property() const;
 
         std::string      mName;

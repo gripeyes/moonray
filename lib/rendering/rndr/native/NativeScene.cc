@@ -2890,15 +2890,15 @@ NativeScene::addLayers(const FrameState& fs)
             using Lobe = shading::BsdfLobe;
             const auto property = material->property();
             const int flags = material->mLobeFlags;
-            if (property == Property::EMISSION) {
+            if (property == Property::Emission) {
                 layer.source = native::LAYER_EMISSION;
-            } else if (property == Property::RADIUS) {
+            } else if (property == Property::Radius) {
                 layer.source = native::LAYER_SS_RADIUS;
             } else if (material->mSubsurface && flags == Lobe::NONE) {
                 switch (property) {
-                case Property::COLOR: layer.source = native::LAYER_SS_COLOR; break;
-                case Property::NORMAL: layer.source = native::LAYER_SS_NORMAL; break;
-                case Property::MATTE: layer.source = native::LAYER_SS_MATTE; break;
+                case Property::Color: layer.source = native::LAYER_SS_COLOR; break;
+                case Property::Normal: layer.source = native::LAYER_SS_NORMAL; break;
+                case Property::Matte: layer.source = native::LAYER_SS_MATTE; break;
                 default: return refuse("unsupported subsurface material output");
                 }
             } else {
@@ -2908,11 +2908,11 @@ NativeScene::addLayers(const FrameState& fs)
                     return refuse("unsupported material output selector");
                 }
                 switch (property) {
-                case Property::ALBEDO: layer.source = native::LAYER_ALBEDO; break;
-                case Property::COLOR: layer.source = native::LAYER_LOBE_COLOR; break;
-                case Property::MATTE: layer.source = native::LAYER_LOBE_MATTE; break;
-                case Property::NORMAL: layer.source = native::LAYER_LOBE_NORMAL; break;
-                case Property::ROUGHNESS:
+                case Property::Albedo: layer.source = native::LAYER_ALBEDO; break;
+                case Property::Color: layer.source = native::LAYER_LOBE_COLOR; break;
+                case Property::Matte: layer.source = native::LAYER_LOBE_MATTE; break;
+                case Property::Normal: layer.source = native::LAYER_LOBE_NORMAL; break;
+                case Property::Roughness:
                     if (category == Lobe::DIFFUSE) return refuse("diffuse roughness material output");
                     layer.source = native::LAYER_LOBE_ROUGHNESS;
                     break;

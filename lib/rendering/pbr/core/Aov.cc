@@ -2848,14 +2848,14 @@ MaterialAovs::getEntry(int id) const
 MaterialAovs::Entry::Property
 MaterialAovs::Entry::property() const
 {
-    if (mComputeFn == computeAlbedo) return Property::ALBEDO;
-    if (mComputeFn == computeColor) return Property::COLOR;
-    if (mComputeFn == computeEmission) return Property::EMISSION;
-    if (mComputeFn == computeMatte) return Property::MATTE;
-    if (mComputeFn == computeNormal) return Property::NORMAL;
-    if (mComputeFn == computeRadius) return Property::RADIUS;
-    if (mComputeFn == computeRoughness) return Property::ROUGHNESS;
-    return Property::OTHER;
+    if (mComputeFn == computeAlbedo) return Property::Albedo;
+    if (mComputeFn == computeColor) return Property::Color;
+    if (mComputeFn == computeEmission) return Property::Emission;
+    if (mComputeFn == computeMatte) return Property::Matte;
+    if (mComputeFn == computeNormal) return Property::Normal;
+    if (mComputeFn == computeRadius) return Property::Radius;
+    if (mComputeFn == computeRoughness) return Property::Roughness;
+    return Property::Other;
 }
 
 int
