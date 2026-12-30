@@ -194,6 +194,34 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
     const float3 a = results[op.colorA];
     const float3 b = results[op.colorB];
     switch (op.operation) {
+    case MAP_MULTI_CHANNEL: {
+        // Moonshine categorizes by squared rejection from seven RGB axes.
+        // Ties use the first axis within the ISPC equality tolerance.
+        const float3 c = saturate(a);
+        const float white = (c.x + c.y + c.z) / 3.f;
+        const float3 pair = (c.yzx + c.zxy) * .5f;
+        const float3 primary = c.yzx * c.yzx + c.zxy * c.zxy;
+        const float3 u = c.yzx - pair, v = c.zxy - pair;
+        const float3 secondary = c * c + u * u + v * v;
+        const float3 delta = c - white;
+        const float d[7] = {primary.x, primary.y, primary.z, secondary.x, secondary.y, secondary.z, dot(delta, delta)};
+        float first = 1.f, second = 1.f;
+        for (int i = 0; i < 7; ++i) {
+            second = min(second, max(first, d[i]));
+            first = min(first, d[i]);
+        }
+        if (first + second <= 1.e-6f) return float3(0.f);
+        for (int i = 0; i < 7; ++i) {
+            if (abs(first - d[i]) > 1.e-6f) continue;
+            if (i != op.lowerInput) break;
+            const float projected = i < 3 ? c[i] : i < 6 ? pair[i - 3] : white;
+            const float weight = second / (first + second);
+            const float result = weight * projected;
+            if (1.f - result <= saturate(b.x)) return float3(result);
+            break;
+        }
+        return float3(0.f);
+    }
     case MAP_MX_CONSTANT:
     case MAP_PASS: return a;
     case MAP_MX_CONTRAST: return (a - b) * max(0.f, results[op.amountInput]) + b;

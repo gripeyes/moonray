@@ -376,7 +376,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
-        type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
+        type != "MultiChannelToFloatMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
     const auto known = mMapPrograms.find(map);
@@ -510,6 +510,13 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             if (op.colorA < 0) return -1;
             op.colorB = child("input_2", "scale_2");
             if (op.colorB < 0) return -1;
+        } else if (type == "MultiChannelToFloatMap") {
+            MaterialReader read(*this, map);
+            op.operation = native::MAP_MULTI_CHANNEL;
+            op.lowerInput = read.get<rdl2::Int>("mode", 0);
+            op.colorA = addMapOperand(read, "input", depth + 1, program);
+            op.colorB = addMapOperand(read, "tolerance", depth + 1, program);
+            if (op.colorA < 0 || op.colorB < 0) return -1;
         } else if (type == "AttributeMap") {
             MaterialReader read(*this, map);
             const int field = read.get<rdl2::Int>("map_type", 0);
