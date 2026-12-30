@@ -380,6 +380,8 @@ struct Hit
     float3 position, ng, n, dpds, dpdt, wo, motion;
     float3 dnds, dndt;
     float2 st, footprint;
+    float2 signedDx = 0.f, signedDy = 0.f;
+    bool polygon = false;
     float distance;
     float time;
     float edgeDistance2;
@@ -440,6 +442,7 @@ struct GraphContext {
     float2 signedDx, signedDy;
 };
 
+#include "NativeToonMap.h"
 #include "NativeMapNoise.h"
 #include "NativeMapTriplanar.h"
 
@@ -617,6 +620,11 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             value *= results[(cell.x < .5f) == (cell.y < .5f) ? op.colorA : op.colorB];
         } else if (kMapNoise && op.operation == MAP_NOISE) {
             value *= evaluateMapNoise(frame, op, ctx, results);
+        } else if (kGlitter && op.operation == MAP_TOON_FEATURE) {
+            value *= toonMapFeature(op, ctx, results);
+        } else if (kGlitter && op.operation == MAP_TOON_COLOR) {
+            const float feature = results[op.amountInput].x;
+            value *= results[feature == 1.f ? op.colorA : feature == 2.f ? op.colorB : op.lowerInput];
         } else if (kMapRamp && op.operation == MAP_RAMP) {
             value *= evaluateMapRamp(frame, op, ctx, results);
         } else if (op.operation == MAP_BLEND) {

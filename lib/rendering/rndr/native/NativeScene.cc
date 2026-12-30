@@ -135,6 +135,7 @@ private:
 };
 
 #include "NativeToon.h"
+#include "NativeToonMap.h"
 
 namespace {
 
@@ -252,6 +253,8 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_LEAF:
     case MAP_STATE: return;
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
+    case MAP_TOON_FEATURE: visit(op.lowerInput); visit(op.upperInput); break;
+    case MAP_TOON_COLOR: visit(op.lowerInput); visit(op.amountInput); break;
     case MAP_TRIPLANAR:
         if (op.lowerInput == TRIPLANAR_EXPLICIT) {
             visit(op.colorA);
@@ -385,7 +388,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
-        type != "MultiChannelToFloatMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
+        type != "MultiChannelToFloatMap" && type != "ToonMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
     const auto known = mMapPrograms.find(map);
@@ -458,6 +461,13 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
+        if (type == "ToonMap") {
+            refuse(type); // Phase 1 gate pending CPU comparisons.
+            const MaterialReader read(*this, map);
+            return addNativeToonMap(read, op, [&](const char* name) {
+                return addMapOperand(read, name, depth + 1, program);
+            }, [&](native::MapInstruction instruction) { return appendMapInstruction(program, instruction); });
+        }
         if (type == "SwitchDisplacement") {
             MaterialReader d(*this, map);
             const auto child = [&](int slot) {
@@ -3384,6 +3394,9 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = mToonData.empty() ? 0u : native::EXTRA_TOON;
+    if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {
+            return op.operation == native::MAP_TOON_FEATURE;
+        })) extra |= native::EXTRA_GLITTER;
     for (const auto& material : mMaterials) {
         if (!material.backMaterial && (material.usdIor.texture != -1 || material.usdMappedOpacityThreshold)) {
             extra |= native::EXTRA_USD_MAPPED_PARAMETERS;

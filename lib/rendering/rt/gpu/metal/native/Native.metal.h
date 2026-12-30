@@ -28,7 +28,7 @@ constant uint kMirrorRay = 1u << 6;
 
 inline GraphContext graphContext(thread const Hit& hit)
 {
-    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit, 0.f, 0.f};
+    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit, hit.signedDx, hit.signedDy};
 }
 
 struct AutobumpInstance
@@ -337,6 +337,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
     hit.mesh = leaf;
     hit.corner = mesh.firstCorner + first;
+    hit.polygon = true;
 
     const float3 a = meshVertex(record, index[0], time);
     const float3 ab = meshVertex(record, index[1], time) - a, ac = meshVertex(record, index[2], time) - a;
@@ -793,6 +794,25 @@ inline void primaryDifferential(const device Frame& frame, thread const Hit& hit
 
 #include "NativeSignedDifferentials.h"
 
+inline DifferentialHit transferPathDifferentials(const device Frame& frame, thread Hit& hit,
+                                                 const device SignedRayDifferentials& signedRay,
+                                                 bool camera, float time)
+{
+    SignedRayDifferentials ray;
+    if (camera) {
+        float3 px, py, dx, dy;
+        primaryDifferential(frame, hit, time, false, px, dx);
+        primaryDifferential(frame, hit, time, true, py, dy);
+        ray = {px, py, dx, dy, 1};
+    } else {
+        ray = signedRay;
+    }
+    const DifferentialHit result = transferDifferentials(hit, ray, frame.differentialScale);
+    hit.signedDx = result.stx;
+    hit.signedDy = result.sty;
+    return result;
+}
+
 inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
 {
     float3 delta, aux;
@@ -995,6 +1015,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
         bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
                                  indirectOrigin, direction, farthest, hit, &bump);
+        if (kGlitter && found) differential = transferPathDifferentials(frame, hit, *signedRay, camera, path.time);
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
         for (uint i = 0; found && frame.maxPresence; ++i) {
@@ -1008,6 +1029,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             found = i < frame.maxPresence && next < farthest &&
                     findSurface(frame, tracer, records, mask, next, path.width, path.spread,
                                 indirectOrigin, direction, farthest, hit, &bump);
+            if (kGlitter && found) differential = transferPathDifferentials(frame, hit, *signedRay, camera, path.time);
         }
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
@@ -1091,21 +1113,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         surface.normalLength = 1.f;
         float unused;
         const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
-        GraphContext ctx = graphContext(hit);
-        if (kGlitter) {
-            SignedRayDifferentials ray;
-            if (camera) {
-                float3 px, py, dx, dy;
-                primaryDifferential(frame, hit, path.time, false, px, dx);
-                primaryDifferential(frame, hit, path.time, true, py, dy);
-                ray = {px, py, dx, dy, 1};
-            } else {
-                ray = *signedRay;
-            }
-            differential = transferDifferentials(hit, ray, frame.differentialScale);
-            ctx.signedDx = differential.stx;
-            ctx.signedDy = differential.sty;
-        }
+        const GraphContext ctx = graphContext(hit);
         const bool mappedNormal = material.mappedNormalDials & MATERIAL_NORMAL_MAP;
         surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, mappedNormal,
                                              material.normal.value.x);
