@@ -175,7 +175,8 @@ enum ExtraFeatures : uint
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_PORTAL_LIGHT = 1u << 21,
     EXTRA_MESH_LIGHT_TREE = 1u << 22,
-    EXTRA_DEEP_LIGHT_FILTERS = 1u << 23
+    EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
+    EXTRA_SHADOW_FALLOFF = 1u << 24
 };
 
 enum MaterialFlags

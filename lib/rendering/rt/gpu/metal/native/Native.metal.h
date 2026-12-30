@@ -14,6 +14,7 @@
 #include "NativeMath.h"
 #include "NativeSurface.h"
 #include "NativeLight.h"
+#include "NativeShadowFalloff.metal.h"
 
 namespace moonray {
 namespace native {
@@ -520,6 +521,8 @@ inline float unshadowed(const device Frame& frame, const device Tile* tiles, con
 // What gets past an occluder, by the clear radius and shadow colour
 inline float3 shadowScale(const device Light& light, float distance)
 {
+    if ((kExtraFeatures & EXTRA_SHADOW_FALLOFF) && light.shadowCurve > 3)
+        return unknownShadowFalloff(light, distance);
     const float t = light.maxShadowDistance > light.minShadowDistance
         ? saturate((distance - light.minShadowDistance) / (light.maxShadowDistance - light.minShadowDistance))
         : (distance > light.minShadowDistance ? 1.f : 0.f);

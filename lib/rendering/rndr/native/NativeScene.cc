@@ -3338,6 +3338,8 @@ NativeScene::extraFeatures() const
     for (const auto& light : mLights) {
         if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
         if (light.flags & native::LIGHT_MESH_TREE) extra |= native::EXTRA_MESH_LIGHT_TREE;
+        if (light.shadowCurve > 3 && light.maxShadowDistance > light.minShadowDistance)
+            extra |= native::EXTRA_SHADOW_FALLOFF;
     }
     return extra;
 }
