@@ -5,7 +5,7 @@
 
 // Included inside moonray::native. CPU Glitter::createLobes builds up to
 // four discrete reflectors followed by stochastic and dense reflectors.
-constexpr uint kGlitterMacroCount = 4;
+constant constexpr uint kGlitterMacroCount = 4;
 
 struct GlitterMacroLobe
 {

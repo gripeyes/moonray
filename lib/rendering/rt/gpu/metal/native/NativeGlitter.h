@@ -7,10 +7,12 @@
 // the macroflake, stochastic microflake and dense microfacet BSDF lobes.
 // Included inside moonray::native after NativeMath.h.
 
-constexpr uint kGlitterTableSize = 16384;
-constexpr uint kGlitterStyleTableSize = 10000;
-constexpr uint kGlitterMaxFlakes = 1500;
-constexpr float kGlitterEpsilon = 1.e-6f;
+enum : uint {
+    kGlitterTableSize = 16384,
+    kGlitterStyleTableSize = 10000,
+    kGlitterMaxFlakes = 1500
+};
+constant constexpr float kGlitterEpsilon = 1.e-6f;
 
 struct GlitterDeformation
 {
