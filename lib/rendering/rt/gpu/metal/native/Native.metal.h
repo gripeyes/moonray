@@ -29,10 +29,17 @@ inline GraphContext graphContext(thread const Hit& hit)
     return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit};
 }
 
+struct AutobumpInstance
+{
+    float3x3 localToRender;
+    float width;
+};
+
 // Mesh::computeAutobumpNormal samples three points on the undisplaced
 // triangle. Use the native ray footprint for the fade to tessellated detail.
 inline void autobump(const device Frame& frame, const device Tile* tiles,
-                     const device HitGroupData* records, const device Assignment& a, thread Hit& hit)
+                     const device HitGroupData* records, const device Assignment& a,
+                     thread const AutobumpInstance& instance, thread Hit& hit)
 {
     const device Mesh& mesh = frame.meshes[hit.mesh];
     if (!mesh.bumpStart) return;
@@ -53,7 +60,8 @@ inline void autobump(const device Frame& frame, const device Tile* tiles,
     }
     const float3 e1 = p[1] - p[0], e2 = p[2] - p[0];
     const float size = sqrt(length(cross(e1, e2)));
-    const float width = sqrt(hit.footprint.x * hit.footprint.y * length(hit.dpds) * length(hit.dpdt));
+    const float width = mesh.bumpReference ? instance.width :
+        sqrt(hit.footprint.x * hit.footprint.y * length(hit.dpds) * length(hit.dpdt));
     if (!(width < size)) return;
     const float stepSize = max(width, 1.e-4f * size);
     float2 d = min(float2(.5f), stepSize / float2(length(e1), length(e2)));
@@ -65,20 +73,48 @@ inline void autobump(const device Frame& frame, const device Tile* tiles,
     sample.dpds = abs(det) > 1.e-20f ? (e1 * t.y - e2 * s.y) / det : basisAround(smooth).x;
     sample.dpdt = abs(det) > 1.e-20f ? (e2 * s.x - e1 * t.x) / det : cross(smooth, sample.dpds);
     sample.footprint = max(abs(d.x * s), abs(d.y * t));
+    InstanceTransform worldToRender, renderToWorld;
+    if (mesh.bumpReference) {
+        // MeshDisplacement evaluates the reference in render space before placement.
+        for (uint c = 0; c < 12; ++c) {
+            worldToRender.rows[c] = frame.worldToRender[c];
+            renderToWorld.rows[c] = frame.cameraToWorld[c];
+        }
+        sample.dpds = transformVector(worldToRender, sample.dpds);
+        sample.dpdt = transformVector(worldToRender, sample.dpdt);
+        sample.overrideCount = 0;
+        sample.wo = 0.f;
+    }
     float3 offset[3];
     for (uint j = 0; j < 3; ++j) {
         const float3 w = hit.weights + (j == 0 ? float3(0.f) : j == 1 ? float3(-d.x, d.x, 0.f) : float3(-d.y, 0.f, d.y));
         sample.weights = w;
         sample.position = p[0] + w.y * e1 + w.z * e2;
         sample.st = st[0] + w.y * s + w.z * t;
-        sample.ng = sample.n = normalize(w.x * n[0] + w.y * n[1] + w.z * n[2]);
+        sample.n = normalize(w.x * n[0] + w.y * n[1] + w.z * n[2]);
+        if (mesh.bumpReference) {
+            sample.position = transformPoint(worldToRender, sample.position);
+            sample.n = normalize(transformNormal(worldToRender, sample.n));
+        }
+        sample.ng = sample.n;
         const GraphContext ctx = graphContext(sample);
         offset[j] = evaluate(frame, tiles, a.displacement, ctx);
+        if (mesh.bumpReference) offset[j] = transformVector(renderToWorld, offset[j]);
     }
     const float3 x = e1 - dot(e1, smooth) * smooth + (offset[1] - offset[0]) / d.x;
     const float3 y = e2 - dot(e2, smooth) * smooth + (offset[2] - offset[0]) / d.y;
-    float3 bumped = normalize(cross(x, y));
-    if (dot(cross(hit.dpds, hit.dpdt) * sign(det), hit.ng) < 0.f) bumped = -bumped;
+    float3 bumped = cross(x, y);
+    if (mesh.bumpReference) {
+        const float3 a = instance.localToRender[0], b = instance.localToRender[1], c = instance.localToRender[2];
+        const float3 cof0 = cross(b, c);
+        bumped = cof0 * bumped.x + cross(c, a) * bumped.y + cross(a, b) * bumped.z;
+        // Cofactors include the determinant sign. Match finishHit before facing the ray.
+        if (dot(a, cof0) < 0.f) bumped = -bumped;
+        if (!hit.entering) bumped = -bumped;
+    } else if (dot(cross(hit.dpds, hit.dpdt) * sign(det), hit.ng) < 0.f) {
+        bumped = -bumped;
+    }
+    bumped = normalize(bumped);
     const float3 result = normalize(mix(hit.n, bumped, min(1.f, 2.f * (1.f - width / size))));
     if (all(isfinite(result))) hit.n = result;
 }
@@ -129,8 +165,20 @@ inline InstanceTransform instanceAt(const device Frame& frame, uint index, float
 template <typename Found>
 inline void finishHit(const device Frame& frame, thread const Found& found, const device HitGroupData& record,
                       float time, float startWidth, float spread, float3 direction,
-                      float3 dpds, float3 dpdt, thread Hit& hit)
+                      float3 dpds, float3 dpdt, thread Hit& hit,
+                      thread AutobumpInstance* bump = nullptr)
 {
+    float3 localDs, localDt;
+    if (bump) {
+        bump->localToRender = float3x3(1.f);
+        localDs = dpds;
+        localDt = dpdt;
+        if (length_squared(localDs) == 0.f || length_squared(localDt) == 0.f) {
+            const Basis basis = basisAround(normalize(hit.ng));
+            localDs = basis.x;
+            localDt = basis.y;
+        }
+    }
     hit.shadowEpsilon = -1.f;
     hit.overrideCount = 0;
     for (int level = int(found.instance_count) - 2; level >= 0; --level) {
@@ -148,6 +196,11 @@ inline void finishHit(const device Frame& frame, thread const Found& found, cons
         }
         dpds = transformVector(m, dpds);
         dpdt = transformVector(m, dpdt);
+        if (bump) {
+            for (uint c = 0; c < 3; ++c) {
+                bump->localToRender[c] = transformVector(m, bump->localToRender[c]);
+            }
+        }
     }
     hit.ng = normalize(hit.ng);
     hit.dpds = dpds;
@@ -165,6 +218,13 @@ inline void finishHit(const device Frame& frame, thread const Found& found, cons
     const float width = frame.textureScale *
         (startWidth + spread * hit.distance * (startWidth == 0.f ? frame.primaryTextureScale : 1.f));
     hit.footprint = width / sqrt(max(float2(length_squared(dpds), length_squared(dpdt)), 1e-20f));
+    if (bump) {
+        // Native ray cones supply a render-space width. Measure it along both
+        // surface directions in the space of the undisplaced triangle.
+        const float scaleS = length(localDs) / length(bump->localToRender * localDs);
+        const float scaleT = length(localDt) / length(bump->localToRender * localDt);
+        bump->width = width * sqrt(scaleS * scaleT);
+    }
 }
 
 inline float3 analyticNormal(const device MetalGPUXform& inverse, float3 n)
@@ -262,7 +322,8 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
 // What a ray hit, from its raw intersection
 template <typename Found>
 inline void describe(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
-                     float time, float startWidth, float spread, float3 direction, thread Hit& hit)
+                     float time, float startWidth, float spread, float3 direction, thread Hit& hit,
+                     thread AutobumpInstance* bump = nullptr)
 {
     const uint leaf = found.user_instance_id[found.instance_count - 1];
     const device HitGroupData& record = records[leaf];
@@ -336,7 +397,8 @@ inline void describe(const device Frame& frame, thread const Found& found, const
         hit.dnds = abs(area) > 1e-20f ? (a * sc.y - b * sb.y) / area : float3(0.f);
         hit.dndt = abs(area) > 1e-20f ? (b * sb.x - a * sc.x) / area : float3(0.f);
     }
-    finishHit(frame, found, record, time, startWidth, spread, direction, dpds, dpdt, hit);
+    finishHit(frame, found, record, time, startWidth, spread, direction, dpds, dpdt, hit,
+              (kFeatures & FEATURE_AUTOBUMP) && mesh.bumpReference ? bump : nullptr);
 }
 
 // False when the path has to end: nothing hit, or something this renderer
@@ -344,7 +406,8 @@ inline void describe(const device Frame& frame, thread const Found& found, const
 template <typename Trace>
 inline bool findSurface(const device Frame& frame, thread const Trace& tracer, const device HitGroupData* records,
                         uint mask, float nearest, float startWidth, float spread,
-                        float3 origin, float3 direction, float farthest, thread Hit& hit)
+                        float3 origin, float3 direction, float farthest, thread Hit& hit,
+                        thread AutobumpInstance* bump = nullptr)
 {
     PerRayData prd = {};
     prd.regular = true;
@@ -357,7 +420,7 @@ inline bool findSurface(const device Frame& frame, thread const Trace& tracer, c
         return describeAnalytic(frame, found, records, prd, tracer.time, startWidth, spread, origin, direction, hit);
     }
     if (found.type != intersection_type::triangle) return false;
-    describe(frame, found, records, tracer.time, startWidth, spread, direction, hit);
+    describe(frame, found, records, tracer.time, startWidth, spread, direction, hit, bump);
     return true;
 }
 
@@ -865,6 +928,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const uint mask = rayMask(path.flags);
 
     Hit hit;
+    AutobumpInstance bump;
     Surface surface;
     surface.shadowFix = frame.shadowFix;
     const device Assignment* assignment;
@@ -906,7 +970,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool legacyBounce = kLegacyWalk && (path.flags & PATH_LEGACY_BOUNCE);
         const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
         bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
-                                 indirectOrigin, direction, farthest, hit);
+                                 indirectOrigin, direction, farthest, hit, &bump);
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
         for (uint i = 0; found && frame.maxPresence; ++i) {
@@ -919,7 +983,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float next = hit.distance * (1.f + 1e-5f) + 1e-6f;
             found = i < frame.maxPresence && next < farthest &&
                     findSurface(frame, tracer, records, mask, next, path.width, path.spread,
-                                indirectOrigin, direction, farthest, hit);
+                                indirectOrigin, direction, farthest, hit, &bump);
         }
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
@@ -991,7 +1055,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const device Material& material = frame.materials[materialAt(frame, assignment->material, hit.entering)];
         const uint flags = sided ? (material.flags & ~uint(kSidedUniformFlags)) | assigned.flags : material.flags;
         if ((kFeatures & FEATURE_AUTOBUMP) && assignment->displacement.texture < -1) {
-            autobump(frame, tiles, records, *assignment, hit);
+            autobump(frame, tiles, records, *assignment, bump, hit);
         }
         surface.position = hit.position;
         surface.ng = hit.ng;

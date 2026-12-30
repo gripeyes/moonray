@@ -2884,6 +2884,7 @@ NativeScene::addCamera(const FrameState& fs)
     mFrame.nearPlane = camera.getNear();
     mFrame.farPlane = camera.getFar();
     toRows(toFloat(fs.mScene->getRender2World()), mFrame.cameraToWorld);
+    toRows(toFloat(fs.mScene->getWorld2Render()), mFrame.worldToRender);
 
     if (dynamic_cast<const pbr::BoxPixelFilter*>(fs.mPixelFilter)) mFrame.filterType = 0;
     else if (dynamic_cast<const pbr::CubicBSplinePixelFilter*>(fs.mPixelFilter)) mFrame.filterType = 1;
@@ -3109,8 +3110,8 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         }
         if (user->mPrimitive->hasAutobump()) {
             const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
-            if (!source || source->getIsReference() || source->autobumpKeyCount() > 2) {
-                refuse("instanced or multi-segment autobump");
+            if (!source || source->autobumpKeyCount() > 2) {
+                refuse("multi-segment or non-mesh autobump");
                 return false;
             }
             const size_t count = source->autobumpVertexCount(), keys = source->autobumpKeyCount();
@@ -3121,6 +3122,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
             native::Mesh& dest = mMeshes[meshes[i].mRecord];
             dest.bumpStart = uint32_t(mAttributes.size()) + 1;
             dest.bumpStep = keys == 2 ? uint32_t(6 * count) : 0;
+            dest.bumpReference = source->getIsReference();
             mAttributes.resize(mAttributes.size() + 6 * count * keys);
             float* dst = mAttributes.data() + dest.bumpStart - 1;
             for (size_t key = 0; key < keys; ++key) {
