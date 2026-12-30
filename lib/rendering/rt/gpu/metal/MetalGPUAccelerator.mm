@@ -3,6 +3,7 @@
 
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include "native/NativeAnalyticAttributes.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
@@ -1718,7 +1719,13 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
             if (custom->mVolume) return "volumes";
-            if (!attributes.empty()) return "primitive attributes on analytic surfaces";
+            if (!attributes.empty()) {
+                const auto* source = native::analyticAttributesSource(custom->mUserData);
+                if (!native::supportsAnalyticAttributes(source, attributes, dynamic_cast<const MetalGPUPoints*>(custom))) {
+                    return "unsupported authored analytic attribute rate or time samples";
+                }
+                return "primitive attributes on analytic surfaces";
+            }
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
                 pointMotion |= points->mMotionSamplesCount > 1;
                 if (points->mExplicitFrame) return "authored point coordinates or shading frame";

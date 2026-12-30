@@ -264,6 +264,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
     hit.mesh = leaf;
     hit.edgeDistance2 = kInfinity;
     if (record.mSurface == SURFACE_POINTS) {
+        hit.corner = 3 * found.primitive_id;
         hit.ng = normalize(p);
         hit.st = 1.f;
     } else if (record.mSurface == SURFACE_SPHERE) {

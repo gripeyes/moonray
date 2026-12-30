@@ -16,6 +16,7 @@
 #include <moonray/rendering/rt/GeometryManager.h>
 #include <moonray/rendering/rt/gpu/GPUAccelerator.h>
 #include <moonray/rendering/rt/gpu/metal/MetalGPUAccelerator.h>
+#include "NativeAnalyticPrimvars.h"
 #include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/shading/bsdf/cook_torrance/energy_compensation/ReflectionAlbedo.h>
 #include <moonray/rendering/shading/bsdf/cook_torrance/energy_compensation/TransmissionAlbedo.h>
@@ -659,6 +660,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     if (!mScene.bake(fs, inputs, accelerator.getRecordCount(), cancelled)) {
         return stop(mScene.mObstacles.empty() ? "cancelled" : *mScene.mObstacles.begin());
     }
+    if (const char* problem = packNativeAnalyticPrimvars(mScene, accelerator)) return stop(problem);
     std::vector<native::InstanceTransform> instances(accelerator.getRecordCount());
     for (uint32_t i = 0; i < instances.size(); ++i) {
         auto& instance = instances[i];
