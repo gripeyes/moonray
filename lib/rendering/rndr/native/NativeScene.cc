@@ -162,6 +162,13 @@ native::MapOperation materialXOperation(const std::string& type)
     const auto suffix = type.find('_', 3);
     if (suffix == std::string::npos) return MAP_LEAF;
     const auto variant = type.substr(suffix + 1);
+    // Float inputs already broadcast. Vec2 operands carry a zero blue lane
+    // and MAP_VECTOR2 trims the result of a three-to-two conversion.
+    if (type.compare(0, suffix, "ND_convert") == 0 &&
+        (variant == "float_color3" || variant == "float_vector2" || variant == "float_vector3" ||
+         variant == "vector2_vector3" || variant == "vector2_color3" || variant == "vector3_vector2" ||
+         variant == "vector3_color3" || variant == "color3_vector2" || variant == "color3_vector3"))
+        return MAP_PASS;
     if (variant != "color3" && variant != "color3FA" && variant != "float" &&
         variant != "vector2" && variant != "vector3" && variant != "vector2FA" && variant != "vector3FA" &&
         variant != "color3_color3" && variant != "vector2_vector2" && variant != "vector3_vector3") return MAP_LEAF;
