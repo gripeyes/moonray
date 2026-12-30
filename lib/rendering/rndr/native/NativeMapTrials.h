@@ -25,6 +25,12 @@ inline bool isTrialChannelMap(const std::string& type)
            nativeMapTrial("MOONRAY_NATIVE_TRIAL_CHANNEL_MAPS");
 }
 
+inline bool isTrialSwitchMap(const std::string& type)
+{
+    return (type == "SwitchColorMap" || type == "SwitchFloatMap") &&
+           nativeMapTrial("MOONRAY_NATIVE_TRIAL_SWITCH_MAP");
+}
+
 // RampMap accepts twenty points. ColorRampControl stores the first ten
 // before sorting, which also determines the result when later points are closer.
 inline constexpr int kRampMapCpuPointLimit = 20;

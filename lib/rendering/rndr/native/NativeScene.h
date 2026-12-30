@@ -138,6 +138,9 @@ private:
                          native::MapInstruction& op);
     bool addNoiseRemap(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
                        native::MapInstruction& op);
+    int addSwitchMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
+                     const scene_rdl2::math::Color& value, unsigned depth,
+                     std::vector<native::MapInstruction>& program);
     int addColorCorrection(const MaterialReader& read, const std::string& type, const scene_rdl2::math::Color& value,
                            unsigned depth, std::vector<native::MapInstruction>& program);
     int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);

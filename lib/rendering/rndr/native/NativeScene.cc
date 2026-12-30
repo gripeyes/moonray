@@ -407,7 +407,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     const bool instanceObject = type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT");
-    if (!projected && !displacement && !instanceObject && !isTrialChannelMap(type) && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    if (!projected && !displacement && !instanceObject && !isTrialSwitchMap(type) && !isTrialChannelMap(type) && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "MultiChannelToFloatMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
@@ -1031,6 +1031,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             }
         } else if (isTrialChannelMap(type)) {
             return addChannelMap(map, op, depth, program);
+        } else if (isTrialSwitchMap(type)) {
+            return addSwitchMap(map, op, value, depth, program);
         } else if (type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT")) {
             return addInstanceObjectMap(map, op, depth, program);
         } else if (type == "ProjectTriplanarMap_v2") {
@@ -1080,6 +1082,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 #include "NativeMaterialXChannel.inl"
 #include "NativeInstanceMap.inl"
 #include "NativeChannelMaps.inl"
+#include "NativeSwitchMaps.inl"
 
 int
 NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
