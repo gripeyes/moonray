@@ -264,10 +264,10 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
         const auto simple = [&](NSString* name, Held<id<MTLComputePipelineState>>& pipeline) {
             NSError* error = nil;
             Held<id<MTLFunction>> function;
-            if ([name isEqualToString:@"nativeBegin"]) {
-                const uint32_t cameraFeatures = mScene.extraFeatures() & native::EXTRA_CAMERA_PROJECTION;
+            if ([name isEqualToString:@"nativeBegin"] || [name isEqualToString:@"nativeClear"]) {
+                const uint32_t extraFeatures = uint32_t(extra >> 32);
                 MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
-                [constants setConstantValue:&cameraFeatures type:MTLDataTypeUInt atIndex:1];
+                [constants setConstantValue:&extraFeatures type:MTLDataTypeUInt atIndex:1];
                 function = Held<id<MTLFunction>>([accelerator.getLibrary() newFunctionWithName:name
                                                           constantValues:constants error:&error]);
                 [constants release];
