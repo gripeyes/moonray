@@ -300,13 +300,24 @@ inline float unshadowed(const device Frame& frame, const device Tile* tiles, con
                             kMetalShadowRayMask, true, prd).type == intersection_type::none ? 1.f : 0.f;
     }
     float passes = 1.f;
+    prd.closestShadow = true;
     for (uint i = 0; i <= frame.maxPresence; ++i) {
+        // Distances are measured from the original ray origin. Do not
+        // let a nearer hit in the previous segment mask the next one.
+        prd.hasCustomHit = false;
+        prd.ambiguousCustomHit = false;
         const auto found = tracer.trace(metal::raytracing::ray(origin, sample.direction, nearest, farthest),
                                         kMetalShadowRayMask, false, prd);
         if (found.type == intersection_type::none) return passes;
-        if (found.type != intersection_type::triangle || !found.instance_count) return 0.f;
+        if (!found.instance_count) return 0.f;
         Hit hit;
-        describe(frame, found, records, tracer.time, 0.f, 0.f, sample.direction, hit);
+        if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+            if (!describeAnalytic(frame, found, records, prd, tracer.time, 0.f, 0.f,
+                                  origin, sample.direction, hit)) return 0.f;
+        } else if (found.type == intersection_type::triangle) {
+            describe(frame, found, records, tracer.time, 0.f, 0.f, sample.direction, hit);
+            hit.position = origin + found.distance * sample.direction;
+        } else return 0.f;
         passes *= 1.f - presenceAt(frame, tiles, hit);
         if (passes < 1e-3f) return 0.f;
         nearest = hit.distance * (1.f + 1e-5f) + 1e-6f;

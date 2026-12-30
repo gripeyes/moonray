@@ -68,6 +68,9 @@ struct PerRayData
     uint mask;
     uint hitGroupCount;
     bool badInstancePath;
+    // Keep shadow linking and visibility, but collect the nearest hit
+    // and its attributes for fractional presence instead of early out.
+    bool closestShadow;
 
     float3 customNormal;
     float2 customUV;
@@ -416,7 +419,7 @@ __intersection__triangle(const __gpu_device__ void* hgData [[buffer(0)]],
     TriangleIntersectionResult result;
     result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
         __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-    result.continue_search = prd.regular || !result.accept;
+    result.continue_search = (prd.regular || prd.closestShadow) || !result.accept;
     return result;
 }
 
@@ -431,7 +434,7 @@ __intersection__triangle_im(const __gpu_device__ void* hgData [[buffer(0)]],
     TriangleIntersectionResult result;
     result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
         __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-    result.continue_search = prd.regular || !result.accept;
+    result.continue_search = (prd.regular || prd.closestShadow) || !result.accept;
     return result;
 }
 
@@ -447,7 +450,7 @@ __intersection__triangle_pm(const __gpu_device__ void* hgData [[buffer(0)]],
     TriangleIntersectionResult result;
     result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
         __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-    result.continue_search = prd.regular || !result.accept;
+    result.continue_search = (prd.regular || prd.closestShadow) || !result.accept;
     return result;
 }
 
@@ -462,7 +465,7 @@ __intersection__triangle_im_pm(const __gpu_device__ void* hgData [[buffer(0)]],
     TriangleIntersectionResult result;
     result.accept = instancePathVisible(hgData, prd, instanceIdx) &&
         __anyhit__(hgData, prd, isTriangleFrontFace, primIdx, instanceIdx[instanceIdx.size() - 1]);
-    result.continue_search = prd.regular || !result.accept;
+    result.continue_search = (prd.regular || prd.closestShadow) || !result.accept;
     return result;
 }
 
@@ -485,7 +488,7 @@ intersectionBox(const __gpu_device__ void* hgData,
 {
     // See: lib/rendering/geom/prim/Box.cc::intersectFunc()
     BoundingBoxIntersectionResult result;
-    result.continue_search = prd.regular;
+    result.continue_search = (prd.regular || prd.closestShadow);
     
     const HitGroupData __gpu_device__* data =
         (const HitGroupData __gpu_device__*)hgData + instanceIdx;
@@ -569,7 +572,7 @@ intersectionBox(const __gpu_device__ void* hgData,
 
     result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
     result.distance = tHit;
-    if (result.accept && prd.regular) {
+    if (result.accept && (prd.regular || prd.closestShadow)) {
         const float3 pHit = rayOrigin + tHit * rayDir;
         const float3 edge = maxCoord * (1.f - 1e-5f);
         const float3 extent = maxCoord - minCoord;
@@ -678,7 +681,7 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
     if (motionSamplesCount == 1) {
         p4 = data->u.points.mPoints[primIdx]; // xyzr
     } else {
-        const float sampleTime = prd.regular ? clamp(time, 0.f, 1.f) : time;
+        const float sampleTime = (prd.regular || prd.closestShadow) ? clamp(time, 0.f, 1.f) : time;
         const float idxPlusT = sampleTime * (motionSamplesCount - 1);
         const unsigned int idx0 = static_cast<unsigned int>(idxPlusT);
         const unsigned int idx1 = min(idx0 + 1u, motionSamplesCount - 1u); // clamp to time = 1
@@ -687,7 +690,7 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
         const uint second = primIdx * motionSamplesCount + idx1;
         const device float4& p0 = data->u.points.mPoints[first];
         const device float4& p1 = data->u.points.mPoints[second];
-        if (prd.regular) {
+        if ((prd.regular || prd.closestShadow)) {
             // Points::getPosition uses this lerp order. Radius has no motion keys.
             p4 = float4((p1.xyz - p0.xyz) * t + p0.xyz, p0.w);
         } else {
@@ -720,12 +723,12 @@ intersectionPoints(__gpu_device__ void* hgData [[buffer(0)]],
     const float Q = sqrtf(D);
     const float3 dxdxv = cross(rayDir, dxv);
     float3 Ng = (dxdxv - Q * rayDir) / d2;
-    const float t = length(v + Ng) * (prd.regular ? rsqrt(d2) : 1.f);
+    const float t = length(v + Ng) * ((prd.regular || prd.closestShadow) ? rsqrt(d2) : 1.f);
     if (rayTmin < t && t < rayTmax) {
         result.distance = t;
         result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
-        result.continue_search = prd.regular || !result.accept;
-        if (result.accept && prd.regular) {
+        result.continue_search = (prd.regular || prd.closestShadow) || !result.accept;
+        if (result.accept && (prd.regular || prd.closestShadow)) {
             recordCustomHit(prd, t, primIdx, instanceIdx, Ng / r, float2(0.f));
         }
     }
@@ -823,7 +826,7 @@ intersectionSphere(__gpu_device__ void* hgData,
                    const float time)
 {
     BoundingBoxIntersectionResult result;
-    result.continue_search = prd.regular;
+    result.continue_search = (prd.regular || prd.closestShadow);
     result.accept = false;
 
     // See: lib/rendering/geom/prim/Sphere.cc::intersectFunc()
@@ -845,7 +848,7 @@ intersectionSphere(__gpu_device__ void* hgData,
     const float C = dot(rayOrg, rayOrg) - radius * radius;
     // solve quadratic equation for t values
     float D;
-    if (prd.regular) {
+    if ((prd.regular || prd.closestShadow)) {
         const float radialDistance = length(rayOrg - (B / A) * rayDir);
         if (radius < radialDistance) return result;
         D = A * (radius + radialDistance) * (radius - radialDistance);
@@ -875,7 +878,7 @@ intersectionSphere(__gpu_device__ void* hgData,
     // compute hit position and phi
     float3 pHit = rayOrg + tHit * rayDir;
 
-    float phi = spherePhi(pHit, radius, prd.regular);
+    float phi = spherePhi(pHit, radius, (prd.regular || prd.closestShadow));
 
     float zMin = data->u.sphere.mZMin;
     float zMax = data->u.sphere.mZMax;
@@ -891,7 +894,7 @@ intersectionSphere(__gpu_device__ void* hgData,
         tHit = t1;
         pHit = rayOrg + tHit * rayDir;
 
-        phi = spherePhi(pHit, radius, prd.regular);
+        phi = spherePhi(pHit, radius, (prd.regular || prd.closestShadow));
 
         if (pHit.z < zMin || pHit.z > zMax || phi > phiMax) {
             return result;
@@ -900,7 +903,7 @@ intersectionSphere(__gpu_device__ void* hgData,
 
     result.distance = tHit;
     result.accept = __anyhit__(hgData, prd, true, primIdx, instanceIdx);
-    if (result.accept && prd.regular) {
+    if (result.accept && (prd.regular || prd.closestShadow)) {
         // Embree puts the refined local hit point in Ng and the azimuth in u.
         recordCustomHit(prd, tHit, primIdx, instanceIdx, pHit, float2(phi, 0.f));
     }

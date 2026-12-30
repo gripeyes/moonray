@@ -708,7 +708,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("ray structure");
         bool analytic = false;
         const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
-            m.mScene.mFrame.maxPresence != 0, m.mScene.mFrame.motionOutput, analytic);
+            m.mScene.mFrame.motionOutput, analytic);
         m.mScene.mFrame.analytic = analytic;
         if (!obstacle.empty()) return m.stop(obstacle);
         m.mScene.mFrame.geometryMotion = accelerator.nativeMotion();
