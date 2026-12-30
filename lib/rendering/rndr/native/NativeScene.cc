@@ -3444,7 +3444,7 @@ readAttribute(int index, float missing, const shading::Intersection& isect, floa
 uint32_t
 NativeScene::extraFeatures() const
 {
-    uint32_t extra = 0;
+    uint32_t extra = mMedia.empty() ? 0u : native::EXTRA_MEDIA;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     return extra;

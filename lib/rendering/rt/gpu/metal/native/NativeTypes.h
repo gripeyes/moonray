@@ -172,6 +172,7 @@ enum Features
 
 enum ExtraFeatures : uint
 {
+    EXTRA_MEDIA = 1u << 0,
     EXTRA_VDB_FILTER = 1u << 1
 };
 

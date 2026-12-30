@@ -6,7 +6,7 @@
 namespace moonray {
 namespace native {
 
-constant bool kMedia = kExtraFeatures & 1u;
+constant bool kMedia = kExtraFeatures & EXTRA_MEDIA;
 
 // Keep metric distances when the primitive transform contains scale.
 inline bool mediumInterval(const device Medium& m, float3 origin, float3 dir, uint mask,
