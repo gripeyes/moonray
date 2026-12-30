@@ -219,7 +219,8 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     // A different intersection signature can never reuse the previous
     // pipeline, even when its material specialization is a superset.
     const uint32_t motion = accelerator.nativeMotion();
-    const uint64_t extra = uint64_t{mScene.extraFeatures()} << 32;
+    const uint32_t curveFeatures = mScene.mFrame.curveCount ? native::EXTRA_CURVES : 0u;
+    const uint64_t extra = uint64_t{mScene.extraFeatures() | curveFeatures} << 32;
     if (extra & motionMask) return fail("native feature mask exceeds the pipeline key");
     const uint64_t signature = (uint64_t{motion} << 62) | extra;
     static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
@@ -730,14 +731,17 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         step("reading the scene");
         if (!accelerator.waitUntilReady()) return m.stop("the scene is not on the GPU");
         step("ray structure");
-        bool analytic = false, pointMotion = false;
+        bool analytic = false, customMotion = false;
         std::vector<rt::NativeVolumeBox> boxes;
+        uint32_t curveCount = 0;
         const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
-            pointMotion, analytic, boxes);
+            customMotion, analytic, curveCount, boxes);
+        m.mScene.mFrame.curveCount = curveCount;
         m.mScene.mFrame.analytic = analytic;
         if (!obstacle.empty()) return m.stop(obstacle);
         if (!m.mScene.addMedia(fs, boxes)) return m.stop(*m.mScene.mObstacles.begin());
-        m.mScene.mFrame.geometryMotion = accelerator.nativeMotion() || pointMotion;
+        if (curveCount && m.mScene.mFrame.wire) return m.stop("wire output on curves");
+        m.mScene.mFrame.geometryMotion = accelerator.nativeMotion() || customMotion;
         if (!m.preparePipelines(accelerator, fs.mRenderMode != RenderMode::BATCH)) return false;
         step("programs");
         if (!m.loadTextures(cancelled)) return false;

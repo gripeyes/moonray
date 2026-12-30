@@ -140,6 +140,11 @@ private:
 
 namespace {
 
+#include "NativeHairMaps.h"
+#include "NativeHairMaterials.h"
+#include "NativeHairReflection.h"
+#include "NativeHairWrappers.h"
+
 int
 attributeChannels(int index)
 {
@@ -253,6 +258,16 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     switch (op.operation) {
     case MAP_LEAF:
     case MAP_STATE: return;
+    case MAP_HAIR_LENGTH: visit(op.lowerInput); visit(op.upperInput); visit(op.amountInput); break;
+    case MAP_HAIR_COLUMN: visit(op.amountInput); return;
+    case MAP_HAIR_CLAMP: visit(op.colorA); return;
+    case MAP_HAIR_LAYER_RADIUS:
+    case MAP_HAIR_LAYER_WEIGHT:
+        visit(op.amountInput); visit(op.lowerInput); visit(op.upperInput);
+        break;
+    case MAP_HAIR_GRADE:
+        visit(op.amountInput); visit(op.lowerInput); visit(op.upperInput); visit(op.gammaInput);
+        break;
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
     case MAP_TRIPLANAR:
         if (op.lowerInput == TRIPLANAR_EXPLICIT) {
@@ -305,6 +320,37 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     }
     visit(op.colorA);
     visit(op.colorB);
+}
+
+template <class Append>
+int inlineMaterialSlot(const std::vector<native::MapInstruction>& source, native::Slot slot, Append append)
+{
+    using namespace native;
+    if (slot.texture >= -1) {
+        MapInstruction leaf = {};
+        leaf.input = slot;
+        return append(leaf);
+    }
+    std::array<int, kMapRegisters> reg{};
+    for (size_t i = size_t(-2 - slot.texture); i < source.size(); ++i) {
+        MapInstruction op = source[i];
+        const uint dest = op.flags >> kMapDestinationShift;
+        const bool end = op.flags & MAP_END;
+        op.flags &= ((1u << kMapDestinationShift) - 1u) & ~MAP_END;
+        mapOperands(op, [&](int& v) { v = reg[v]; });
+        const int next = append(op);
+        if (next < 0) return -1;
+        if (end) {
+            if (slot.value.x == 1.f && slot.value.y == 1.f && slot.value.z == 1.f) return next;
+            MapInstruction scale = {};
+            scale.input = {slot.value, -1};
+            scale.operation = MAP_PASS;
+            scale.colorA = scale.colorB = next;
+            return append(scale);
+        }
+        reg[dest] = next;
+    }
+    return -1;
 }
 
 // Source operands are read before the destination is written, so a last
@@ -460,7 +506,12 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
-        if (type == "SwitchDisplacement") {
+        if (isCandidateHairMap(type)) {
+            const MaterialReader read(*this, map);
+            if (!prepareHairMap(read, type, value, op,
+                    [&](const char* name) { return addMapOperand(read, name, depth + 1, program); },
+                    [&](native::MapInstruction input) { return appendMapInstruction(program, input); })) return -1;
+        } else if (type == "SwitchDisplacement") {
             MaterialReader d(*this, map);
             const auto child = [&](int slot) {
                 const std::string name = "displacement" + std::to_string(slot);
@@ -1774,32 +1825,10 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
         for (size_t i = 1; i < children.size(); ++i) identical &= same(value(0, field), value(i, field));
         if (identical) return true;
         std::vector<MapInstruction> program;
-        const auto emit = [&](Slot slot) -> int {
-            if (slot.texture >= -1) {
-                MapInstruction leaf = {};
-                leaf.input = slot;
-                return appendMapInstruction(program, leaf);
-            }
-            std::array<int, kMapRegisters> reg{};
-            for (size_t i = size_t(-2 - slot.texture); i < mMapInstructions.size(); ++i) {
-                MapInstruction op = mMapInstructions[i];
-                const uint dest = op.flags >> kMapDestinationShift;
-                const bool end = op.flags & MAP_END;
-                op.flags &= ((1u << kMapDestinationShift) - 1u) & ~MAP_END;
-                mapOperands(op, [&](int& v) { v = reg[v]; });
-                const int next = appendMapInstruction(program, op);
-                if (next < 0) return -1;
-                if (end) {
-                    if (slot.value.x == 1.f && slot.value.y == 1.f && slot.value.z == 1.f) return next;
-                    MapInstruction scale = {};
-                    scale.input = {slot.value, -1};
-                    scale.operation = MAP_PASS;
-                    scale.colorA = scale.colorB = next;
-                    return appendMapInstruction(program, scale);
-                }
-                reg[dest] = next;
-            }
-            return -1;
+        const auto emit = [&](Slot slot) {
+            return inlineMaterialSlot(mMapInstructions, slot, [&](MapInstruction op) {
+                return appendMapInstruction(program, op);
+            });
         };
         const int mask = emit(control);
         int current = emit(value(0, field));
@@ -1845,6 +1874,8 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
     return result;
 }
 
+#include "NativeHairWrapperScene.h"
+
 int
 NativeScene::addMaterial(const rdl2::Material* object)
 {
@@ -1854,6 +1885,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     MaterialReader read(*this, object);
     const std::string& type = object->getSceneClass().getName();
+    if ((kTestHairLayerMaterial && type == "HairLayerMaterial") ||
+        (kTestHairColorCorrectMaterial && type == "HairColorCorrectMaterial")) {
+        mMaterialIndices[object] = -1;
+        return mMaterialIndices[object] = addHairWrapper(object, type == "HairLayerMaterial");
+    }
     if (type == "DwaLayerMaterial" || type == "DwaMixMaterial") {
         int& index = mMaterialIndices[object];
         index = -1;
@@ -2074,7 +2110,12 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.flags |= flag;
     };
 
-    if (type == "UsdPreviewSurface") {
+    if (kTestHairDiffuseMaterial && type == "HairDiffuseMaterial") {
+        if (!prepareHairDiffuse(read, m, mFrame.legacyTrials)) refuse("unsupported hair subsurface profile");
+    } else if (kTestHairMaterialV3 && type == "HairMaterial_v3") {
+        const auto& variables = object->getSceneClass().getSceneContext()->getSceneVariables();
+        if (!prepareHairReflection(read, m, variables, mMapInstructions)) refuse(type);
+    } else if (type == "UsdPreviewSurface") {
         const float threshold = read.get<rdl2::Float>("opacityThreshold", 0.f);
         if (threshold > 0.f) {
             read.requireUnbound("opacityThreshold");
@@ -2785,7 +2826,7 @@ NativeScene::addAssignments(const FrameState& fs)
     for (const auto& entry : mMaterialIndices) {
         if (entry.second < 0) continue;
         const auto& type = entry.first->getSceneClass().getName();
-        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial" && type != "DwaSkinMaterial") continue;
+        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial" && type != "DwaSkinMaterial" && type != "HairMaterial_v3") continue;
         const MaterialReader read(*this, entry.first);
         auto& material = mMaterials[entry.second];
         material.diffuseLightSet = lightSetOffset(read, "diffuse_lightset");
@@ -3394,6 +3435,7 @@ NativeScene::update(const FrameState& fs)
     mFrame.maxDiffuse = clamp(vars.get(rdl2::SceneVariables::sMaxDiffuseDepth), 0, 250);
     mFrame.maxGlossy = clamp(vars.get(rdl2::SceneVariables::sMaxGlossyDepth), 0, 250);
     mFrame.maxMirror = clamp(vars.get(rdl2::SceneVariables::sMaxMirrorDepth), 0, 250);
+    mFrame.maxHair = clamp(vars.get(rdl2::SceneVariables::sMaxHairDepth), 0, 250);
     const int root = clamp(vars.get(rdl2::SceneVariables::sBssrdfSamplesSqrt), 0, 9);
     mFrame.legacyTrials = std::max(2, root * root);
     mFrame.maxSubsurface = clamp(vars.get(rdl2::SceneVariables::sMaxSubsurfacePerPath), 0, 250);
@@ -3494,6 +3536,14 @@ NativeScene::extraFeatures() const
     }
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+    for (const auto& map : mMapInstructions) {
+        if (map.operation == native::MAP_HAIR_LENGTH || map.operation == native::MAP_HAIR_COLUMN)
+            extra |= native::EXTRA_HAIR_MAPS;
+        if (map.operation == native::MAP_HAIR_GRADE) extra |= native::EXTRA_HAIR_CORRECTION;
+        if (map.operation == native::MAP_HAIR_CLAMP) extra |= native::EXTRA_HAIR_LAYER;
+    }
+    for (const auto& material : mMaterials)
+        if (material.hairModel != native::HAIR_NONE) extra |= native::EXTRA_HAIR_DIFFUSE;
     return extra;
 }
 

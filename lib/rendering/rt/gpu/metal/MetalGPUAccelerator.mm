@@ -47,6 +47,10 @@ namespace rt {
 
 
 // Optix will call this callback for information / error messages.
+// Phase 2 needs a CPU comparison of primary and shadow hits before admission.
+constexpr bool kTestNativeCurves = false;
+constexpr bool kTestCurveScatterTag = false;
+
 static void optixMessageCallback(unsigned int level,
                                  const char *tag,
                                  const char *message,
@@ -55,6 +59,8 @@ static void optixMessageCallback(unsigned int level,
     scene_rdl2::logging::Logger::info("GPU: ", message);
 }
 
+
+#include "MetalGPUCurveAttributes.h"
 
 class MetalGPUBVHBuilder : public geom::PrimitiveVisitor
 {
@@ -76,14 +82,27 @@ public:
         mParentGroup(parentGroup),
         mSharedGroups(groups) {}
 
-    virtual void visitCurves(geom::Curves&) override
+    virtual void visitCurves(geom::Curves& curves) override
     {
-        // Native ribbons and round segments disagree with Embree even for
-        // static linear strands. Reject the whole BVH, including instances.
-        if (!mFailed) {
+        if (mFailed) return;
+
+        if (!kTestNativeCurves) {
             mFailed = true;
             mWhyFailed = "Metal curve shadows differ from Embree. Rendering curves on CPU.";
+            return;
         }
+
+        const auto* primitive = geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&curves);
+        MNRY_ASSERT_REQUIRE(primitive && primitive->getType() == geom::internal::Primitive::CURVES);
+        const auto& segments = *static_cast<const geom::internal::Curves*>(primitive);
+        const bool round = curves.getCurvesSubType() == geom::Curves::SubType::ROUND;
+        const bool flat = curves.getCurvesSubType() == geom::Curves::SubType::RAY_FACING;
+        if ((!round && !flat) || segments.getMotionSamplesCount() > 2) {
+            mFailed = true;
+            mWhyFailed = "Metal supports flat and round curves with up to two motion keys. Rendering other curves on CPU.";
+            return;
+        }
+        createCurves(segments, curves.getCurvesType(), curves.getTessellationRate(), round);
     }
 
     virtual void visitPoints(geom::Points& p) override
@@ -254,7 +273,7 @@ private:
 
     void createCurves(const geom::internal::Curves& geomCurves,
                       const geom::Curves::Type curvesType,
-                      const int tessellationRate);
+                      const int tessellationRate, bool round);
 
     void createRoundCurves(const geom::internal::Curves& geomCurves,
                            const geom::Curves::Type curvesType,
@@ -350,7 +369,8 @@ MetalGPUBVHBuilder::createBox(const geom::internal::Box& geomBox)
 void
 MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
                             const geom::Curves::Type curvesType,
-                            const int tessellationRate)
+                            const int tessellationRate,
+                            const bool round)
 {
     geom::internal::Curves::Spans spans;
     geomCurves.getTessellatedSpans(spans);
@@ -358,6 +378,14 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     MetalGPUCurve* gpuCurve = new MetalGPUCurve(mContext);
     mParentGroup->mCustomPrimitives.push_back(gpuCurve);
 
+    gpuCurve->mVisibility = resolveVisibilityMask(geomCurves);
+    gpuCurve->mGeomID = geomCurves.mEmbreeGeomID;
+    gpuCurve->mUserData = reinterpret_cast<intptr_t>(geomCurves.mEmbreeUserData);
+    gpuCurve->mVolume = geomCurves.hasVolumeAssignment(mLayer);
+    gpuCurve->mExplicitFrame = geomCurves.hasAttribute(shading::StandardAttributes::sExplicitShading) ||
+                               geomCurves.hasAttribute(shading::StandardAttributes::sSt) ||
+                               geomCurves.hasAttribute(shading::StandardAttributes::sUv);
+    gpuCurve->mRayEpsilon = mGeometry->getRayEpsilon();
     gpuCurve->mInputFlags = 0;
     gpuCurve->mIsSingleSided = false;
     gpuCurve->mIsNormalReversed = false;
@@ -377,6 +405,7 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
         return;
     }
 
+    gpuCurve->mRound = round;
     gpuCurve->mMotionSamplesCount = geomCurves.getMotionSamplesCount();
     gpuCurve->mHostIndices.resize(spans.mSpanCount);
     gpuCurve->mNumControlPoints = spans.mVertexCount;
@@ -398,12 +427,20 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
 
     const unsigned int* indices = reinterpret_cast<const unsigned int*>(spans.mIndexBufferDesc.mData);
     std::vector<int> assignmentIds(spans.mSpanCount);
+    std::vector<float2> spanSt(spans.mSpanCount);
 
     for (size_t i = 0; i < spans.mSpanCount; i++) {
         // We only want every third element of the index buffer to get the vertex index.
         // See: geom/prim/Curves.h struct IndexData
         gpuCurve->mHostIndices[i] = indices[i * 3];
         assignmentIds[i] = geomCurves.getIntersectionAssignmentId(i);
+        const unsigned chain = indices[i * 3 + 1], span = indices[i * 3 + 2];
+        const int vertices = geomCurves.getCurvesVertexCount()[chain];
+        int spanCount = vertices - 1;
+        if (curvesType == geom::Curves::Type::BEZIER) spanCount = (vertices - 1) / 3;
+        if (curvesType == geom::Curves::Type::BSPLINE) spanCount = vertices - 3;
+        const float spanRange = 1.f / spanCount;
+        spanSt[i] = {span * spanRange, spanRange};
     }
 
     const geom::Curves::VertexBuffer& verts = geomCurves.getVertexBuffer();
@@ -430,6 +467,16 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mIndices.deviceptr() setLabel:@"GPUCurve: Indices Buf"];
 
+    if (kTestCurveScatterTag && !uploadCurveScatterTag(geomCurves, *gpuCurve, indices)) {
+        mFailed = true;
+        mWhyFailed = "There was a problem uploading the curve scatter tags to the GPU";
+        return;
+    }
+    if (gpuCurve->mSpanSt.allocAndUpload(spanSt) != cudaSuccess) {
+        mFailed = true;
+        mWhyFailed = "There was a problem uploading the curve span coordinates to the GPU";
+        return;
+    }
     if (gpuCurve->mControlPoints.allocAndUpload(gpuCurve->mHostControlPoints)) {
         mFailed = true;
         mWhyFailed = "There was a problem uploading the curve control points to the GPU";
@@ -437,7 +484,7 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mControlPoints.deviceptr() setLabel:@"GPUCurve: Control Points Buf"];
 
-    gpuCurve->mSegmentsPerCurve = tessellationRate;  // for bezier and bspline, embree default
+    gpuCurve->mSegmentsPerCurve = std::clamp(tessellationRate, 1, 16); // Embree ribbon tessellation range
 }
 
 void
@@ -1452,6 +1499,13 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
     // Each group reached by traversal must have complete Embree hit metadata.
+    const auto hasRoundLinear = [](const MetalGPUPrimitiveGroup* group) {
+        return std::any_of(group->mCustomPrimitives.begin(), group->mCustomPrimitives.end(),
+                           [](const auto* primitive) { return dynamic_cast<const MetalGPUCurve*>(primitive); });
+    };
+    mHasRoundLinear = hasRoundLinear(mRootGroup);
+    for (const auto& entry : mSharedGroups) mHasRoundLinear |= hasRoundLinear(entry.second);
+
     const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group, bool allowNativeVolume) {
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
@@ -1464,7 +1518,8 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
             if (!supportsRegularSurface(prim) ||
                 !(dynamic_cast<const MetalGPUPoints*>(prim) ||
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
-                  dynamic_cast<const MetalGPUBox*>(prim))) return false;
+                  dynamic_cast<const MetalGPUBox*>(prim) ||
+                  dynamic_cast<const MetalGPUCurve*>(prim))) return false;
         }
         for (const auto* mesh : group->mTriMeshes) {
             if (allowNativeVolume && mesh->mVolume &&
@@ -1562,7 +1617,10 @@ NSArray*
 MetalGPUAccelerator::linkedFunctions(std::string* errorMsg) const
 {
     NSMutableArray* linkedFunctions = [NSMutableArray array];
-    for (const char* name : { "triangle", "box", "points", "sphere" }) {
+    const char* const names[] = { "triangle", "box", "points", "sphere", "roundLinear" };
+    const size_t count = mHasRoundLinear ? 5 : 4;
+    for (size_t i = 0; i < count; ++i) {
+        const char* name = names[i];
         const std::string fullName = "__intersection__" + std::string(name) + sProgramVariants[mHasMotionBlur];
         MTLFunctionDescriptor *desc = [MTLIntersectionFunctionDescriptor functionDescriptor];
         desc.name = @(fullName.c_str());
@@ -1716,7 +1774,7 @@ MetalGPUAccelerator::waitUntilReady() const
 
 std::string
 MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
-                                       bool& pointMotion, bool& analytic,
+                                       bool& customMotion, bool& analytic, uint32_t& curveCount,
                                        std::vector<NativeVolumeBox>& boxes) const
 {
     if (!mSupportsNative) return "geometry the GPU cannot trace for the camera";
@@ -1763,9 +1821,20 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
                 analytic = true;
                 continue;
             }
+            if (const auto* curve = dynamic_cast<const MetalGPUCurve*>(custom)) {
+                if (!attributes.empty() &&
+                    (!kTestCurveScatterTag || attributes.size() != 1 ||
+                     attributes.front() != shading::StandardAttributes::sScatterTag.getIndex())) {
+                    return "primitive attributes on curves";
+                }
+                if (curve->mExplicitFrame) return "authored curve coordinates or shading frame";
+                customMotion |= curve->mMotionSamplesCount > 1;
+                ++curveCount;
+                continue;
+            }
             if (!attributes.empty()) return "primitive attributes on analytic surfaces";
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
-                pointMotion |= points->mMotionSamplesCount > 1;
+                customMotion |= points->mMotionSamplesCount > 1;
                 if (points->mExplicitFrame) return "authored point coordinates or shading frame";
             } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
                 return "unsupported procedural primitive";

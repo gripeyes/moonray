@@ -143,14 +143,7 @@ MetalGPUCurve::getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const
 int
 MetalGPUCurve::getFuncTableOffset() const
 {
-    switch (mBasis) {
-    case CURVE_BEZIER:
-        return 2;
-    case CURVE_BSPLINE:
-        return 3;
-    case CURVE_LINEAR:
-        return 4;
-    }
+    return 4;
 }
 
 void

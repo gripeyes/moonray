@@ -249,6 +249,8 @@ inline float3 primitiveMotion(const device Frame& frame, thread const Found& fou
             transformPoint(start, position - .01f * delta)) / .02f;
 }
 
+#include "NativeCurves.h"
+
 template <typename Found>
 inline bool describeAnalytic(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
                              thread const PerRayData& prd, float time, float width, float spread,
@@ -258,6 +260,8 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
     if (!prd.hasCustomHit || prd.customLeaf != leaf || prd.customPrimitive != found.primitive_id ||
         prd.customDistance != found.distance || leaf >= frame.hitGroupCount) return false;
     const device auto& record = records[leaf];
+    if ((kExtraFeatures & EXTRA_CURVES) && record.mSurface == SURFACE_CURVE)
+        return describeCurve(frame, found, record, prd, time, width, spread, origin, direction, hit);
     const float3 p = prd.customNormal;
     float3 ds = 0.f, dt = 0.f;
     hit = {};
@@ -333,6 +337,8 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const device auto* index = record.mMeshIndices + first;
     const float2 uv = found.triangle_barycentric_coord;
     hit.time = time;
+    hit.curveEpsilon = 0.f;
+    hit.curveHit = false;
     hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
     hit.mesh = leaf;
     hit.corner = mesh.firstCorner + first;
@@ -417,7 +423,7 @@ inline bool findSurface(const device Frame& frame, thread const Trace& tracer, c
     const auto found = tracer.trace(metal::raytracing::ray(origin, direction, nearest, farthest),
                                     kMetalRegularRayMask, false, prd);
     if (found.type == intersection_type::none || prd.badInstancePath || !found.instance_count) return false;
-    if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+    if (((kFeatures & FEATURE_ANALYTIC) || (kExtraFeatures & EXTRA_CURVES)) && found.type == intersection_type::bounding_box) {
         return describeAnalytic(frame, found, records, prd, tracer.time, startWidth, spread, origin, direction, hit);
     }
     if (found.type != intersection_type::triangle) return false;
@@ -503,7 +509,7 @@ inline float unshadowed(const device Frame& frame, const device Tile* tiles, con
         if (found.type == intersection_type::none) return passes;
         if (!found.instance_count) return 0.f;
         Hit hit;
-        if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+        if (((kFeatures & FEATURE_ANALYTIC) || (kExtraFeatures & EXTRA_CURVES)) && found.type == intersection_type::bounding_box) {
             if (!describeAnalytic(frame, found, records, prd, tracer.time, 0.f, 0.f,
                                   origin, sample.direction, hit)) return 0.f;
         } else if (found.type == intersection_type::triangle) {
@@ -617,7 +623,7 @@ inline float3 evalLinkedSurface(const device Frame& frame, thread const Surface&
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
         const uint mask = lobe.diffuse() ? kDiffuseRay : !structured(lobe) && lobe.roughness < kLightEpsilon ? kMirrorRay : kGlossyRay;
-        if (lobe.pick <= 0.f || lobe.transmits() != below || !(light.visibility & (mask << uint(below))) ||
+        if (lobe.pick <= 0.f || !lobe.matchesSide(below) || !(light.visibility & (mask << uint(lobe.transmits()))) ||
             !inLightSet(frame, lobe.lightSet, index)) continue;
         float pdf;
         const float3 value = evalLobe(frame, surface, lobe, wi, pdf) *
@@ -689,7 +695,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
     uint count = 0;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (!(layer.attribute & (lobe.transmits() ? 2u : 1u))) continue;
+        if (!(layer.attribute & (lobe.hairSpecular() && lobe.hairOrder() == HAIR_ORDER_MIXTURE ? 3u : lobe.transmits() ? 2u : 1u))) continue;
         const bool mirror = !structured(lobe) && lobe.roughness < kLightEpsilon;
         if (!(layer.attribute & (lobe.diffuse() ? 4u : mirror ? 16u : 8u))) continue;
         ++count;
@@ -700,13 +706,16 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         }
         if (layer.source == LAYER_LOBE_ROUGHNESS) {
             const bool anisotropic = !lobe.transmits() && (lobe.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL));
-            value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
+            if (lobe.hairSpecular()) value.xy += float2(lobe.roughness, lobe.hairOrder() == HAIR_ORDER_MIXTURE ?
+                surface.hairScattering.ttAzimuthalRoughness : lobe.oneMinusAverage);
+            else value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
             continue;
         }
         if (layer.source == LAYER_LOBE_COLOR) {
             // BsdfLobe::getProperty uses scale and normal-incidence Fresnel.
             // Lambert and velvet instead expose their intrinsic color.
-            if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN ||
+            if (lobe.hairSpecular()) value += lobe.hairOrder() == HAIR_ORDER_MIXTURE ? surface.hairScattering.color : lobe.color;
+            else if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN ||
                 lobe.kind == LOBE_FABRIC) value += lobe.color;
             else if (structured(lobe)) value += lobe.weight;
             else value += lobe.weight * (lobe.transmits() ? glassFresnelTransmission(lobe, 1.f)
@@ -717,12 +726,12 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         float3 f = 0.f;
         float pdf = 0.f;
         const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
-        if (!(dot(wi, wi) > .5f) || (dot(wi, surface.ng) <= 0.f) != lobe.transmits()) continue;
+        if (!(dot(wi, wi) > .5f) || !lobe.matchesSide(dot(wi, surface.ng) <= 0.f)) continue;
         if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
             value += lobeAlbedo(lobe, surface.wo);
             continue;
         }
-        if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
+        if (!trapped && !lobe.hairSpecular()) f = evalLobe(frame, surface, lobe, wi, pdf);
         if (pdf > 0.f && all(isfinite(f / pdf))) value += f / pdf;
     }
     return layer.source != LAYER_LOBE_COLOR && count ? value / float(count) : value;
@@ -938,6 +947,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const bool useMedia = kMedia && !(path.flags & PATH_IGNORE_MEDIA);
 
     Hit hit;
+    hit.curveEpsilon = 0.f;
     AutobumpInstance bump;
     Surface surface;
     surface.shadowFix = frame.shadowFix;
@@ -1156,7 +1166,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
     Random random = {path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
                      depths.x * 1024u + 8u + (exit ? 512u : 0u)};
-    const float nearest = 1e-5f * max(path.distance + hit.distance, 1.f);
+    const float nearest = (kExtraFeatures & EXTRA_CURVES) && hit.curveEpsilon > 0.f ? hit.curveEpsilon :
+                          1e-5f * max(path.distance + hit.distance, 1.f);
 
     const float shadowNear = max(nearest, hit.shadowEpsilon);
     // Light samples: a shadow ray to every light at the first surface. Later on all
@@ -1173,7 +1184,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         thread const Lobe& lobe = surface.lobes[i];
         const bool through = lobe.transmits();
         if (kLobeLightSets && lobe.pick > 0.f && lobe.lightSet) linked = true;
-        transmits = transmits || (through && lobe.kind != LOBE_CLEAR);
+        transmits = transmits || lobe.spherical() || (through && lobe.kind != LOBE_CLEAR);
         reflects = reflects || !through;
     }
     // Encode once and use exactly the same normal when the BSDF ray reaches a light.
@@ -1339,17 +1350,27 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     float3 f;
     float pdf;
     const float3 next = sampleLobe(frame, surface, lobe, random.pair(), trapped, f, pdf);
-    if (!(dot(next, next) > .5f) || (dot(next, hit.ng) <= 0.f) != lobe.transmits()) return false;
+    if (!(dot(next, next) > .5f) || !lobe.matchesSide(dot(next, hit.ng) <= 0.f)) return false;
     if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
         // No other lobe or light sample can find this direction
         throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
         pdf = 1e18f;
     } else {
         if (kLobeLightSets && linked) {
-            if (!trapped) f = evalLobe(frame, surface, lobe, next, pdf);
+            if (!trapped && !lobe.hairSpecular()) f = evalLobe(frame, surface, lobe, next, pdf);
             pdf *= lobe.pick;
-        } else if (trapped) pdf *= lobe.pick;
-        else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
+        } else if (trapped || lobe.hairSpecular()) {
+            pdf *= lobe.pick;
+            if (lobe.hairOrder() != HAIR_ORDER_MIXTURE) {
+                for (uint i = 0; i < surface.count; ++i) {
+                    thread const Lobe& other = surface.lobes[i];
+                    if (i == chosen || other.pick <= 0.f) continue;
+                    float otherPdf;
+                    f += evalLobe(frame, surface, other, next, otherPdf);
+                    pdf += other.pick * otherPdf;
+                }
+            }
+        } else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
         if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
         throughput *= f / pdf;
     }
@@ -1357,7 +1378,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         // The throughput is that of all lobes. The path stands for one kind of them, by chance.
         uint event = lobe.event();
         float3 parts[LIGHT_PATH_STRAIGHT];
-        if (!linked && lobe.kind != LOBE_CLEAR && !trapped &&
+        if (!linked && lobe.kind != LOBE_CLEAR && !trapped && !lobe.hairSpecular() &&
             splitSurface(frame, surface, next, 1.f, 1.f, ~0u, parts)) {
             float weights[LIGHT_PATH_STRAIGHT], sum = 0.f;
             for (uint i = 0; i < LIGHT_PATH_STRAIGHT; ++i) sum += weights[i] = max(luma(parts[i]), 0.f);
@@ -1381,7 +1402,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const bool mirror = !lobe.diffuse() && !structured(lobe) && lobe.roughness < kLightEpsilon;
     const uint kind = lobe.diffuse() ? 1 : mirror ? 3 : 2;
     const uint limits[4] = {frame.maxDepth, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
-    const bool goesOn = depths.x < limits[0] && depths[kind] < limits[kind];
+    const bool goesOn = depths.x < limits[0] &&
+        (depths[kind] < limits[kind] || (lobe.spherical() && path.hairDepth < frame.maxHair));
+    if (lobe.spherical()) ++path.hairDepth;
     depths.x++;
     depths[kind]++;
     if (goesOn && depths.y + depths.z > 0 && frame.rouletteThreshold > 0.f) {

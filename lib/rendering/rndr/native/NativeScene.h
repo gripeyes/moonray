@@ -109,6 +109,7 @@ private:
 
     int addMetal(const scene_rdl2::rdl2::Material* material);
     int addBlend(const scene_rdl2::rdl2::Material* object, bool layer);
+    int addHairWrapper(const scene_rdl2::rdl2::Material* object, bool layer);
     int addMaterial(const scene_rdl2::rdl2::Material* material);
     int addPhysicalLayers(const scene_rdl2::rdl2::Material* material, const native::Material& base);
     int addTriplanarMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction op,

@@ -102,7 +102,7 @@ public:
     uint64_t getGeneration() const { return mGeneration; }  // changes with the geometry
     // Empty unless something here cannot be drawn by the native renderer
     std::string findNativeObstacle(const std::vector<int>& attributes,
-                                   bool& pointMotion, bool& analytic,
+                                   bool& customMotion, bool& analytic, uint32_t& curveCount,
                                    std::vector<NativeVolumeBox>& boxes) const;
     std::vector<NativeMesh> getNativeMeshes() const;
     uint32_t getRecordCount() const { return mHitGroupRecordBuf.count(); }
@@ -223,6 +223,7 @@ private:
 #endif
     bool mSupportsRegular = false;
     bool mSupportsNative = false;
+    bool mHasRoundLinear = false;
     bool dispatchRays(uint32_t queueIdx) const;
     static void discardEncoder(CommandEncodingState& state);
     
