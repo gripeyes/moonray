@@ -699,6 +699,7 @@ enum PathFlags
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
     PATH_VOLUME         = 1 << 9,   // direct volume scattering depth consumed
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
+    PATH_IGNORE_MEDIA   = 1 << 11,  // replay hard surfaces without media
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
 

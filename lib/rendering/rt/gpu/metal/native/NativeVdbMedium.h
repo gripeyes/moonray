@@ -111,9 +111,10 @@ struct VdbOpticalResult
     float3 opticalDepth;
 };
 
+template<class Events>
 inline VdbOpticalResult
 vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, float3 wi,
-           float begin, float end, float jitter, uint depth, float target = kInfinity)
+           float begin, float end, float jitter, uint depth, thread Events& events, float target = kInfinity)
 {
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.step * float(max(1u, depth) - uint(depth > 1u));
@@ -145,14 +146,22 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
             }
             if (emissive && delta > 0.f) {
                 const float3 temperature = vdbRgbField(frame.volumeGrids + medium.temperatureGrid, p + t * wi);
-                result.emission += exp(-result.opticalDepth) * float3(medium.emission) * temperature * delta;
+                const float3 emission = float3(medium.emission) * temperature;
+                result.emission += exp(-result.opticalDepth) * emission * delta;
+                if constexpr (Events::enabled) {
+                    events.sample(t, exp(-result.opticalDepth), emission * delta);
+                }
             }
-            if (baked) {
-                const float3 sigma = vdbRgbField(frame.volumeGrids + medium.extinctionGrid, p + t * wi);
-                result.opticalDepth += sigma * (density * delta);
-            } else {
-                result.opticalDepth = extinction * next;
+            const float3 sigma = baked
+                ? vdbRgbField(frame.volumeGrids + medium.extinctionGrid, p + t * wi)
+                : extinction;
+            if constexpr (Events::enabled) {
+                if (delta > 0.f) {
+                    events.segment(previous, t, sigma * density, exp(-result.opticalDepth));
+                }
             }
+            if (baked) result.opticalDepth += sigma * (density * delta);
+            else result.opticalDepth = extinction * next;
             result.opticalLength = next;
             previous = t;
             if (t == end) break;

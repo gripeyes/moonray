@@ -89,12 +89,12 @@ inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
 // In SUM mode each interval uses the extinction and emission of all
 // media active there. Process intervals front to back so other volumes
 // also attenuate the light emitted by the interval.
-template<class Trace>
+template<class Trace, class Events>
 inline float3 integrateOverlap(const device Frame& frame, const device Tile* tiles,
                                const device HitGroupData* records, thread const Trace& tracer,
                                float3 p, float3 wi, float start, float stop, uint mask,
                                float time, uint depth, uint nonMirror, Random rng,
-                               thread float3& transmittance, thread bool& scattered)
+                               thread float3& transmittance, thread bool& scattered, thread Events& events)
 {
     HomogeneousIntervals intervals(frame, p, wi, start, stop, mask);
     const bool sampleScattering = !scattered;
@@ -119,6 +119,9 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
             anisotropy += sigmaS * medium.g;
             emission += float3(medium.emission);
         }
+        if constexpr (Events::enabled) {
+            events.segment(begin, end, extinction, transmittance);
+        }
         const float3 tau = extinction * (end - begin);
         const float3 tr = exp(-tau);
         const float3 integral = select((1.f - tr) / max(extinction, 1e-6f),
@@ -130,10 +133,23 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
             const Random segmentRng{rng.index, mixBits(rng.key ^ segment), rng.dimension};
             radiance += transmittance * singleScatter(frame, tiles, records, tracer, nullptr, p, wi,
                 begin, end, time, nonMirror, segmentRng, end - begin, 0.f, depth,
-                assignment, extinction, scattering, g);
+                assignment, extinction, scattering, g, transmittance, events);
         }
         transmittance *= tr;
         begin = end;
     }
     return radiance;
+}
+
+
+template<class Trace>
+inline float3 integrateOverlap(const device Frame& frame, const device Tile* tiles,
+                               const device HitGroupData* records, thread const Trace& tracer,
+                               float3 p, float3 wi, float start, float stop, uint mask,
+                               float time, uint depth, uint nonMirror, Random rng,
+                               thread float3& transmittance, thread bool& scattered)
+{
+    NullVolumeEvents events;
+    return integrateOverlap(frame, tiles, records, tracer, p, wi, start, stop, mask,
+                            time, depth, nonMirror, rng, transmittance, scattered, events);
 }
