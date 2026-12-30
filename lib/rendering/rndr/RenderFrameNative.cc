@@ -60,6 +60,12 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
 
     Film& film = *driver->mFilm;
     const auto& tiles = *driver->getTiles();
+    const auto& displayFilters = driver->getDisplayFilterDriver();
+    const auto updateDisplayFilters = [&] {
+        if (!displayFilters.hasDisplayFilters()) return;
+        displayFilters.requestAllTilesUpdate();
+        if (fs.mRenderMode == RenderMode::PROGRESSIVE) fs.mRenderContext->runDisplayFiltersBatch();
+    };
     const bool adaptive = fs.mSamplingMode == SamplingMode::ADAPTIVE;
     const unsigned uniform = adaptive ? fs.mMinSamplesPerPixel : fs.mMaxSamplesPerPixel;
     const unsigned most = fs.mMaxSamplesPerPixel;
@@ -134,6 +140,7 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
                 if (coarse[i].empty()) continue;
                 good = native.renderPass(fs, film, coarse[i], 1, cancelled);
                 if (good && i + 1 < coarse.size()) {
+                    if (i > 0) updateDisplayFilters();
                     driver->setReadyForDisplay();
                     if (driver->mStopAtFrameReadyForDisplay) return NativeResult::CANCELED;
                     primary->mCurrentPassIdx = 1;       // can be cancelled from here on
@@ -173,6 +180,9 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
                 });
             }
             driver->setCoarsePassesComplete();
+        }
+        updateDisplayFilters();
+        if (first) {
             driver->setReadyForDisplay();
             if (driver->mStopAtFrameReadyForDisplay) return NativeResult::CANCELED;
             primary->mCurrentPassIdx = 1;
