@@ -2117,7 +2117,7 @@ inline void adjustColors(const device Frame& frame, thread const Hit& hit, const
     c.diffuseTransmission = saturate(gradeValue(c.diffuseTransmission, amount, h, s, g));
 }
 
-#include "NativeUsdIor.h"
+#include "NativeUsdParameters.h"
 
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
@@ -2196,7 +2196,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const device float* dielectricFilm = nm > 0.f && material.dielectricFilm >= 0
         ? filmSlice(frame.curves + material.dielectricFilm, mappedFilm, nm, dielectricBlend) : nullptr;
     float transmission = diffuseOnly || !kGlass ? 0.f : AMOUNT(transmission);
-    if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) transmission = 1.f - transmission;
+    if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) {
+        transmission = usdUsesCutout(frame, tiles, material, ctx) ? 0.f : 1.f - transmission;
+    }
     // Use the same response for the base lobe and the refraction
     // correction inside each covered column, including zero-thickness gaps.
     float conductorBlend = 0.f;

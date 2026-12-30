@@ -2065,7 +2065,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.anisotropy = off;
     m.presence = on;
     m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
-    m.filmThickness = m.usdIor = off;
+    m.filmThickness = m.usdOpacityThreshold = m.usdIor = off;
     m.shadingTangent = {{1.f, 0.f, 0.f}, -1};
     m.inputNormalDial = m.coatNormalDial = m.fuzzNormalDial = MaterialReader::constant(1.f);
     const auto mappedNormalDial = [&](const char* name, float dial, uint32_t flag) {
@@ -2085,12 +2085,16 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     if (type == "UsdPreviewSurface") {
         const float threshold = read.get<rdl2::Float>("opacityThreshold", 0.f);
-        if (threshold > 0.f) {
+        m.usdMappedOpacityThreshold = threshold != 0.f && read.binding("opacityThreshold");
+        if (threshold > 0.f || m.usdMappedOpacityThreshold) {
             read.requireUnbound("opacityThreshold");
+            if (m.usdMappedOpacityThreshold) m.usdOpacityThreshold = read.scalar("opacityThreshold", 0.f);
             m.presence = read.scalar("opacity", 1.f);
             m.presenceThreshold = threshold;
             m.flags |= native::MATERIAL_PRESENCE;
-        } else if (read.get<rdl2::Float>("opacity", 1.f) != 1.f || read.binding("opacity")) {
+        }
+        if ((!(threshold > 0.f) || m.usdMappedOpacityThreshold) &&
+            (read.get<rdl2::Float>("opacity", 1.f) != 1.f || read.binding("opacity"))) {
             // MoonRay makes glass of it
             m.transmission = read.scalar("opacity", 1.f);
             m.flags |= native::MATERIAL_OPACITY;
@@ -3381,7 +3385,9 @@ NativeScene::extraFeatures() const
 {
     uint32_t extra = mToonData.empty() ? 0u : native::EXTRA_TOON;
     for (const auto& material : mMaterials) {
-        if (!material.backMaterial && material.usdIor.texture != -1) extra |= native::EXTRA_USD_MAPPED_IOR;
+        if (!material.backMaterial && (material.usdIor.texture != -1 || material.usdMappedOpacityThreshold)) {
+            extra |= native::EXTRA_USD_MAPPED_PARAMETERS;
+        }
         if (material.mappedNormalDials) extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
         if ((material.flags & native::MATERIAL_NORMAL_MAP) && material.normal.texture == -1) {
             extra |= native::EXTRA_USD_CONSTANT_NORMAL;

@@ -439,6 +439,9 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
     const uint root = frame.assignments[hit.assignment].material;
     const device Material& material = frame.materials[materialAt(frame, root, hit.entering)];
     if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
+    if (kUsdMappedParameters && material.usdMappedOpacityThreshold) {
+        return usdMappedPresence(frame, tiles, material, graphContext(hit));
+    }
     float presence = saturate(average(evaluate(frame, tiles, material.presence, graphContext(hit))));
     if (kAdjust && material.adjustment) {
         const device Adjustment& a = frame.adjustments[material.adjustment - 1];
