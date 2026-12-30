@@ -1729,7 +1729,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
         // The CPU DwaBase models supply unit conductor and transmission
         // weights for DwaMetal and DwaRefractive, respectively.
         const bool showSpecular = !dwaEmissive && !dwaVelvet && read.get<rdl2::Bool>("show_specular", true);
-        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet) && read.get<rdl2::Bool>("show_diffuse", true);
         const bool eon = read.get<rdl2::Bool>("use_eon", false);
         const bool porous = read.get<rdl2::Bool>("use_porous_diffuse", false);
         const float metallic = dwaMetal ? 1.f : read.get<rdl2::Float>("metallic", 0.f);
@@ -1737,6 +1736,12 @@ NativeScene::addMaterial(const rdl2::Material* object)
         const bool showTransmission = (dwaBase || dwaRefractive) &&
             read.get<rdl2::Bool>("show_transmission", true) &&
             (dwaRefractive || read.get<rdl2::Float>("transmission", 0.f) != 0.f);
+        // DwaBase omits diffuse parameters on full, unbound transmission
+        // or metal. Suppressing caustics must not resurrect white diffuse.
+        const bool allGlass = showTransmission && !read.binding("transmission") &&
+                              isOne(read.get<rdl2::Float>("transmission", 0.f));
+        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet) &&
+                                 !allMetal && !allGlass && read.get<rdl2::Bool>("show_diffuse", true);
         m.albedo = showDiffuse ? read.color("albedo", sWhite) : off;
         m.diffuseRoughness = read.scalar("diffuse_roughness", 0.f);
         m.specular = showSpecular ? read.scalar("specular", 1.f) : off;
@@ -1920,11 +1925,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     }
                 }
                 read.requireOff("priority", "nested glass");
-                // The CPU anisotropic builder does not handle these two cases (MOONSHINE-1035).
-                if (brushed &&
-                    (read.get<rdl2::Bool>("thin_geometry", false) || std::abs(m.glassIor - 1.f) < sEpsilon)) {
-                    refuse("brushed glass with thin geometry or unit relative index");
-                }
                 if (coat) refuse("clearcoat on glass");
             }
             if (showDiffuse) {

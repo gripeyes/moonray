@@ -2305,7 +2305,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                     glass.normal = surface.n;
                     glass.color = saturate((grade ? colors.transmission : VALUE(transmissionColor)));
                     glass.weight = transmitted * through;
-                    glass.ratio = thin ? 1.f : bending;
+                    // Only the isotropic and smooth CPU builders flatten thin
+                    // transmission. The rough anisotropic builder uses the
+                    // outside ratio on both faces, even for a thin sheet.
+                    glass.ratio = thin && !brushed ? 1.f : bending;
                     glass.kind = (!filteredBase && blur < kLightEpsilon) || glass.ratio == 1.f ? LOBE_CLEAR : LOBE_GLASS;
                     glass.roughness = glass.kind == LOBE_CLEAR ? 0.f : glassBlur;
                     glass.alpha = max(.001f, glassBlur * glassBlur);
