@@ -28,8 +28,19 @@ inline bool mediumInterval(const device Medium& m, float3 origin, float3 dir, ui
     return end - begin > 1e-6f;
 }
 
+// scene_rdl2::math::luminance is used for volume opacity and for selecting
+// the representative assignment and phase in overlapping CPU volumes.
+inline float volumeLuminance(float3 color)
+{
+    return dot(color, float3(.299f, .587f, .114f));
+}
+
 #include "NativeVdbMedium.h"
-#include "NativeMediaOverlap.h"
+
+constant bool kMediaOverlap = kExtraFeatures & EXTRA_MEDIA_OVERLAP;
+
+inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
+                            float begin, float end, uint mask);
 
 inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction,
                       float begin, float end, uint mask, float jitter = .5f, uint depth = 1u)
@@ -40,7 +51,7 @@ inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction
     if (!mediumInterval(m, origin, direction, mask, begin, end)) return 1.f;
     if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, jitter, depth);
     const float3 tr = exp(-float3(m.extinction) * (end - begin));
-    return luma(tr) > 1.f - .995f ? tr : float3(0.f);
+    return volumeLuminance(tr) > 1.f - .995f ? tr : float3(0.f);
 }
 
 inline float3 shadowMedium(const device Frame& frame, float3 p, thread const LightSample& s,
@@ -52,14 +63,13 @@ inline float3 shadowMedium(const device Frame& frame, float3 p, thread const Lig
 
 template<class Trace>
 inline float3 singleScatter(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
-                            thread const Trace& tracer, const device Medium& medium, float3 origin, float3 direction,
+                            thread const Trace& tracer, const device Medium* grid, float3 origin, float3 direction,
                             float begin, float end, float time, uint nonMirror, Random rng,
-                            float length, float jitter, uint depth)
+                            float length, float jitter, uint depth, int assignmentId,
+                            float3 sigmaT, float3 sigmaS, float anisotropy)
 {
-    const device Assignment& assignment = frame.assignments[medium.assignment];
+    const device Assignment& assignment = frame.assignments[assignmentId];
     const uint samples = nonMirror ? 1u : frame.volumeSamples * frame.lightSamples;
-    const float3 sigmaT(medium.extinction);
-    const float3 sigmaS = sigmaT * float3(medium.albedo);
     if (!samples || !assignment.lightCount || maxOf(sigmaS) <= 0.f || !(length > 0.f)) return 0.f;
 
     // Sample a truncated exponential at the least extinct scattering channel.
@@ -70,7 +80,7 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
     const float cdfEnd = exponential ? 1.f - exp(-rate * length) : 0.f;
     const float integral = exponential ? cdfEnd / rate : length;
     const float3 residual = exponential ? max(sigmaT - rate, 0.f) : sigmaT;
-    const float g = abs(medium.g) <= 1e-3f ? 0.f : medium.g;
+    const float g = abs(anisotropy) <= 1e-3f ? 0.f : anisotropy;
     const float phaseScale = .25f * kInvPi * (1.f - g * g);
     float3 result = 0.f;
     for (uint i = 0; i < samples; ++i) {
@@ -80,8 +90,8 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
         const float offset = exponential
             ? (q < 1e-3f ? q * (1.f + q * (.5f + q / 3.f)) : -log(1.f - q)) / rate
             : u * length;
-        const float distance = kVdbMedium && medium.grid >= 0
-            ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth, offset).distance
+        const float distance = kVdbMedium && grid
+            ? vdbOptical(frame, *grid, origin, direction, begin, end, jitter, depth, offset).distance
             : begin + offset;
         const float3 p = origin + distance * direction;
         const float3 scatterWeight = sigmaS * integral * exp(-residual * offset);
@@ -101,7 +111,7 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
             const float denom = 1.f + g * g - 2.f * g * cosine;
             if (denom <= kLightEpsilon) continue;
             const float phase = phaseScale / (denom * sqrt(denom));
-            const float passes = unshadowed(frame, tiles, records, tracer, p, s, 0.f, medium.assignment, light);
+            const float passes = unshadowed(frame, tiles, records, tracer, p, s, 0.f, assignmentId, light);
             if (!(passes > 0.f)) continue;
             const float3 attenuation = shadowMedium(frame, p, s, 0.f,
                 Random{rng.index, mixBits(rng.key ^ rng.dimension ^ 0xc004u), 0u}, depth + 1u);
@@ -116,7 +126,7 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
                               const device HitGroupData* records, thread const Trace& tracer,
                               const device Medium& medium, float3 origin, float3 direction,
                               float begin, float end, float time, uint depth, uint nonMirror,
-                              bool scatter, Random rng, thread float3& transmittance)
+                              Random rng, thread float3& transmittance)
 {
     const float3 sigma(medium.extinction);
     const bool grid = kVdbMedium && medium.grid >= 0;
@@ -132,12 +142,13 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
             (end - begin) * (1.f - 0.5f * opticalDepth), opticalDepth < 1e-3f);
         radiance = float3(medium.emission) * select(float3(0.f), integrated, sigma > 1e-6f);
     }
-    if (scatter) {
-        radiance += singleScatter(frame, tiles, records, tracer, medium, origin, direction,
-                                 begin, end, time, nonMirror, rng, optical.opticalLength, jitter, depth);
-    }
+    radiance += singleScatter(frame, tiles, records, tracer, grid ? &medium : nullptr,
+        origin, direction, begin, end, time, nonMirror, rng, optical.opticalLength, jitter,
+        depth, medium.assignment, sigma, sigma * float3(medium.albedo), medium.g);
     return radiance;
 }
+
+#include "NativeMediaOverlap.h"
 
 } // namespace native
 } // namespace moonray

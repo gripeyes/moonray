@@ -696,7 +696,6 @@ enum PathFlags
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
-    PATH_VOLUME         = 1 << 11,  // volume depth reached its single-scatter limit
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
 

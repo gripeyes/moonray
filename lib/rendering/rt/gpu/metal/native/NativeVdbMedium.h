@@ -79,10 +79,10 @@ inline float3 vdbShadow(const device Frame& frame, const device Medium& medium,
             const float t = first + float(i) * step;
             if (t >= end) break;
             opticalLength += runs.sample(t, 0u) * step;
-            if (luma(extinction * opticalLength) > log(luma(transmittance) / .005f)) return 0.f;
+            if (volumeLuminance(extinction * opticalLength) > log(volumeLuminance(transmittance) / .005f)) return 0.f;
         }
         transmittance *= exp(-extinction * opticalLength);
-        if (luma(transmittance) <= .005f) return 0.f;
+        if (volumeLuminance(transmittance) <= .005f) return 0.f;
     }
     return transmittance;
 }
@@ -111,7 +111,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
         const uint count = uint(ceil(max(0.f, (end - first) / step)));
         float previous = begin;
         for (uint i = 0; i <= count; ++i) {
-            if (luma(exp(-extinction * result.opticalLength)) < .005f) {
+            if (volumeLuminance(exp(-extinction * result.opticalLength)) < .005f) {
                 result.opaque = true;
                 return result;
             }

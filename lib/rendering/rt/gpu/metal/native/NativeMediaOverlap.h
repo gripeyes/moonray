@@ -3,8 +3,6 @@
 
 #pragma once
 
-constant bool kMediaOverlap = kExtraFeatures & EXTRA_MEDIA_OVERLAP;
-
 // Shadow attenuation for SUM is the integral of each active extinction.
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
                             float begin, float end, uint mask)
@@ -18,14 +16,18 @@ inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
         }
     }
     const float3 tr = exp(-opticalDepth);
-    return luma(tr) > .005f ? tr : float3(0.f);
+    return volumeLuminance(tr) > .005f ? tr : float3(0.f);
 }
 
 // In SUM mode each interval uses the extinction and emission of all
 // media active there. Process intervals front to back so other volumes
 // also attenuate the light emitted by the interval.
-inline float3 integrateOverlap(const device Frame& frame, float3 p, float3 wi,
-                               float start, float stop, uint mask, thread float3& transmittance)
+template<class Trace>
+inline float3 integrateOverlap(const device Frame& frame, const device Tile* tiles,
+                               const device HitGroupData* records, thread const Trace& tracer,
+                               float3 p, float3 wi, float start, float stop, uint mask,
+                               float time, uint depth, uint nonMirror, Random rng,
+                               thread float3& transmittance)
 {
     float2 bounds[kMaxNativeMedia];
     uint ids[kMaxNativeMedia];
@@ -41,9 +43,11 @@ inline float3 integrateOverlap(const device Frame& frame, float3 p, float3 wi,
     }
 
     float3 radiance = 0.f;
-    while (begin < stop) {
+    for (uint segment = 0; begin < stop; ++segment) {
         float end = stop;
-        float3 extinction = 0.f, emission = 0.f;
+        float3 extinction = 0.f, emission = 0.f, scattering = 0.f, anisotropy = 0.f;
+        float dominant = 0.f;
+        int assignment = -1;
         for (uint j = 0; j < count; ++j) {
             if (begin >= bounds[j].y) continue;
             if (begin < bounds[j].x) {
@@ -51,8 +55,19 @@ inline float3 integrateOverlap(const device Frame& frame, float3 p, float3 wi,
             } else {
                 end = min(end, bounds[j].y);
                 const device Medium& medium = frame.media[ids[j]];
-                extinction += float3(medium.extinction);
+                const float3 sigmaT(medium.extinction);
+                const float3 sigmaS = sigmaT * float3(medium.albedo);
+                extinction += sigmaT;
+                scattering += sigmaS;
+                anisotropy += sigmaS * medium.g;
                 emission += float3(medium.emission);
+                const float amount = volumeLuminance(sigmaT);
+                // CPU volume IDs for root media follow layer assignment order.
+                const int candidateAssignment = int(medium.assignment);
+                if (amount > dominant || (amount == dominant && candidateAssignment < assignment)) {
+                    dominant = amount;
+                    assignment = candidateAssignment;
+                }
             }
         }
         const float3 tau = extinction * (end - begin);
@@ -60,6 +75,14 @@ inline float3 integrateOverlap(const device Frame& frame, float3 p, float3 wi,
         const float3 integral = select((1.f - tr) / max(extinction, 1e-6f),
                                        (end - begin) * (1.f - .5f * tau), tau < 1e-3f);
         radiance += transmittance * emission * select(float3(0.f), integral, extinction > 1e-6f);
+        const float totalScattering = volumeLuminance(scattering);
+        if (assignment >= 0 && totalScattering > 0.f) {
+            const float g = volumeLuminance(anisotropy) / totalScattering;
+            const Random segmentRng{rng.index, mixBits(rng.key ^ segment), rng.dimension};
+            radiance += transmittance * singleScatter(frame, tiles, records, tracer, nullptr, p, wi,
+                begin, end, time, nonMirror, segmentRng, end - begin, 0.f, depth,
+                assignment, extinction, scattering, g);
+        }
         transmittance *= tr;
         begin = end;
     }

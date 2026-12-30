@@ -996,18 +996,16 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
         float3 segmentT = 1.f;
-        if (kMediaOverlap && !(path.flags & PATH_ONLY_LIGHTS)) {
-            radiance += throughput * integrateOverlap(frame, indirectOrigin, direction, path.tMin,
-                found ? hit.distance : farthest, mask, segmentT);
-        } else if (kMedia && frame.mediumCount && !(path.flags & PATH_ONLY_LIGHTS)) {
-            const device Medium& medium = frame.media[0];
+        if (kMedia && frame.mediumCount && !(path.flags & PATH_ONLY_LIGHTS)) {
             float begin = path.tMin, end = found ? hit.distance : farthest;
-            if (mediumInterval(medium, indirectOrigin, direction, mask, begin, end)) {
-                Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
-                                 mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
-                radiance += throughput * integrateMedium(frame, tiles, records, tracer, medium, indirectOrigin,
-                    direction, begin, end, path.time, depths.x, nonMirror, !(path.flags & PATH_VOLUME), volumeRng, segmentT);
-                path.flags |= PATH_VOLUME;
+            Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
+                             mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
+            if (kMediaOverlap) {
+                radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
+                    begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT);
+            } else if (mediumInterval(frame.media[0], indirectOrigin, direction, mask, begin, end)) {
+                radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0], indirectOrigin,
+                    direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT);
             }
         }
 
@@ -1396,7 +1394,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.lightChoice = choice;
     path.lightNormal = packedLightN;
     path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
-    path.flags = (path.flags & (PATH_ALPHA | PATH_VOLUME | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
+    path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
                  (lobe.transmits() ? PATH_TRANSMITTED : 0u) |
                  (kind == 1 ? PATH_FROM_DIFFUSE : kind == 2 ? PATH_FROM_GLOSSY : PATH_FROM_MIRROR);
     path.distance += hit.distance;

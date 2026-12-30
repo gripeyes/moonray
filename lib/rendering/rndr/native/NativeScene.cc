@@ -2903,10 +2903,8 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     medium.visibility = box.visibility;
     medium.assignment = box.assignment;
     medium.grid = -1;
-    if (overlap && (box.vdb || !isBlack(extinction * albedo))) {
-        return reject("overlapping scattering or heterogeneous media");
-    }
     if (box.vdb) {
+        if (overlap) return reject("overlapping heterogeneous media");
         const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
         if (reason) return reject(reason);
     }
