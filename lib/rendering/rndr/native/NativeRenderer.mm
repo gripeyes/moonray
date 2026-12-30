@@ -5,6 +5,7 @@
 #include "NativeOutputSampleMap.h"
 #include "NativeOutputCryptomatte.h"
 #include "NativeOutputDeep.h"
+#include "NativeOutputHeatMap.h"
 #include "NativeScene.h"
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -861,11 +862,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         list[2 * i + 1] = pixels[i].samples;
     }
 
+    if (frame.heatMapOffset && !film.getHeatMapBuffer()) return m.fail("the Film has no heat map buffer");
+    const auto* layerValues = static_cast<const float*>([m.mLayerValues.get() contents]);
+    NativeHeatMapTiming heatMap(frame, layerValues, pixels.size());
     @autoreleasepool {
         id<MTLCommandBuffer> waiting = nil;
         auto* drop = static_cast<volatile uint32_t*>([m.mArguments.get() contents]) + 3;
         *drop = 0;
-        const auto finish = [&](id<MTLCommandBuffer> commands) {
+        const auto finish = [&](id<MTLCommandBuffer> commands, double* elapsed = nullptr) {
             if (!commands) return true;
             while (commands.status < MTLCommandBufferStatusCompleted && !*drop) {
                 if (cancelled()) *drop = 1;
@@ -873,9 +877,13 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             }
             [commands waitUntilCompleted];
             const bool good = commands.status == MTLCommandBufferStatusCompleted;
-            if (good && profile) {
-                gpuSeconds += commands.GPUEndTime - commands.GPUStartTime;
-                ++buffers;
+            if (good && (profile || elapsed)) {
+                const double start = commands.GPUStartTime, end = commands.GPUEndTime;
+                if (elapsed) *elapsed = start > 0. ? end - start : 0.;
+                if (profile) {
+                    gpuSeconds += end - start;
+                    ++buffers;
+                }
             }
             if (!good) {
                 m.fail(commands.error ? [[commands.error localizedDescription] UTF8String] : "the GPU stopped");
@@ -946,6 +954,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     }
                     [encoder endEncoding];
                     [commands commit];
+                    if (frame.heatMapOffset) {
+                        // This command owns the counters until its timing has been read.
+                        double elapsed = 0.;
+                        if (!finish(commands, &elapsed) || *drop) return false;
+                        if (!heatMap.charge(begin, count, elapsed))
+                            return m.fail("GPU timestamps or ray counts are unavailable for the heat map");
+                        continue;
+                    }
                     // Two at a time keep the GPU busy and a cancel quick
                     if (!finish(waiting)) {
                         finish(commands);
@@ -995,6 +1011,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                                                  Vec2f(0.f), 0, true);
                 }
             }
+            if (frame.heatMapOffset) heatMap.merge(film, i, pixels[i].x, pixels[i].y);
             if (deep) mergeNativeDeep(*deep, frame, p, own, pixels[i].x, pixels[i].y);
             if (!layers) continue;
             if (fastPreview) {

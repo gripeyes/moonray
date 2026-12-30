@@ -176,7 +176,8 @@ enum ExtraFeatures : uint
     EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
     EXTRA_OUTPUT_PREVIEW = 1u << 27,
     EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28,
-    EXTRA_OUTPUT_DIFFUSE_ROUGHNESS = 1u << 29
+    EXTRA_OUTPUT_DIFFUSE_ROUGHNESS = 1u << 29,
+    EXTRA_OUTPUT_HEAT_MAP = EXTRA_OUTPUT_DIFFUSE_ROUGHNESS
 };
 
 enum FastPreviewMode : uint
@@ -627,6 +628,7 @@ struct Frame
 
     uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
     uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
+    uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

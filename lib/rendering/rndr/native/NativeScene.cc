@@ -3107,7 +3107,10 @@ NativeScene::addLayers(const FrameState& fs)
     if (motion) {
         if (mFrame.shutterDuration == 0.f) refuse("motion vectors with a zero shutter interval");
     }
-    if (fs.mRequiresHeatMap) refuse("the heat map");
+    if (fs.mRequiresHeatMap) {
+        mFrame.heatMapOffset = ++mFrame.layerFloats;
+        refuse("the heat map");
+    }
     if (fs.mDisplayFilterCount) refuse("display filters");
 }
 
@@ -3371,6 +3374,7 @@ NativeScene::extraFeatures() const
 {
     uint32_t extra = mFastPreview ? native::EXTRA_OUTPUT_PREVIEW : 0u;
     if (mFrame.cryptomatteSettings || mFrame.deepOffset) extra |= native::EXTRA_OUTPUT_CRYPTOMATTE;
+    if (mFrame.heatMapOffset) extra |= native::EXTRA_OUTPUT_HEAT_MAP;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     for (const auto& layer : mLayers) {

@@ -17,6 +17,7 @@
 #include "NativeOutputSampling.metal.h"
 #include "NativeOutputPreview.metal.h"
 #include "NativeOutputRoughness.metal.h"
+#include "NativeOutputHeatMap.metal.h"
 
 namespace moonray {
 namespace native {
@@ -1407,7 +1408,8 @@ kernel void nativeClear(const device moonray::native::Frame& frame [[buffer(0)]]
         }
     }
     if (frame.cryptomatteAttribute >= 0) {
-        const uint end = kOutputCryptomatte && frame.deepOffset ? frame.deepOffset - 1 : frame.layerFloats;
+        const uint end = frame.cryptomatteOffset + (kOutputCryptomatte && frame.cryptomatteSettings
+            ? kCryptomatteFragmentBufferFloats : 2 * kCryptomatteIds);
         for (uint i = frame.cryptomatteOffset; i < end; ++i) values[i] = 0.f;
     }
     if (kOutputCryptomatte && frame.deepOffset) values[frame.deepOffset - 1] = -1.f;
@@ -1419,7 +1421,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
                         device moonray::native::Path* paths [[buffer(3)]],
                         device uint* live [[buffer(4)]],
                         device uint* counts [[buffer(5)]],
-                        const device float* layers [[buffer(6)]],
+                        device float* layers [[buffer(6)]],
                         uint index [[thread_position_in_grid]])
 {
     using namespace moonray::native;
@@ -1428,6 +1430,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
         counts[1] = 0;
     }
     const uint slot = wave.firstPixel + index;
+    if (kOutputHeatMap && frame.heatMapOffset) resetNativeHeatMap(frame, layers, slot);
     const uint2 pixel(pixelList[slot].x & 0xffffu, pixelList[slot].x >> 16);
     const uint sample = pixelList[slot].y + wave.sample;
     // The camera ray belongs to the sample, so its splits share it
@@ -1531,6 +1534,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
     const Tracer<acceleration_structure<instancing __VA_ARGS__>, table_type, query_type, moving>        \
         tracer = {accel, table, path.time};                                                                        \
     device Pixel& pixel = pixels[path.pixel];                                                           \
+    if (kOutputHeatMap && frame.heatMapOffset) countNativeHeatMapRay(frame, layers, path.pixel); \
     const uint packed = pixelList[path.pixel].x;                                                        \
     const uint stride = sizeof(Walk) + (kSpatialGraph && frame.walkEntry ? sizeof(WalkEntry) : 0);      \
     device uchar* base = reinterpret_cast<device uchar*>(walks);                                        \
