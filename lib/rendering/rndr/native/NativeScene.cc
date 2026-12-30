@@ -2899,8 +2899,6 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
     if (box.vdb) {
         const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
         if (reason) return reject(reason);
-        // Keep CPU transport until the native shader can march this grid.
-        return reject("VDB volume transport");
     }
     mMedia.push_back(medium);
     mFrame.mediumCount = uint32_t(mMedia.size());
@@ -3448,6 +3446,8 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = mMedia.empty() ? 0u : native::EXTRA_MEDIA;
+    for (const auto& medium : mMedia)
+        if (medium.grid >= 0) extra |= native::EXTRA_VDB_MEDIUM;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     return extra;

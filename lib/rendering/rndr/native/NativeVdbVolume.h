@@ -35,7 +35,11 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
     const Vec3f lo(bounds.min().x(), bounds.min().y(), bounds.min().z());
     const Vec3f hi(bounds.max().x(), bounds.max().y(), bounds.max().z());
     const Vec3f center = (lo + hi) * .5f;
-    const Vec3f halfSize = (hi - lo) * .5f;
+    const Vec3f dimensions = hi - lo;
+    const Vec3f halfSize = dimensions * .5f;
+    if (dimensions.x + dimensions.y + dimensions.z > (1024 - 3) * 8.f) {
+        return "a VDB exceeding the native topology step budget";
+    }
     const Mat4f& toIndex = volume.getDensityRenderToIndex();
     const Mat4f toRender = toIndex.inverse();
     const Vec3f translation = transformPoint(toIndex, Vec3f(0.f)) - center;
@@ -59,6 +63,11 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
         return "a VDB exceeding the native march step budget";
     }
 
+    if (int(volume.getDensityInterpolation()) == 2 &&
+        std::max({medium.albedo.x, medium.albedo.y, medium.albedo.z}) > 0.f) {
+        return "a scattering VDB with quadratic density interpolation";
+    }
+
     // Reject data that would contribute outside the CPU's active topology.
     for (auto v = grid->cbeginValueAll(); v; ++v) {
         const float density = *v;
@@ -67,8 +76,30 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
         }
     }
 
-    medium.grid = int(data.size());
+    const size_t start = data.size();
     if (!sparse::pack(*grid, data)) return "a VDB exceeding the native sparse grid budget";
+
+    // Match OpenVDB VolumeHDDA: every allocated leaf is an interval at
+    // dimension eight, and active upper-level tiles also participate.
+    auto topology = openvdb::FloatGrid::create();
+    const auto& topologyTree = volume.getDensityTopology();
+    auto active = topologyTree.cbeginValueOn();
+    active.setMaxDepth(2);
+    for (; active; ++active) {
+        topology->tree().addTile(active.getLevel(), active.getCoord(), 1.f, true);
+    }
+    for (auto leaf = topologyTree.cbeginLeaf(); leaf; ++leaf) {
+        topology->tree().addTile(1, leaf->origin(), 1.f, true);
+    }
+    const size_t topologyStart = data.size();
+    if (!sparse::pack(*topology, data)) {
+        data.resize(start);
+        return "a VDB exceeding the native sparse topology budget";
+    }
+    // This atlas holds only affine volume grids. Slot 15, used by frustum
+    // transforms in the filter atlas, points to the companion topology.
+    data[start + 15] = sparse::bits(uint32_t(topologyStart - start));
+    medium.grid = int(start);
     medium.gridInterpolation = uint32_t(volume.getDensityInterpolation());
     medium.gridCenter = {center.x, center.y, center.z};
     medium.halfSize = {halfSize.x, halfSize.y, halfSize.z};

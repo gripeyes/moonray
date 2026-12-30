@@ -505,6 +505,8 @@ public:
         return mTopologyIntersectors.front().bbox();
     }
 
+    const auto& getDensityTopology() const { return mTopologyIntersectors.front().tree(); }
+
     Interpolation getDensityInterpolation() const { return mInterpolationMode; }
 
     // This transformation is only used for baking the volume shader into a grid.

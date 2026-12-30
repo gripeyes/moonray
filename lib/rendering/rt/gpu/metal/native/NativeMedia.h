@@ -28,42 +28,46 @@ inline bool mediumInterval(const device Medium& m, float3 origin, float3 dir, ui
     return end - begin > 1e-6f;
 }
 
+#include "NativeVdbMedium.h"
+
 inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction,
-                      float begin, float end, uint mask)
+                      float begin, float end, uint mask, float jitter = .5f, uint depth = 1u)
 {
     if (!kMedia || !frame.mediumCount) return 1.f;
     const device Medium& m = frame.media[0];
     if (!mediumInterval(m, origin, direction, mask, begin, end)) return 1.f;
+    if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, jitter, depth);
     const float3 tr = exp(-float3(m.extinction) * (end - begin));
     return luma(tr) > 1.f - .995f ? tr : float3(0.f);
 }
 
-inline float3 shadowMedium(const device Frame& frame, float3 p, thread const LightSample& s, float nearT)
+inline float3 shadowMedium(const device Frame& frame, float3 p, thread const LightSample& s,
+                           float nearT, Random rng, uint depth)
 {
-    return mediumT(frame, p, s.direction, nearT, s.distance * kShadowEnd, 1u << 1);
+    return mediumT(frame, p, s.direction, nearT, s.distance * kShadowEnd, 1u << 1,
+                   kVdbMedium ? rng.pair().x : .5f, depth);
 }
 
 template<class Trace>
 inline float3 singleScatter(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
                             thread const Trace& tracer, const device Medium& medium, float3 origin, float3 direction,
-                            float begin, float end, float time, uint nonMirror, Random rng)
+                            float begin, float end, float time, uint nonMirror, Random rng,
+                            float length, float jitter, uint depth)
 {
     const device Assignment& assignment = frame.assignments[medium.assignment];
     const uint samples = nonMirror ? 1u : frame.volumeSamples * frame.lightSamples;
     const float3 sigmaT(medium.extinction);
     const float3 sigmaS = sigmaT * float3(medium.albedo);
-    if (!samples || !assignment.lightCount || maxOf(sigmaS) <= 0.f || !(end > begin)) return 0.f;
+    if (!samples || !assignment.lightCount || maxOf(sigmaS) <= 0.f || !(length > 0.f)) return 0.f;
 
     // Sample a truncated exponential at the least extinct scattering channel.
     // In the RGB weight, cancel its exponential against the distance PDF.
-    const float length = end - begin;
     const float3 rates = select(float3(kInfinity), sigmaT, sigmaS > 0.f);
     const float rate = min(rates.x, min(rates.y, rates.z));
     const bool exponential = rate * length >= 1e-3f;
     const float cdfEnd = exponential ? 1.f - exp(-rate * length) : 0.f;
     const float integral = exponential ? cdfEnd / rate : length;
     const float3 residual = exponential ? max(sigmaT - rate, 0.f) : sigmaT;
-    const float3 start = origin + begin * direction;
     const float g = abs(medium.g) <= 1e-3f ? 0.f : medium.g;
     const float phaseScale = .25f * kInvPi * (1.f - g * g);
     float3 result = 0.f;
@@ -74,7 +78,10 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
         const float offset = exponential
             ? (q < 1e-3f ? q * (1.f + q * (.5f + q / 3.f)) : -log(1.f - q)) / rate
             : u * length;
-        const float3 p = start + offset * direction;
+        const float distance = kVdbMedium && medium.grid >= 0
+            ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth, offset).distance
+            : begin + offset;
+        const float3 p = origin + distance * direction;
         const float3 scatterWeight = sigmaS * integral * exp(-residual * offset);
         for (uint j = 0; j < assignment.lightCount; ++j) {
             const device Light& light = frame.lights[frame.lightLists[assignment.firstLight + j]];
@@ -94,11 +101,40 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
             const float phase = phaseScale / (denom * sqrt(denom));
             const float passes = unshadowed(frame, tiles, records, tracer, p, s, 0.f, medium.assignment, light);
             if (!(passes > 0.f)) continue;
-            const float3 attenuation = shadowMedium(frame, p, s, 0.f);
+            const float3 attenuation = shadowMedium(frame, p, s, 0.f,
+                Random{rng.index, mixBits(rng.key ^ rng.dimension ^ 0xc004u), 0u}, depth + 1u);
             result += scatterWeight * attenuation * s.radiance * (phase * passes / s.pdf);
         }
     }
     return result / float(samples);
+}
+
+template<class Trace>
+inline float3 integrateMedium(const device Frame& frame, const device Tile* tiles,
+                              const device HitGroupData* records, thread const Trace& tracer,
+                              const device Medium& medium, float3 origin, float3 direction,
+                              float begin, float end, float time, uint depth, uint nonMirror,
+                              bool scatter, Random rng, thread float3& transmittance)
+{
+    const float3 sigma(medium.extinction);
+    const bool grid = kVdbMedium && medium.grid >= 0;
+    const float jitter = grid ? rng.pair().x : .5f;
+    const VdbOpticalResult optical = grid
+        ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth)
+        : VdbOpticalResult{end - begin, 0.f, false};
+    const float3 opticalDepth = sigma * optical.opticalLength;
+    transmittance = optical.opaque ? float3(0.f) : exp(-opticalDepth);
+    float3 radiance = 0.f;
+    if (!grid) {
+        const float3 integrated = select((1.f - transmittance) / max(sigma, 1e-6f),
+            (end - begin) * (1.f - 0.5f * opticalDepth), opticalDepth < 1e-3f);
+        radiance = float3(medium.emission) * select(float3(0.f), integrated, sigma > 1e-6f);
+    }
+    if (scatter) {
+        radiance += singleScatter(frame, tiles, records, tracer, medium, origin, direction,
+                                 begin, end, time, nonMirror, rng, optical.opticalLength, jitter, depth);
+    }
+    return radiance;
 }
 
 } // namespace native

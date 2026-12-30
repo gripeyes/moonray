@@ -1000,20 +1000,11 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const device Medium& medium = frame.media[0];
             float begin = path.tMin, end = found ? hit.distance : farthest;
             if (mediumInterval(medium, indirectOrigin, direction, mask, begin, end)) {
-                const float3 sigma(medium.extinction);
-                const float3 opticalDepth = sigma * (end - begin);
-                segmentT = exp(-opticalDepth);
-                // The small-depth limit avoids subtracting two nearly equal values.
-                const float3 integrated = select((1.f - segmentT) / max(sigma, 1e-6f),
-                    (end - begin) * (1.f - 0.5f * opticalDepth), opticalDepth < 1e-3f);
-                radiance += throughput * float3(medium.emission) * select(float3(0.f), integrated, sigma > 1e-6f);
-                if (!(path.flags & PATH_VOLUME)) {
-                    Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
-                                     mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
-                    radiance += throughput * singleScatter(frame, tiles, records, tracer, medium, indirectOrigin,
-                                                           direction, begin, end, path.time, nonMirror, volumeRng);
-                    path.flags |= PATH_VOLUME;
-                }
+                Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
+                                 mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
+                radiance += throughput * integrateMedium(frame, tiles, records, tracer, medium, indirectOrigin,
+                    direction, begin, end, path.time, depths.x, nonMirror, !(path.flags & PATH_VOLUME), volumeRng, segmentT);
+                path.flags |= PATH_VOLUME;
             }
         }
 
@@ -1066,7 +1057,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                 path.flags |= PATH_ALPHA;
             }
             const float3 direct = throughput * s.radiance * weight;
-            if (kMedia) shadow *= camera ? segmentT : shadowMedium(frame, origin, s, path.tMin);
+            if (kMedia) shadow *= camera ? segmentT : shadowMedium(frame, origin, s, path.tMin,
+                Random{path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
+                       mixBits(which + depths.x * 1024u + 0xc004u)}, depths.x);
             const float3 value = clampSample(frame, nonMirror, direct * shadow);
             radiance += value;
             if (kLightPaths && path.lightPath) {
@@ -1233,7 +1226,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
         if (visibility) addVisibility(frame, layers, visibility, arrives * filterVisibility, 0.f);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
-        if (kMedia) value *= shadowMedium(frame, hit.position, s, shadowNear);
+        if (kMedia) value *= shadowMedium(frame, hit.position, s, shadowNear, random, depths.x + 1u);
         radiance += value;
         addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, beforeShadow, lightPdf, linked);
     }
@@ -1245,7 +1238,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float3 beforeShadow = value;
             const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, shadowNear, hit.assignment, light);
             if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
-            if (kMedia) value *= shadowMedium(frame, hit.position, kept, shadowNear);
+            if (kMedia) value *= shadowMedium(frame, hit.position, kept, shadowNear, random, depths.x + 1u);
             radiance += value;
             addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction,
                             value, beforeShadow, kept.pdf * choice, linked);
