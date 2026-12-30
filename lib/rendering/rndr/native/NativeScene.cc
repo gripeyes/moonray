@@ -1908,7 +1908,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                     read.requireOff("crease_attenuation", "crease attenuation");
                     read.requireOff("sss_trace_set", "a trace set for subsurface scattering");
                 }
-                if (!eon && !porous) read.requireOff("diffuse_roughness", "rough diffuse without EON");
 
                 if (!black("diffuse_transmission_color") && !zero("diffuse_transmission")) {
                     m.translucency = read.scalar("diffuse_transmission", 1.f);
