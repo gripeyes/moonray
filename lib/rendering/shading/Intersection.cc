@@ -7,6 +7,7 @@
 ///
 
 #include "Intersection.h"
+#include "bsdf/PrincipalCurvature.h"
 
 #include <moonray/rendering/mcrt_common/Ray.h>
 #include <moonray/rendering/mcrt_common/ThreadLocalState.h>
@@ -226,27 +227,19 @@ Intersection::computePrincipalCurvatures(float &k1, float &k2,
     float M = 0.5f * (M0 + M1);
     float N = scene_rdl2::math::dot(mdPdt, mdNdt);
 
-    // Compute Gaussian curvature (K) and mean curvature (H).
-    float recip = 1.0f / (E*G - F*F);
-    float K = recip * (L*N - M*M);
-    float H = recip * (0.5f * (E*N + G*L) - F*M);
-
-    // Compute principal curvatures k1 and k2, the max and min values of the normal curvature.
-    float S = scene_rdl2::math::sqrt(H*H - K);
-    k1 = H + S;
-    k2 = H - S;
-
-    // Compute the principal directions v1 and v2, the directions in which curvatures k1 and k2 are attained.
-    if (v1 != nullptr) {
-        float lambda1Numtr = M - k1*F;
-        float lambda1Denom = N - k1*G;
-        *v1 = scene_rdl2::math::normalize(lambda1Denom * mdPds - lambda1Numtr * mdPdt);
+    const auto k = principalCurvature(E, F, G, L, M, N);
+    k1 = k.first;
+    k2 = k.second;
+    if (!v1 && !v2) return;
+    Vec3f x = mdPds - dot(mdPds, mN) * mN;
+    if (!(dot(x,x) > 1.e-24f)) {
+        x = cross(mN, std::abs(mN.x) < .9f ? Vec3f(1,0,0) : Vec3f(0,1,0));
     }
-    if (v2 != nullptr) {
-        float lambda2Numtr = M - k2*F;
-        float lambda2Denom = N - k2*G;
-        *v2 = scene_rdl2::math::normalize(lambda2Denom * mdPds - lambda2Numtr * mdPdt);
-    }
+    x = normalize(x);
+    Vec3f y = cross(mN, x);
+    if (dot(y, mdPdt) < 0.f) y = -y;
+    if (v1) *v1 = k.x*x + k.y*y;
+    if (v2) *v2 = k.x*y - k.y*x;
 }
 
 //----------------------------------------------------------------------------
