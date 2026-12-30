@@ -1066,12 +1066,13 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         surface.n = surface.coatN = surface.fuzzN = hit.n;
         surface.normalLength = 1.f;
         float unused;
+        const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
         if (material.flags & MATERIAL_NORMAL_MAP) {
             surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength,
-                                  kFacets && (material.flags & MATERIAL_FACETS));
+                                  facets);
         }
         if (material.flags & MATERIAL_COAT_NORMAL) {
-            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused);
+            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused, facets);
         }
         if (material.flags & MATERIAL_FUZZ_NORMAL) {
             surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, unused);
@@ -1080,7 +1081,6 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
         buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
                      onlyDiffuse, walks, flags);
-        if (kFacets && (material.flags & MATERIAL_FACETS)) prepareFacets(frame, surface, hit.n);
 
         if (camera) {
             path.flags |= PATH_ALPHA;

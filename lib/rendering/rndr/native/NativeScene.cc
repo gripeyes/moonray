@@ -1953,8 +1953,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_PIGMENT;
         }
         if (read.get<rdl2::Bool>("microfacet_normals", false)) {
-            if (coat || read.get<rdl2::Bool>("physical_layers", false))
-                refuse("microfacet normals across layered interfaces");
             m.flags |= native::MATERIAL_FACETS;
         }
         if (metallic != 0.f || read.binding("metallic")) m.metalFilm = addMetal(object);
