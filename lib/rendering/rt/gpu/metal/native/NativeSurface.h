@@ -294,6 +294,7 @@ struct Hit
     float2 st, footprint;
     float distance;
     float time;
+    float edgeDistance2;
     float shadowEpsilon;
     uint overrides[MLI_MAX_LEVELS_COUNT];
     uint overrideCount;

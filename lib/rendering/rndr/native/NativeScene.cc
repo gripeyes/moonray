@@ -2446,6 +2446,11 @@ NativeScene::addLayers(const FrameState& fs)
             case AOV_SCHEMA_ID_STATE_ST: layer.source = native::LAYER_ST; break;
             case AOV_SCHEMA_ID_STATE_DPDS: layer.source = native::LAYER_DPDS; break;
             case AOV_SCHEMA_ID_STATE_DPDT: layer.source = native::LAYER_DPDT; break;
+            case AOV_SCHEMA_ID_STATE_DSDX: layer.source = native::LAYER_DSDX; break;
+            case AOV_SCHEMA_ID_STATE_DSDY: layer.source = native::LAYER_DSDY; break;
+            case AOV_SCHEMA_ID_STATE_DTDX: layer.source = native::LAYER_DTDX; break;
+            case AOV_SCHEMA_ID_STATE_DTDY: layer.source = native::LAYER_DTDY; break;
+            case AOV_SCHEMA_ID_WIREFRAME: layer.source = native::LAYER_WIRE; mFrame.wire = 1; break;
             case AOV_SCHEMA_ID_STATE_MOTION: layer.source = native::LAYER_MOTION; motion = true; break;
             case AOV_SCHEMA_ID_STATE_DEPTH: layer.source = native::LAYER_DEPTH; break;
             default: refuse("an unsupported surface state output"); break;
@@ -2754,6 +2759,8 @@ NativeScene::update(const FrameState& fs)
     if (!(resolution > 0.f)) refuse("non-positive resolution scale");
     const float samples = std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
     const float scale = 1.f + fs.mTextureBlur * (samples > 1.f ? 2.f : 1.f);
+    mFrame.primaryDifferential = 1.f / min(2.f, samples);
+    mFrame.differentialScale = max(1.f, scale / resolution);
     mFrame.textureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, scale / resolution);
     mFrame.primaryTextureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, samples * .5f);
     if (fs.mFastMode != FastRenderMode::NORMALS || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) {
