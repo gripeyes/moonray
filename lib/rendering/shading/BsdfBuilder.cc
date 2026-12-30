@@ -1109,21 +1109,27 @@ public:
         }
 
         if (transWeight > 0.f) {
-            // only isotropic microfacet transmission supported currently
-            float favg, favgInv;
-            shading::averageFresnelReflectance(
-                    ior.getTransmitted()/ior.getIncident(),
-                    favg, favgInv);
-            // TODO: MOONSHINE-1035
-            // Relative IOR == 1 is not handled and neither is thinGeometry
-            trans = mTls->mArena->allocWithArgs<TransmissionCookTorranceBsdfLobe>(
-                    component.getN(),
-                    avgTransmissionRoughness,
-                    ior.getIncident(),
-                    ior.getTransmitted(),
-                    component.getTint(),
-                    favg, favgInv,
-                    component.getAbbeNumber());
+            // The refraction half-vector degenerates at matched indices.
+            // Retain the historical rough thin-sheet response otherwise.
+            if (ior.getRatio() == 1.f) {
+                trans = mTls->mArena->allocWithArgs<MirrorTransmissionBsdfLobe>(
+                        component.getN(), ior.getIncident(), ior.getTransmitted(),
+                        component.getTint(), component.getAbbeNumber());
+            } else {
+                // only isotropic microfacet transmission supported currently
+                float favg, favgInv;
+                shading::averageFresnelReflectance(
+                        ior.getTransmitted()/ior.getIncident(),
+                        favg, favgInv);
+                trans = mTls->mArena->allocWithArgs<TransmissionCookTorranceBsdfLobe>(
+                        component.getN(),
+                        avgTransmissionRoughness,
+                        ior.getIncident(),
+                        ior.getTransmitted(),
+                        component.getTint(),
+                        favg, favgInv,
+                        component.getAbbeNumber());
+            }
         }
 
         Fresnel * fresnel = nullptr;
