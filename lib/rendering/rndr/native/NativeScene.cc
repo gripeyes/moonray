@@ -3301,6 +3301,9 @@ NativeScene::update(const FrameState& fs)
     if (fs.mRenderMode != RenderMode::BATCH && fs.mRenderMode != RenderMode::PROGRESSIVE) {
         refuse("checkpoints and real-time mode");
     }
+    if (fs.mRenderMode == RenderMode::PROGRESS_CHECKPOINT &&
+        (fs.mSamplingMode != SamplingMode::UNIFORM || fs.mCheckpointMode != CheckpointMode::QUALITY_BASED))
+        refuse("nonuniform or time-based native checkpoints");
     if (scene.getResumeRender()) refuse("resumed renders");
     if (fs.mNumRenderNodes > 1) refuse("several render machines");
     if (fs.mSimulationMode) refuse("the path visualizer");

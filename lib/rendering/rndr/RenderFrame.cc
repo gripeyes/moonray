@@ -192,11 +192,16 @@ RenderDriver::renderFrame(RenderDriver *driver, const FrameState &fs)
 
     bool rendered = false;
 #if MOONRAY_USE_METAL
+    driver->mNativeCheckpointActive = false;
     if (fs.mNative) {
-        const NativeResult result = nativeRenderFrame(driver, fs);
-        rendered = result != NativeResult::UNSUPPORTED;
-        canceled = result == NativeResult::CANCELED;
-        if (!rendered) {
+        if (fs.mRenderMode == RenderMode::PROGRESS_CHECKPOINT) {
+            driver->mNativeCheckpointActive = beginNativeCheckpoint(driver, fs);
+        } else {
+            const NativeResult result = nativeRenderFrame(driver, fs);
+            rendered = result != NativeResult::UNSUPPORTED;
+            canceled = result == NativeResult::CANCELED;
+        }
+        if (!rendered && !driver->mNativeCheckpointActive) {
             driver->createXPUQueues(fs.mGPUAccel);
             fs.mEmbreeAccel->finish();
         }

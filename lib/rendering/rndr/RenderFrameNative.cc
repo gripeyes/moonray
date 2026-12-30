@@ -13,6 +13,7 @@
 #include "ResumeHistoryMetaData.h"
 #include "native/NativeRenderer.h"
 #include "native/NativeOutputSampleMapPass.h"
+#include "native/NativeOutputCheckpoint.h"
 
 #include <scene_rdl2/render/logging/logging.h>
 
