@@ -15,6 +15,7 @@
 #include "NativeSurface.h"
 #include "NativeLight.h"
 #include "NativeOutputSampling.metal.h"
+#include "NativeOutputPreview.metal.h"
 
 namespace moonray {
 namespace native {
@@ -979,7 +980,11 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool legacyBounce = kLegacyWalk && (path.flags & PATH_LEGACY_BOUNCE);
         const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
         bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
-                                 indirectOrigin, direction, farthest, hit, &bump);
+                                 indirectOrigin, direction, farthest, hit, kOutputPreview ? nullptr : &bump);
+        if (kOutputPreview) {
+            path.radiance = found ? fastPreviewColor(frame, hit, direction) : float3(0.f);
+            return false;
+        }
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
         for (uint i = 0; found && frame.maxPresence; ++i) {
@@ -1352,7 +1357,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
     const bool mirror = !lobe.diffuse() && !structured(lobe) && lobe.roughness < kLightEpsilon;
     const uint kind = lobe.diffuse() ? 1 : mirror ? 3 : 2;
-    const uint limits[4] = {frame.maxDepth, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
+    const uint limits[4] = {frame.maxDepthOrPreviewMode, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
     const bool goesOn = depths.x < limits[0] && depths[kind] < limits[kind];
     depths.x++;
     depths[kind]++;

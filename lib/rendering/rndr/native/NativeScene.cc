@@ -3,6 +3,7 @@
 
 #include "NativeScene.h"
 #include "NativeOutputSampleMap.h"
+#include "NativeOutputPreview.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -3247,7 +3248,7 @@ NativeScene::update(const FrameState& fs)
     };
     mFrame.splits = max(1u, squared(rdl2::SceneVariables::sBsdfSamplesSqrt));
     mFrame.lightSamples = squared(rdl2::SceneVariables::sLightSamplesSqrt);
-    mFrame.maxDepth = clamp(vars.get(rdl2::SceneVariables::sMaxDepth), 0, 250);
+    mFrame.maxDepthOrPreviewMode = clamp(vars.get(rdl2::SceneVariables::sMaxDepth), 0, 250);
     mFrame.maxDiffuse = clamp(vars.get(rdl2::SceneVariables::sMaxDiffuseDepth), 0, 250);
     mFrame.maxGlossy = clamp(vars.get(rdl2::SceneVariables::sMaxGlossyDepth), 0, 250);
     mFrame.maxMirror = clamp(vars.get(rdl2::SceneVariables::sMaxMirrorDepth), 0, 250);
@@ -3267,8 +3268,11 @@ NativeScene::update(const FrameState& fs)
     const float resolution = vars.get(rdl2::SceneVariables::sResKey);
     if (!(resolution > 0.f)) refuse("non-positive resolution scale");
     setNativeSampleDifferentials(mFrame, fs.mMaxSamplesPerPixel, fs.mTextureBlur, resolution);
-    if (fs.mFastMode != FastRenderMode::NORMALS || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) {
-        if (fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) refuse("the fast preview mode");
+    mFastPreview = fs.mRenderMode == RenderMode::PROGRESSIVE_FAST;
+    if (mFastPreview) {
+        mFrame.maxDepthOrPreviewMode = nativePreviewMode(fs.mFastMode);
+        if (mFrame.maxDepthOrPreviewMode == native::PREVIEW_INVALID) refuse("invalid fast preview output");
+        refuse("the fast preview mode");
     }
     if (fs.mRenderMode != RenderMode::BATCH && fs.mRenderMode != RenderMode::PROGRESSIVE) {
         refuse("checkpoints and real-time mode");
@@ -3338,7 +3342,7 @@ readAttribute(int index, float missing, const shading::Intersection& isect, floa
 uint32_t
 NativeScene::extraFeatures() const
 {
-    uint32_t extra = 0;
+    uint32_t extra = mFastPreview ? native::EXTRA_OUTPUT_PREVIEW : 0u;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     for (const auto& layer : mLayers)

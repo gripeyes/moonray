@@ -65,7 +65,8 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
     const auto updateDisplayFilters = [&] {
         if (!displayFilters.hasDisplayFilters()) return;
         displayFilters.requestAllTilesUpdate();
-        if (fs.mRenderMode == RenderMode::PROGRESSIVE) fs.mRenderContext->runDisplayFiltersBatch();
+        if (fs.mRenderMode == RenderMode::PROGRESSIVE || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST)
+            fs.mRenderContext->runDisplayFiltersBatch();
     };
     const bool adaptive = fs.mSamplingMode == SamplingMode::ADAPTIVE;
     unsigned most = fs.mMaxSamplesPerPixel;

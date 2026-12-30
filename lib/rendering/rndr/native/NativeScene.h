@@ -76,6 +76,7 @@ public:
     std::set<std::string> mObstacles;
 
     native::Frame mFrame = {};
+    bool mFastPreview = false;
     std::vector<native::Material> mMaterials;
     uint32_t mWalkWaves = 0;                // more dispatches for random walks. 0 without any
     std::vector<native::Texture> mTextures;

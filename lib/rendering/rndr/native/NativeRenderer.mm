@@ -831,6 +831,8 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     double gpuSeconds = 0.;
     unsigned buffers = 0;
     const native::Frame& frame = m.mScene.mFrame;
+    const bool fastPreview = m.mScene.mFastPreview;
+    const uint32_t stepCount = fastPreview ? 1u : frame.maxDepthOrPreviewMode + 2 + m.mScene.mWalkWaves;
     if (differentialSamples) {
         native::Frame sampledFrame = frame;
         const auto& variables = fs.mScene->getRdlSceneContext()->getSceneVariables();
@@ -904,7 +906,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     compute(encoder, m.mBegin, count);
 
                     // One surface at a time. The last one only looks for lights.
-                    for (uint32_t depth = 0; depth < frame.maxDepth + 2 + m.mScene.mWalkWaves; ++depth) {
+                    for (uint32_t depth = 0; depth < stepCount; ++depth) {
                         const uint32_t reading = depth & 1, filling = 1 - reading;
                         [encoder setBuffer:m.mCounts offset:0 atIndex:0];
                         [encoder setBuffer:m.mArguments offset:0 atIndex:1];
@@ -958,7 +960,9 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         for (size_t i = range.begin(); i < range.end(); ++i) {
             const native::Pixel& p = results[i];
             using scene_rdl2::fb_util::RenderColor;
-            const RenderColor sum(p.sum[0], p.sum[1], p.sum[2], p.sum[3]), odd(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
+            const RenderColor sum(p.sum[0], p.sum[1], p.sum[2], p.sum[3]);
+            const RenderColor odd = fastPreview ? RenderColor(0.f, 0.f, 0.f, 0.f)
+                                               : RenderColor(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
             film.addSamplesToRenderBuffer(pixels[i].x, pixels[i].y, sum, float(samples), &odd);
             const float* own = values + i * frame.layerFloats;
             if (cryptomatte) {
@@ -971,6 +975,11 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                 }
             }
             if (!layers) continue;
+            if (fastPreview) {
+                schema.initFloatArray(aovs.data());
+                film.addSamplesToAovBuffer(pixels[i].x, pixels[i].y, scene_rdl2::math::pos_inf, aovs.data());
+                continue;
+            }
             std::copy_n(own, aovs.size(), aovs.begin());
             size_t offset = 0;
             for (const auto& entry : schema) {

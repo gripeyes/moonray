@@ -173,7 +173,14 @@ enum Features
 enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
-    EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26
+    EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
+    EXTRA_OUTPUT_PREVIEW = 1u << 27
+};
+
+enum FastPreviewMode : uint
+{
+    PREVIEW_NORMALS, PREVIEW_SHADING_NORMALS, PREVIEW_FACING_RATIO,
+    PREVIEW_INVERSE_FACING_RATIO, PREVIEW_UVS, PREVIEW_INVALID
 };
 
 enum MaterialFlags
@@ -587,7 +594,8 @@ struct Frame
     uint apertureOffset, apertureSides, apertureWidth, apertureHeight;
     float filterWidth;
 
-    uint maxDepth, maxDiffuse, maxGlossy, maxMirror;
+    uint maxDepthOrPreviewMode; // FastPreviewMode when EXTRA_OUTPUT_PREVIEW is enabled
+    uint maxDiffuse, maxGlossy, maxMirror;
     uint splits;                // paths averaged into one sample
     uint lightSamples;
     float roughnessClamp;
