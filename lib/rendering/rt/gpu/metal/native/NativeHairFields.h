@@ -12,7 +12,13 @@ enum HairScatteringFlags
     HAIR_SCATTER_TRRT = 1u << 3,
     HAIR_INDEPENDENT_TRT = 1u << 4,
     HAIR_INDEPENDENT_TT = 1u << 5,
-    HAIR_SCATTER_GLINT = 1u << 6
+    HAIR_SCATTER_GLINT = 1u << 6,
+    HAIR_SCATTER_SEPARATE = 1u << 7
+};
+
+enum HairOrder : uint
+{
+    HAIR_ORDER_MIXTURE, HAIR_ORDER_R, HAIR_ORDER_TRT, HAIR_ORDER_TT, HAIR_ORDER_TRRT
 };
 
 struct HairScatteringSlots

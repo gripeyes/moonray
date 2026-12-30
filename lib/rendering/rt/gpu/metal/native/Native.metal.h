@@ -694,7 +694,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
     uint count = 0;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (!(layer.attribute & (lobe.hairSpecular() ? 3u : lobe.transmits() ? 2u : 1u))) continue;
+        if (!(layer.attribute & (lobe.hairSpecular() && lobe.hairOrder() == HAIR_ORDER_MIXTURE ? 3u : lobe.transmits() ? 2u : 1u))) continue;
         const bool mirror = !structured(lobe) && lobe.roughness < kLightEpsilon;
         if (!(layer.attribute & (lobe.diffuse() ? 4u : mirror ? 16u : 8u))) continue;
         ++count;
@@ -705,14 +705,15 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         }
         if (layer.source == LAYER_LOBE_ROUGHNESS) {
             const bool anisotropic = !lobe.transmits() && (lobe.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL));
-            if (lobe.hairSpecular()) value.xy += float2(lobe.roughness, surface.hairScattering.ttAzimuthalRoughness);
+            if (lobe.hairSpecular()) value.xy += float2(lobe.roughness, lobe.hairOrder() == HAIR_ORDER_MIXTURE ?
+                surface.hairScattering.ttAzimuthalRoughness : lobe.oneMinusAverage);
             else value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
             continue;
         }
         if (layer.source == LAYER_LOBE_COLOR) {
             // BsdfLobe::getProperty uses scale and normal-incidence Fresnel.
             // Lambert and velvet instead expose their intrinsic color.
-            if (lobe.hairSpecular()) value += surface.hairScattering.color;
+            if (lobe.hairSpecular()) value += lobe.hairOrder() == HAIR_ORDER_MIXTURE ? surface.hairScattering.color : lobe.color;
             else if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN ||
                 lobe.kind == LOBE_FABRIC) value += lobe.color;
             else if (structured(lobe)) value += lobe.weight;
@@ -1328,8 +1329,18 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (kLobeLightSets && linked) {
             if (!trapped && !lobe.hairSpecular()) f = evalLobe(frame, surface, lobe, next, pdf);
             pdf *= lobe.pick;
-        } else if (trapped || lobe.hairSpecular()) pdf *= lobe.pick;
-        else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
+        } else if (trapped || lobe.hairSpecular()) {
+            pdf *= lobe.pick;
+            if (lobe.hairOrder() != HAIR_ORDER_MIXTURE) {
+                for (uint i = 0; i < surface.count; ++i) {
+                    thread const Lobe& other = surface.lobes[i];
+                    if (i == chosen || other.pick <= 0.f) continue;
+                    float otherPdf;
+                    f += evalLobe(frame, surface, other, next, otherPdf);
+                    pdf += other.pick * otherPdf;
+                }
+            }
+        } else f = evalSurface(frame, surface, next, 1.f, 1.f, ~0u, pdf);
         if (pdf <= 0.f || !all(isfinite(f)) || maxOf(f) <= 0.f) return false;
         throughput *= f / pdf;
     }

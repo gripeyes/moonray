@@ -174,28 +174,6 @@ inline float3 evalHairOrders(thread const Lobe& lobe, thread const HairScatterin
     return value * lobe.weight;
 }
 
-inline float3 evalHairReflection(thread const Lobe& lobe, thread const HairScattering& hair,
-                                 float3 wo, float3 wi, thread float& pdf)
-{
-    const float sinThetaI = clamp(dot(lobe.normal, wi), -1.f, 1.f);
-    const float sinThetaO = clamp(dot(lobe.normal, wo), -1.f, 1.f);
-    const float2 outgoing(sinThetaO, hairRadialCosine(sinThetaO));
-    const float2 incoming(sinThetaI, hairRadialCosine(sinThetaI));
-    const HairAzimuthFrame frame = hairAzimuthFrame(lobe, hair, wo);
-    const float3 across = wi - lobe.normal * sinThetaI;
-    float phiIn = 0.f;
-    if (dot(across, across) > kHairEpsilon) {
-        phiIn = frame.custom ? atan2(dot(across, frame.basis.y), dot(across, frame.basis.x)) :
-                               acos(clamp(dot(normalize(across), frame.basis.x), -1.f, 1.f));
-    }
-    const float phiD = hairWrapAngle(frame.outgoing - phiIn);
-    const float difference = .5f * abs(asin(sinThetaO) - asin(sinThetaI));
-    const float3 absorption = hairAbsorption(lobe, hair, outgoing, difference);
-    const float3 transmission = hairSaturateTransmission(absorption, abs(phiD), hair.ttSaturation);
-    return evalHairOrders(lobe, hair, outgoing, incoming, phiD, frame.outgoing + phiIn, difference, absorption, transmission,
-                          hairSamplingWeights(lobe, hair, absorption, transmission, outgoing.y), pdf);
-}
-
 inline float sampleHairLongitudinal(float u, float variance, float shift, float2 outgoing)
 {
     const uint bits = uint(min(u, 0x1.fffffep-1f) * 4294967296.f);
@@ -206,9 +184,40 @@ inline float sampleHairLongitudinal(float u, float variance, float shift, float2
     return clamp(hairShiftAngle(float2(sine, hairRadialCosine(sine)), -shift).x, -1.f, 1.f);
 }
 
+#include "NativeHairSeparate.metal.h"
+
+inline float3 evalHairReflection(thread const Lobe& lobe, thread const HairScattering& hair,
+                                 float3 wo, float3 wi, thread float& pdf)
+{
+    const float sinThetaI = clamp(dot(lobe.normal, wi), -1.f, 1.f);
+    const float sinThetaO = clamp(dot(lobe.normal, wo), -1.f, 1.f);
+    const float2 outgoing(sinThetaO, hairRadialCosine(sinThetaO));
+    const float2 incoming(sinThetaI, hairRadialCosine(sinThetaI));
+    const bool separate = lobe.hairOrder() != HAIR_ORDER_MIXTURE;
+    if (separate && abs(sinThetaI) >= 1.f - kHairEpsilon) {
+        pdf = 0.f;
+        return 0.f;
+    }
+    const HairAzimuthFrame frame = separate ? separateHairFrame(lobe, hair, wo) : hairAzimuthFrame(lobe, hair, wo);
+    const float3 across = wi - lobe.normal * sinThetaI;
+    float phiIn = 0.f;
+    if (dot(across, across) > kHairEpsilon) {
+        phiIn = frame.custom ? atan2(dot(across, frame.basis.y), dot(across, frame.basis.x)) :
+                               acos(clamp(dot(normalize(across), frame.basis.x), -1.f, 1.f));
+    }
+    const float phiD = hairWrapAngle(frame.outgoing - phiIn);
+    const float difference = .5f * abs(asin(sinThetaO) - asin(sinThetaI));
+    const float3 absorption = hairAbsorption(lobe, hair, outgoing, difference);
+    if (separate) return evalSeparateHair(lobe, hair, outgoing, incoming, frame.outgoing, phiIn, absorption, pdf);
+    const float3 transmission = hairSaturateTransmission(absorption, abs(phiD), hair.ttSaturation);
+    return evalHairOrders(lobe, hair, outgoing, incoming, phiD, frame.outgoing + phiIn, difference, absorption, transmission,
+                          hairSamplingWeights(lobe, hair, absorption, transmission, outgoing.y), pdf);
+}
+
 inline float3 sampleHairReflection(thread const Lobe& lobe, thread const HairScattering& hair,
                                    float3 wo, float2 u, thread float3& value, thread float& pdf)
 {
+    if (lobe.hairOrder() != HAIR_ORDER_MIXTURE) return sampleSeparateHair(lobe, hair, wo, u, value, pdf);
     if (!(hair.flags & (HAIR_SCATTER_R | HAIR_SCATTER_TRT | HAIR_SCATTER_TT | HAIR_SCATTER_TRRT))) return 0.f;
     const float sinOut = clamp(dot(lobe.normal, wo), -1.f, 1.f);
     const float thetaOut = asin(sinOut);
@@ -276,21 +285,39 @@ inline void buildHairReflection(thread Surface& surface, const device Frame& fra
     hair.color = saturate(evaluate(frame, tiles, material.albedo, ctx));
     hair.absorption = hairAbsorptionCoefficient(hair.color, azimuthal);
     hair.cuticleLayers = lobe.reflectedRatio == 2.f ? .5f + saturate(average(evaluate(frame, tiles, slots.cuticleThickness, ctx))) : 1.f;
+    float roughnessTRT = 0.f, roughnessTT = 0.f;
     if (hair.flags & HAIR_SCATTER_TRT) {
         const float roughness = hair.flags & HAIR_INDEPENDENT_TRT ?
             average(evaluate(frame, tiles, slots.secondaryRoughness, ctx)) : 2.f * rawRoughness;
-        hair.longitudinalVariance.y = hairLongitudinalVariance(clamp(roughness, lowerRoughness, upperRoughness));
+        roughnessTRT = clamp(roughness, lowerRoughness, upperRoughness);
+        hair.longitudinalVariance.y = hairLongitudinalVariance(roughnessTRT);
         hair.shift.y = clamp(average(evaluate(frame, tiles, slots.secondaryShift, ctx)), -10.f, 10.f) * (kPi / 180.f);
         hair.tints[1] = evaluate(frame, tiles, slots.secondaryTint, ctx);
     }
     if (hair.flags & HAIR_SCATTER_TT) {
         const float roughness = hair.flags & HAIR_INDEPENDENT_TT ?
             average(evaluate(frame, tiles, slots.transmissionRoughness, ctx)) : .5f * rawRoughness;
-        hair.longitudinalVariance.z = hairLongitudinalVariance(clamp(roughness, lowerRoughness, upperRoughness));
+        roughnessTT = clamp(roughness, lowerRoughness, upperRoughness);
+        hair.longitudinalVariance.z = hairLongitudinalVariance(roughnessTT);
         hair.shift.z = clamp(average(evaluate(frame, tiles, slots.transmissionShift, ctx)), -10.f, 10.f) * (kPi / 180.f);
         hair.tints[2] = evaluate(frame, tiles, slots.transmissionTint, ctx);
         hair.ttSaturation = average(evaluate(frame, tiles, slots.transmissionSaturation, ctx));
     }
     if (hair.flags & HAIR_SCATTER_GLINT) resolveHairGlints(hair, slots, frame, tiles, ctx, lobe.normal, minRoughness);
+    if (hair.flags & HAIR_SCATTER_SEPARATE) {
+        if (hair.flags & HAIR_SCATTER_R)
+            addSeparateHair(surface, lobe, HAIR_ORDER_R, lobe.roughness, hair.shift.x, 1.f, 1.f, .75f);
+        if (hair.flags & HAIR_SCATTER_TT)
+            addSeparateHair(surface, lobe, HAIR_ORDER_TT, roughnessTT, hair.shift.z, hair.tints[2], hair.color, hair.ttAzimuthalRoughness);
+        if (hair.flags & HAIR_SCATTER_TRT)
+            addSeparateHair(surface, lobe, HAIR_ORDER_TRT, roughnessTRT, hair.shift.y, hair.tints[1], hair.color, .75f);
+        if (hair.flags & HAIR_SCATTER_TRRT)
+            addSeparateHair(surface, lobe, HAIR_ORDER_TRRT, clamp(4.f * rawRoughness, lowerRoughness, upperRoughness), 0.f, 1.f, hair.color, .75f);
+        float total = 0.f;
+        for (uint i = 0; i < surface.count; ++i) total += surface.lobes[i].pick;
+        for (uint i = 0; i < surface.count; ++i) surface.lobes[i].pick /= total;
+        return;
+    }
+    lobe.alpha = hair.longitudinalVariance.x;
     surface.lobes[surface.count++] = lobe;
 }

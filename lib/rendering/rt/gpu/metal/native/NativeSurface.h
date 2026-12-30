@@ -886,7 +886,8 @@ enum LobeFlags : uint
     LOBE_COUPLED    = 1 << 1,           // shares its energy with a glass lobe
     LOBE_COATED     = 1 << 2,
     LOBE_BRUSHED    = 1 << 3,           // Beckmann with two widths
-    LOBE_DIRECTIONAL = 1 << 4          // two widths from filtered slope covariance
+    LOBE_DIRECTIONAL = 1 << 4,         // two widths from filtered slope covariance
+    LOBE_HAIR_ORDER_SHIFT = 16
 };
 
 inline float2 brushingDirection(float2 v)
@@ -921,10 +922,12 @@ struct Lobe
     bool diffuse() const thread { return kind >= LOBE_LAMBERT; }
     bool transmits() const thread
     {
-        return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
+        return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) ||
+               (kTranslucent && kind == LOBE_TRANSLUCENT) || hairOrder() == HAIR_ORDER_TT;
     }
     bool hairDiffuse() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_DIFFUSE; }
     bool hairSpecular() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_R; }
+    HairOrder hairOrder() const thread { return hairSpecular() ? HairOrder((flags >> LOBE_HAIR_ORDER_SHIFT) & 7u) : HAIR_ORDER_MIXTURE; }
     bool spherical() const thread { return hairDiffuse() || hairSpecular(); }
     bool matchesSide(bool below) const thread { return spherical() || transmits() == below; }
     uint event() const thread
@@ -1249,7 +1252,8 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
-    if (lobe.spherical()) return lobe.diffuse() ? evalHairDiffuse(lobe, wo, wi, pdf) : evalHairReflection(lobe, surface.hairScattering, wo, wi, pdf);
+    if (lobe.hairDiffuse()) return evalHairDiffuse(lobe, wo, wi, pdf);
+    if (lobe.hairSpecular()) return evalHairReflection(lobe, surface.hairScattering, wo, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
