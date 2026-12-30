@@ -232,10 +232,9 @@ public:
         const auto pVolume = static_cast<geom::internal::VdbVolume*>(pImpl);
 
         if (!pVolume->isEmpty()) {
-            mParentGroup->mHasVdb = true;
-            // Volumes are only visible for regular rays intersected in Scene::intersectVolumes()
-            // so we don't need to consider them because that calls scalar Embree intersect()
-            // which isn't vectorized.
+            // Native Metal reads the density tree. Regular Metal rays still
+            // leave volumes to Embree's separate volume traversal.
+            mParentGroup->mVdbVolumes.push_back(pVolume);
         }
     }
 
@@ -1453,7 +1452,8 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
         };
-        if (group->mHasVdb || !group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        if (!allowNativeVolume && !group->mVdbVolumes.empty()) return false;
         for (const auto* prim : group->mCustomPrimitives) {
             // Native Metal handles root volume boxes with a separate slab test.
             if (allowNativeVolume && prim->mVolume && dynamic_cast<const MetalGPUBox*>(prim)) continue;
@@ -1761,7 +1761,18 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             }
             analytic = true;
         }
-        if (group->mHasVdb) return "volumes";
+        for (const auto* vdb : group->mVdbVolumes) {
+            if (group != mRootGroup) return "a VDB instance";
+            if (!mRootGroup->mTopLevelIAS) return "a VDB without native surface geometry";
+            if (!boxes.empty()) return "multiple volumes";
+            const int assignment = vdb->getIntersectionAssignmentId(0);
+            if (!vdb->getShadowLinkings().empty()) return "volume shadow linking";
+            NativeVolumeBox input = {};
+            input.assignment = assignment;
+            input.visibility = vdb->getRdlGeometry()->getVisibilityMask();
+            input.vdb = vdb;
+            boxes.push_back(input);
+        }
         for (const auto* instance : group->mInstances) {
             const auto* attrs = instance->mInstance->getAttributes();
             if (attrs && !attrs->containsOnly(accepted)) {

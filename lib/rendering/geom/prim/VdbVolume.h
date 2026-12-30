@@ -485,6 +485,28 @@ public:
     }
 
 
+    /// Static affine scalar density sampled by the native renderer.
+    const openvdb::FloatGrid* getStaticDensityGrid() const
+    {
+        if (mTopologyIntersectors.empty() || !mLinearTransform[0] || mBakedDensitySampler.mIsValid ||
+            (mVdbVelocity && mVdbVelocity->hasVelocityGrid()) || mRenderToPrim[0] != mRenderToPrim[1]) {
+            return nullptr;
+        }
+        return mTopologyGrid.get();
+    }
+
+    const scene_rdl2::math::Mat4f& getDensityRenderToIndex() const
+    {
+        return mLinearTransform[0]->mRenderToIndex;
+    }
+
+    const openvdb::CoordBBox& getDensityIndexBounds() const
+    {
+        return mTopologyIntersectors.front().bbox();
+    }
+
+    Interpolation getDensityInterpolation() const { return mInterpolationMode; }
+
     // This transformation is only used for baking the volume shader into a grid.
     // We only return the first time sample because currently volume shaders do not
     // blur with the geometry. Blurring VolumeShaders is a TODO if requested.

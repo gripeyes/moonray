@@ -6,6 +6,7 @@
 #include <cstdint>
 
 namespace moonray {
+namespace geom { namespace internal { class VdbVolume; } }
 namespace rt {
 
 struct NativeVolumeBox
@@ -14,6 +15,7 @@ struct NativeVolumeBox
     float halfSize[3];
     int assignment;
     uint32_t visibility;            // unshifted RDL2 visibility mask
+    const geom::internal::VdbVolume* vdb;  // on the owning accelerator generation
 };
 
 } // namespace rt

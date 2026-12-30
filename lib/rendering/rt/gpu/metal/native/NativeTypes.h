@@ -551,6 +551,10 @@ struct Medium
     NativeVec3 halfSize, extinction, albedo, emission;
     float g;
     uint visibility, assignment;
+    int grid;
+    uint gridInterpolation;
+    NativeVec3 gridCenter;
+    float step, shadowStep;
 };
 
 struct Frame
@@ -634,6 +638,7 @@ struct Frame
     NATIVE_PTR(ColorCorrection) corrections;
     NATIVE_PTR(Adjustment) adjustments;
     NATIVE_PTR(Medium) media;
+    NATIVE_PTR(float) volumeGrids;
 };
 
 // What one dispatch renders

@@ -3,6 +3,7 @@
 
 #include "NativeScene.h"
 #include "NativeFilters.h"
+#include "NativeVdbVolume.h"
 
 #include <moonray/common/noise/Perlin.h>
 #include <moonray/rendering/rndr/RenderOutputDriver.h>
@@ -2868,9 +2869,10 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
     if (!geometry) return reject("a missing volume geometry assignment");
     isect.init(geometry);
     const shading::State state(&isect);
-    const Color extinction = shader->extinct(nullptr, state, sWhite, 0.f);
+    const Color extinction = shader->extinct(nullptr, state, sWhite, box.vdb ? -1.f : 0.f);
     const Color albedo = shader->albedo(nullptr, state, sWhite, 0.f);
-    const Color temperature = (shader->getProperties() & rdl2::VolumeShader::IS_EMISSIVE) ? sWhite : sBlack;
+    const Color temperature = !box.vdb && (shader->getProperties() & rdl2::VolumeShader::IS_EMISSIVE)
+        ? sWhite : sBlack;
     const Color emission = shader->emission(nullptr, state, temperature);
     const float g = shader->anisotropy(nullptr, state);
     const auto nonnegative = [](const Color& c) {
@@ -2890,6 +2892,13 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
     medium.g = g;
     medium.visibility = box.visibility;
     medium.assignment = box.assignment;
+    medium.grid = -1;
+    if (box.vdb) {
+        const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
+        if (reason) return reject(reason);
+        // Keep CPU transport until the native shader can march this grid.
+        return reject("VDB volume transport");
+    }
     mMedia.push_back(medium);
     mFrame.mediumCount = uint32_t(mMedia.size());
     mFrame.volumeSamples = vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples);

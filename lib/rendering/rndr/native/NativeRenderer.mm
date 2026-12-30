@@ -127,7 +127,7 @@ struct NativeRenderer::Impl
 
     NativeScene mScene;
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions,
-           mLights, mLightLists, mMedia,
+           mLights, mLightLists, mMedia, mVolumeGrids,
         mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
         mPhysicalLayers, mCorrections, mAdjustments;
     Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
@@ -674,7 +674,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
         mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers, mCorrections, mAdjustments, mMedia
+        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers, mCorrections, mAdjustments, mMedia, mVolumeGrids
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
     std::vector<id<MTLResource>> tiles;
@@ -762,6 +762,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         if (!m.upload(m.mAssignments, m.mScene.mAssignments) || !m.upload(m.mMaterials, m.mScene.mMaterials) ||
             !m.upload(m.mTextures, m.mScene.mTextures) || !m.upload(m.mMapInstructions, m.mScene.mMapInstructions) ||
             !m.upload(m.mLights, m.mScene.mLights) || !m.upload(m.mMedia, m.mScene.mMedia) ||
+            !m.upload(m.mVolumeGrids, m.mScene.mVolumeGrids) ||
             !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers) ||
             !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves) ||
             !m.upload(m.mAdjustments, m.mScene.mAdjustments) ||
@@ -780,6 +781,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.lights = [m.mLights.get() gpuAddress];
         frame.lightLists = [m.mLightLists.get() gpuAddress];
         frame.media = [m.mMedia.get() gpuAddress];
+        frame.volumeGrids = [m.mVolumeGrids.get() gpuAddress];
         frame.distributions = [m.mDistributions.get() gpuAddress];
         frame.instances = [m.mInstances.get() gpuAddress];
         frame.layers = [m.mLayers.get() gpuAddress];

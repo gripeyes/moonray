@@ -85,6 +85,7 @@ public:
     std::vector<native::MapInstruction> mMapInstructions;
     std::vector<native::Assignment> mAssignments;
     std::vector<native::Medium> mMedia;
+    std::vector<float> mVolumeGrids;
     std::vector<native::Light> mLights;
     std::vector<const pbr::ImageDistribution*> mLightImages;    // one per light, may be null
     std::vector<uint32_t> mLightLists;
