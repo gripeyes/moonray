@@ -99,6 +99,8 @@ struct NativeRenderer::Impl
     Held<id<MTLComputePipelineState>> mClear, mBegin, mPrepare, mStep;
     Held<id<MTLIntersectionFunctionTable>> mTable;
     const rt::MetalGPUAccelerator* mAccelerator = nullptr;
+    // Separate the intersection ABI from the two shader feature words.
+    static constexpr uint64_t motionMask = uint64_t{3} << 62;
     uint64_t mFeatures = 0;                 // pipeline key for mStep
     uint64_t mWanted = 0;                   // pipeline key for the scene
     // The program for just the features in use, made while a more general one draws
@@ -190,7 +192,7 @@ NativeRenderer::Impl::make(uint64_t features, const rt::MetalGPUAccelerator::Nat
             id<MTLComputePipelineState> step = nil;
             id<MTLIntersectionFunctionTable> table = nil;
             std::string error;
-            const bool made = maker(static_cast<uint32_t>(making->features), false, &step, &table, &error);
+            const bool made = maker(making->features & ~motionMask, false, &step, &table, &error);
             if (leaving) return;
             making->step = Held<id<MTLComputePipelineState>>(made ? step : nil);
             making->table = Held<id<MTLIntersectionFunctionTable>>(made ? table : nil);
@@ -216,13 +218,14 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     // Scenes do not pay for what their materials and lights do not use
     // A different intersection signature can never reuse the previous
     // pipeline, even when its material specialization is a superset.
-    constexpr uint64_t motionMask = uint64_t{3} << 32;
     const uint32_t motion = accelerator.nativeMotion();
-    const uint64_t signature = uint64_t{motion} << 32;
+    const uint64_t extra = uint64_t{mScene.extraFeatures()} << 32;
+    if (extra & motionMask) return fail("native feature mask exceeds the pipeline key");
+    const uint64_t signature = (uint64_t{motion} << 62) | extra;
     static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
     const uint64_t full = native::FEATURE_ALL | signature;
     mWanted = mScene.features() | signature | (mScene.mFrame.analytic ? native::FEATURE_ANALYTIC : 0);
-    const bool same = (mFeatures & motionMask) == signature && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
+    const bool same = (mFeatures >> 32) == (signature >> 32) && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
     if (same) takeMade();
     if (same && mFeatures == mWanted) return true;
     if (same && (mFeatures & mWanted) == mWanted && mMaking && mMaking->features == mWanted) return true;
@@ -233,7 +236,7 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     const auto use = [&](uint64_t features, bool onlySaved) {
         id<MTLComputePipelineState> step = nil;
         id<MTLIntersectionFunctionTable> table = nil;
-        if (!maker(static_cast<uint32_t>(features), onlySaved, &step, &table, &error)) return false;
+        if (!maker(features & ~motionMask, onlySaved, &step, &table, &error)) return false;
         mStep = Held<id<MTLComputePipelineState>>(step);
         mTable = Held<id<MTLIntersectionFunctionTable>>(table);
         mFeatures = features;
@@ -933,8 +936,8 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         if (profile) {
             // The host can suppress info logs even when profiling was explicitly requested.
             std::fprintf(stderr, "Native Metal pass complete: pixels=%zu samples=%u buffers=%u "
-                         "GPU seconds=%.6f features=%u SIMD width=%zu threadgroup limit=%zu\n",
-                         pixels.size(), samples, buffers, gpuSeconds, unsigned(m.mFeatures),
+                         "GPU seconds=%.6f features=%llu SIMD width=%zu threadgroup limit=%zu\n",
+                         pixels.size(), samples, buffers, gpuSeconds, static_cast<unsigned long long>(m.mFeatures & ~Impl::motionMask),
                          size_t([m.mStep.get() threadExecutionWidth]),
                          size_t([m.mStep.get() maxTotalThreadsPerThreadgroup]));
         }

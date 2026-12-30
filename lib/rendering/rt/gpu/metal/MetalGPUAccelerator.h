@@ -115,7 +115,7 @@ public:
     id<MTLLibrary> getLibrary() const { return mModule; }
     // Makes a native kernel for materials with these native::Features, or only loads one that was
     // made before. It may be called later than the accelerator lives and from any thread.
-    using NativePipelineMaker = std::function<bool(uint32_t features, bool onlySaved,
+    using NativePipelineMaker = std::function<bool(uint64_t features, bool onlySaved,
                                                    id<MTLComputePipelineState>* pipeline,
                                                    id<MTLIntersectionFunctionTable>* table, std::string* errorMsg)>;
     NativePipelineMaker getNativePipelineMaker(const char* kernel, std::string* errorMsg) const;

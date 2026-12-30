@@ -1594,11 +1594,13 @@ MetalGPUAccelerator::getNativePipelineMaker(const char* kernel, std::string* err
         return std::shared_ptr<void>([object retain], [](void* p) { [static_cast<id>(p) release]; });
     };
     return [device = keep(mContext), library = keep(mModule), linked = keep(functions), kernel = std::string(kernel)](
-        uint32_t features, bool onlySaved, id<MTLComputePipelineState>* pipeline,
+        uint64_t features, bool onlySaved, id<MTLComputePipelineState>* pipeline,
         id<MTLIntersectionFunctionTable>* table, std::string* errorMsg) {
         const auto linkedFunctions = static_cast<NSArray*>(linked.get());
         MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
-        [constants setConstantValue:&features type:MTLDataTypeUInt atIndex:0];
+        const uint32_t base = uint32_t(features), extra = uint32_t(features >> 32);
+        [constants setConstantValue:&base type:MTLDataTypeUInt atIndex:0];
+        [constants setConstantValue:&extra type:MTLDataTypeUInt atIndex:1];
         const std::string archive = "native-" + kernel + "-" + std::to_string(features);
         const bool made = createMetalRaygenKernel(static_cast<id<MTLDevice>>(device.get()),
                                                   static_cast<id<MTLLibrary>>(library.get()), linkedFunctions,

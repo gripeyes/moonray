@@ -20,6 +20,9 @@ namespace moonray {
 namespace native {
 
 constant uint kFeatures [[function_constant(0)]];
+// Extra specialization groups: media 0-4, hair 5-9, materials 10-15,
+// maps 16-20, emitters 21-25, outputs 26-29. High two bits are host-only.
+constant uint kExtraFeatures [[function_constant(1)]];
 constant bool kSpatialGraph = kFeatures & FEATURE_SPATIAL_GRAPH;
 constant bool kAdjust = kFeatures & FEATURE_ADJUST;
 constant bool kCorrection = kFeatures & FEATURE_COLOR_CORRECTION;

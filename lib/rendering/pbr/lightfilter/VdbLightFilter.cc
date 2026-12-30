@@ -119,9 +119,8 @@ VdbLightFilter::update(const LightFilterMap& /*lightFilters*/,
     mVdbPos[1] = vdb2Render1.row3().toVec3();
 
     // update vdb
-    if (mDensitySampler) {
-        delete mDensitySampler;
-    }
+    delete mDensitySampler;
+    mDensitySampler = nullptr;
     std::string vdbFilename = mRdlLightFilter->get(sVdbMapKey);
     std::string densityGridName = mRdlLightFilter->get(sDensityGridNameKey);
     if(densityGridName.empty()) {
