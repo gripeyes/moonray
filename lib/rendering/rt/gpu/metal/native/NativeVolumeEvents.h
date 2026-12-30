@@ -8,5 +8,5 @@
 // includes all earlier media on the camera ray, but excludes hard surfaces.
 struct NullVolumeEvents
 {
-    static constexpr bool enabled = false;
+    enum { enabled = false };
 };
