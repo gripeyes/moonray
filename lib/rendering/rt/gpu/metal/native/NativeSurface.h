@@ -386,6 +386,7 @@ struct GraphContext {
 };
 
 #include "NativeMapNoise.h"
+#include "NativeMapTriplanar.h"
 
 inline float3 rampColor(const device float* point)
 {
@@ -534,6 +535,8 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             case 8: value *= ctx.hit ? ctx.hit->dndt : float3(0.f); break;
             case 20: value *= ctx.wo; break;
             }
+        } else if (op.operation == MAP_TRIPLANAR) {
+            value *= evaluateTriplanar(frame, tiles, op, ctx, results);
         } else if (op.operation == MAP_PROJECTED_IMAGE) {
             // ImageMap uses point derivatives for explicit coordinates.
             const float3 uvw = results[op.amountInput];

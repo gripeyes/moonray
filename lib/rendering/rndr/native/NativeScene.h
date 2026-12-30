@@ -31,13 +31,14 @@ struct NativeImage
     std::string mColorSpace;
     int mGammaMode = 0;
     bool mRaw = false;          // vectors, never converted
+    bool mPostFilterGamma = false; // BasicTexture decodes legacy gamma after filtering
     int mFirstChannel = 0;
     int mChannelCount = 0;      // lossless slope moment channels, zero for ordinary images
 
     bool operator<(const NativeImage& o) const
     {
-        return std::tie(mFile, mColorSpace, mGammaMode, mRaw, mFirstChannel, mChannelCount) <
-               std::tie(o.mFile, o.mColorSpace, o.mGammaMode, o.mRaw, o.mFirstChannel, o.mChannelCount);
+        return std::tie(mFile, mColorSpace, mGammaMode, mRaw, mPostFilterGamma, mFirstChannel, mChannelCount) <
+               std::tie(o.mFile, o.mColorSpace, o.mGammaMode, o.mRaw, o.mPostFilterGamma, o.mFirstChannel, o.mChannelCount);
     }
 };
 
@@ -101,6 +102,8 @@ private:
     int addBlend(const scene_rdl2::rdl2::Material* object, bool layer);
     int addMaterial(const scene_rdl2::rdl2::Material* material);
     int addPhysicalLayers(const scene_rdl2::rdl2::Material* material, const native::Material& base);
+    int addTriplanarMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction op,
+                        unsigned depth, std::vector<native::MapInstruction>& program);
     int addTexture(const scene_rdl2::rdl2::SceneObject* map, bool normal);
     int addNormalVarianceTexture(const scene_rdl2::rdl2::SceneObject* map);
     friend class MaterialReader;

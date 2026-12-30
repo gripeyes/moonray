@@ -72,6 +72,7 @@ struct LoadedTile
     Held<id<MTLTexture>> mTexture;
     time_t mModified = 0;
     bool mUsed = false;
+    bool mPostFilterGamma = false;
 };
 
 time_t
@@ -161,7 +162,8 @@ struct NativeRenderer::Impl
     bool preparePipelines(const rt::MetalGPUAccelerator& accelerator, bool interactive);
     void make(uint32_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker);
     void takeMade();
-    id<MTLTexture> loadTile(const NativeImage& image, const std::string& file, uint32_t largest);
+    id<MTLTexture> loadTile(const NativeImage& image, const std::string& file, uint32_t largest,
+                           bool& postFilterGamma);
     bool loadTextures(const std::function<bool()>& cancelled);
     void loadLightImages();
     bool prepareGeometry(const FrameState& fs, const rt::MetalGPUAccelerator& accelerator,
@@ -270,7 +272,8 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
 /// Reads one image with its smaller versions. 8 bit files stay 8 bit: colour is
 /// kept as sRGB, which the GPU decodes before it filters.
 id<MTLTexture>
-NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file, uint32_t largest)
+NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file, uint32_t largest,
+                           bool& postFilterGamma)
 {
     auto input = OIIO::ImageInput::open(file);
     if (!input) return nil;
@@ -295,6 +298,8 @@ NativeRenderer::Impl::loadTile(const NativeImage& image, const std::string& file
         gamma = made.mUseLegacyFallback && bytes &&
             (image.mGammaMode == 1 || (image.mGammaMode == 2 && spec.nchannels >= 3));
     }
+    postFilterGamma = gamma && image.mPostFilterGamma;
+    gamma = gamma && !postFilterGamma;
     const bool converted = processor || gamma;
     MTLPixelFormat format = bytes ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatRGBA16Float;
     if (bytes && converted) format = MTLPixelFormatRGBA8Unorm_sRGB;
@@ -465,6 +470,7 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
     const auto keyOf = [&](const Wanted& w) {
         const NativeImage& image = mScene.mImages[w.texture];
         return w.file + '\n' + image.mColorSpace + '\n' + std::to_string(image.mGammaMode) + (image.mRaw ? "r" : "") +
+            (image.mPostFilterGamma ? "p" : "") +
             '\n' + std::to_string(image.mFirstChannel) + ':' + std::to_string(image.mChannelCount) +
             '\n' + std::to_string(largest);
     };
@@ -479,10 +485,13 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
     }
     std::vector<std::pair<std::string, size_t>> list(missing.begin(), missing.end());
     std::vector<id<MTLTexture>> loaded(list.size(), nil);
+    std::vector<uint8_t> postFilter(list.size(), 0);
     tbb::parallel_for(size_t(0), list.size(), [&](size_t i) {
         @autoreleasepool {
             const Wanted& w = wanted[list[i].second];
-            if (!cancelled()) loaded[i] = loadTile(mScene.mImages[w.texture], w.file, largest);
+            bool gamma = false;
+            if (!cancelled()) loaded[i] = loadTile(mScene.mImages[w.texture], w.file, largest, gamma);
+            postFilter[i] = gamma;
         }
     });
     bool complete = true;
@@ -492,6 +501,7 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
         tile.mTexture = Held<id<MTLTexture>>(loaded[i]);
         tile.mModified = loaded[i] ? modified(wanted[list[i].second].file) : 0;
         tile.mUsed = true;
+        tile.mPostFilterGamma = postFilter[i];
     }
     if (cancelled()) return stop("cancelled");
     if (!complete) return stop("an image that cannot be read");
@@ -506,7 +516,9 @@ NativeRenderer::Impl::loadTextures(const std::function<bool()>& cancelled)
         texture.tileCount = set ? 100 : 0;
         mTileOrder.resize(mTileOrder.size() + (set ? 100 : 1), nil);
         for (; next < wanted.size() && wanted[next].texture == i; ++next) {
-            id<MTLTexture> tile = mTiles[keyOf(wanted[next])].mTexture;
+            const auto& cached = mTiles[keyOf(wanted[next])];
+            if (cached.mPostFilterGamma) texture.flags |= native::TEXTURE_POST_FILTER_GAMMA;
+            id<MTLTexture> tile = cached.mTexture;
             mTileOrder[texture.firstTile + std::max(0, wanted[next].cell)] = tile;
             texture.width = std::max(texture.width, float(tile.width));
             texture.height = std::max(texture.height, float(tile.height));
