@@ -3257,10 +3257,7 @@ NativeScene::features() const
         return slot.texture != -1 || slot.value.x != 0.f || slot.value.y != 0.f || slot.value.z != 0.f;
     };
     uint32_t features = mPhysicalLayers.empty() ? 0 : native::FEATURE_LAYERS;
-    for (const auto& layer : mLayers) {
-        if (layer.source >= native::LAYER_ALBEDO && layer.source <= native::LAYER_SS_MATTE)
-            features |= native::FEATURE_MATERIAL_AOV;
-    }
+    if (!mLayers.empty() || mFrame.cryptomatteAttribute >= 0) features |= native::FEATURE_OUTPUTS;
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }

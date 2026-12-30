@@ -286,7 +286,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         ds = box.mL2P.transformVector(p.x != 0.f ? float3(0, box.mHeight, 0) : float3(box.mLength, 0, 0));
         dt = box.mL2P.transformVector(p.z != 0.f ? float3(0, box.mHeight, 0) : float3(0, 0, box.mWidth));
     } else return false;
-    if (frame.motionOutput && frame.geometryMotion && !prd.closestShadow) {
+    if ((kFeatures & FEATURE_OUTPUTS) && frame.motionOutput && frame.geometryMotion && !prd.closestShadow) {
         float3 position, delta = 0.f;
         if (record.mSurface == SURFACE_POINTS) {
             // Points::postIntersect measures the center, using its first two
@@ -354,7 +354,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
 
     hit.position = a + uv.x * ab + uv.y * ac;
     hit.edgeDistance2 = kInfinity;
-    if (frame.wire) {
+    if ((kFeatures & FEATURE_OUTPUTS) && frame.wire) {
         // GPU quads are [0,1,3], [1,2,3]. Omit the triangulation diagonal.
         const uint count = record.mQuad ? 4u : 3u;
         const device auto* poly = record.mMeshIndices + (record.mQuad ? first - first % 6u : first);
@@ -374,7 +374,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
         }
     }
     hit.motion = 0.f;
-    if (frame.motionOutput && frame.geometryMotion) {
+    if ((kFeatures & FEATURE_OUTPUTS) && frame.motionOutput && frame.geometryMotion) {
         float3 delta = 0.f;
         if (record.mMeshVertexKeyStride) {
             for (uint i = 0; i < 3; ++i) {
@@ -675,7 +675,7 @@ inline void addToCryptomatte(const device Frame& frame, device float* values, th
     smallest[1] = 1.f;
 }
 
-constant bool kMaterialAovs = kFeatures & FEATURE_MATERIAL_AOV;
+constant bool kOutputs = kFeatures & FEATURE_OUTPUTS;
 
 // An independent sample stream keeps the beauty sequence invariant when guides
 // are toggled. Invalid draws still count, as in MaterialAovs::computeAlbedo.
@@ -866,7 +866,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_LOBE_NORMAL:
         case LAYER_LOBE_ROUGHNESS:
         case LAYER_ALBEDO:
-            if (kMaterialAovs) v = materialOutput(frame, surface, layer, sample, seed);
+            v = materialOutput(frame, surface, layer, sample, seed);
             break;
         case LAYER_ATTRIBUTE:
             v = readPrimvar(frame, hit, layer.attribute, layer.channels);
@@ -1085,7 +1085,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
         if (camera) {
             path.flags |= PATH_ALPHA;
-            if (path.sample % frame.splits == 0) {
+            if (kOutputs && path.sample % frame.splits == 0) {
                 addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits,
                             mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
                 if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
