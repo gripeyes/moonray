@@ -16,6 +16,7 @@
 #include "NativeLight.h"
 #include "NativeOutputSampling.metal.h"
 #include "NativeOutputPreview.metal.h"
+#include "NativeOutputRoughness.metal.h"
 
 namespace moonray {
 namespace native {
@@ -706,7 +707,8 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         }
         if (layer.source == LAYER_LOBE_ROUGHNESS) {
             const bool anisotropic = !lobe.transmits() && (lobe.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL));
-            value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
+            value.xy += kOutputDiffuseRoughness && lobe.diffuse()
+                ? diffuseRoughnessOutput() : anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
             continue;
         }
         if (layer.source == LAYER_LOBE_COLOR) {

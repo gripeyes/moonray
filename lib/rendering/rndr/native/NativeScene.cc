@@ -2964,7 +2964,10 @@ NativeScene::addLayers(const FrameState& fs)
                 case Property::Matte: layer.source = native::LAYER_LOBE_MATTE; break;
                 case Property::Normal: layer.source = native::LAYER_LOBE_NORMAL; break;
                 case Property::Roughness:
-                    if (category == Lobe::DIFFUSE) return refuse("diffuse roughness material output");
+                    if (category == Lobe::DIFFUSE) {
+                        if (!mPhysicalLayers.empty()) refuse("diffuse roughness through physical layers");
+                        refuse("diffuse roughness material output");
+                    }
                     layer.source = native::LAYER_LOBE_ROUGHNESS;
                     break;
                 default: return refuse("unsupported material output property");
@@ -3359,8 +3362,12 @@ NativeScene::extraFeatures() const
     if (mFrame.cryptomatteSettings) extra |= native::EXTRA_OUTPUT_CRYPTOMATTE;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
-    for (const auto& layer : mLayers)
+    for (const auto& layer : mLayers) {
         if (layer.filter == native::FILTER_FIRST_SAMPLES) extra |= native::EXTRA_OUTPUT_SAMPLE_CUTOFF;
+        if (layer.source == native::LAYER_LOBE_ROUGHNESS && (layer.attribute & 4u)) {
+            extra |= native::EXTRA_OUTPUT_DIFFUSE_ROUGHNESS;
+        }
+    }
     return extra;
 }
 

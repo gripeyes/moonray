@@ -175,7 +175,8 @@ enum ExtraFeatures : uint
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
     EXTRA_OUTPUT_PREVIEW = 1u << 27,
-    EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28
+    EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28,
+    EXTRA_OUTPUT_DIFFUSE_ROUGHNESS = 1u << 29
 };
 
 enum FastPreviewMode : uint
