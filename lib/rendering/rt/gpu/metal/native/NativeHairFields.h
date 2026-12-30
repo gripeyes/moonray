@@ -19,5 +19,6 @@ struct HairScatteringSlots
     Slot secondaryTint, secondaryShift, secondaryRoughness;
     Slot transmissionTint, transmissionShift, transmissionRoughness;
     Slot transmissionAzimuthalRoughness, transmissionSaturation;
+    Slot cuticleThickness;
     uint flags;
 };

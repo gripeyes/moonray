@@ -15,7 +15,9 @@ NativeScene::addHairWrapper(const rdl2::Material* object, bool layer)
         return addMaterial(child->asA<rdl2::Material>());
     };
     const int first = readInput(layer ? "hair_material_B" : "input_hair_material");
-    if (first < 0 || mMaterials[first].hairModel != HAIR_DIFFUSE) return fail("unsupported or cyclic hair input");
+    if (first < 0 || (mMaterials[first].hairModel != HAIR_DIFFUSE &&
+                      (layer || mMaterials[first].hairModel != HAIR_REFLECTION)))
+        return fail("unsupported or cyclic hair input");
     if (!layer && !read.get<rdl2::Bool>("on", true)) return first;
     const bool foreground = layer && read.get<rdl2::SceneObject*>("hair_material_A", nullptr);
     const int second = foreground ? readInput("hair_material_A") : -1;
@@ -24,6 +26,7 @@ NativeScene::addHairWrapper(const rdl2::Material* object, bool layer)
     if (layer && !foreground) return first;
 
     Material out = mMaterials[first];
+    if (!layer) out.correctionSource = first + 1;
     const Material other = second < 0 ? out : mMaterials[second];
     if (layer && ((out.flags | other.flags) & MATERIAL_WALK))
         return fail("subsurface profiles in a hair layer");

@@ -923,7 +923,9 @@ struct Lobe
     {
         return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
     }
-    bool spherical() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && (kind == LOBE_HAIR_DIFFUSE || kind == LOBE_HAIR_R); }
+    bool hairDiffuse() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_DIFFUSE; }
+    bool hairSpecular() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_R; }
+    bool spherical() const thread { return hairDiffuse() || hairSpecular(); }
     bool matchesSide(bool below) const thread { return spherical() || transmits() == below; }
     uint event() const thread
     {
@@ -1526,7 +1528,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
 
 inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
-    if (lobe.spherical()) return sampleHairDiffuse(lobe.normal, wo, u);
+    if (lobe.hairDiffuse()) return sampleHairDiffuse(lobe.normal, wo, u);
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
     if (structured(lobe)) {
@@ -1722,9 +1724,8 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
                          thread bool& trapped, thread float3& f, thread float& pdf)
 {
     trapped = false;
-    if (lobe.spherical() && !lobe.diffuse()) {
+    if (lobe.hairSpecular()) {
         // The CPU hair sampler retains its outgoing-only absorption and lobe-selection weights.
-        trapped = true;
         return sampleHairReflection(lobe, surface.hairScattering, surface.wo, u, f, pdf);
     }
     if (kLayered && lobe.kind == LOBE_LAYERS) {

@@ -48,9 +48,19 @@ inline float hairRadialCosine(float sine)
     return sqrt(max(1.f - sine * sine, 0.f));
 }
 
-inline float hairReflectionFresnel(thread const Lobe& lobe, float cosine)
+inline float hairReflectionFresnel(thread const Lobe& lobe, thread const HairScattering& hair, float2 theta)
 {
-    return dielectricFresnel(lobe.reflectedRatio > 0.f ? cosine * lobe.reflected : cosine, lobe.ratio);
+    if (lobe.reflectedRatio == 0.f) return dielectricFresnel(theta.y, lobe.ratio);
+    if (lobe.reflectedRatio == 1.f) return dielectricFresnel(theta.y * lobe.reflected, lobe.ratio);
+    const float eta = 1.f / lobe.ratio;
+    const float longitudinal = sqrt(max(eta * eta - theta.x * theta.x, 0.f));
+    const float incident = lobe.reflected * theta.y;
+    const float transmitted = longitudinal * sqrt(max(1.f - square(lobe.ratio * lobe.alphaV), 0.f));
+    const float fs = square((incident - transmitted) / (incident + transmitted));
+    const float parallel = eta * eta * incident;
+    const float fp = square((parallel - transmitted) / (parallel + transmitted));
+    const float oneLayer = fs / (1.f + fs) + fp / (1.f + fp);
+    return saturate(hair.cuticleLayers * oneLayer / (1.f + (hair.cuticleLayers - 1.f) * oneLayer));
 }
 
 inline float hairAzimuthalVariance(float r)
@@ -113,7 +123,7 @@ inline float3 hairSaturateTransmission(float3 absorption, float phi, float satur
 inline float3 hairSamplingWeights(thread const Lobe& lobe, thread const HairScattering& hair,
                                  float3 absorption, float3 transmission, float cosThetaOut)
 {
-    const float fresnel = hairReflectionFresnel(lobe, cosThetaOut);
+    const float fresnel = hairReflectionFresnel(lobe, hair, float2(hairRadialCosine(cosThetaOut), cosThetaOut));
     const float oneMinusFSq = square(1.f - fresnel);
     const float3 luminance(.299f, .587f, .114f);
     float3 weight(0.f);
@@ -128,7 +138,7 @@ inline float3 evalHairOrders(thread const Lobe& lobe, thread const HairScatterin
                              float2 outgoing, float2 incoming, float phi, float difference,
                              float3 absorption, float3 transmission, float3 weights, thread float& pdf)
 {
-    const float fresnel = hairReflectionFresnel(lobe, cos(difference));
+    const float fresnel = hairReflectionFresnel(lobe, hair, float2(sin(difference), cos(difference)));
     const float oneMinusFSq = square(1.f - fresnel);
     const float azimuth = .25f * max(0.f, cos(.5f * phi));
     float3 density(0.f), value(0.f);
@@ -248,9 +258,12 @@ inline void buildHairReflection(thread Surface& surface, const device Frame& fra
     hair.longitudinalVariance.x = hairLongitudinalVariance(lobe.roughness);
     hair.shift.x = clamp(average(evaluate(frame, tiles, material.hairShift, ctx)), -10.f, 10.f) * (kPi / 180.f);
     const float azimuthal = clamp(average(evaluate(frame, tiles, slots.transmissionAzimuthalRoughness, ctx)), .01f, upperRoughness);
-    hair.ttAzimuthalVariance = hairAzimuthalVariance(max(azimuthal, lowerRoughness));
+    hair.ttAzimuthalRoughness = clamp(azimuthal, lowerRoughness, upperRoughness);
+    hair.ttAzimuthalVariance = hairAzimuthalVariance(hair.ttAzimuthalRoughness);
     hair.ttSaturation = 1.f;
-    hair.absorption = hairAbsorptionCoefficient(evaluate(frame, tiles, material.albedo, ctx), azimuthal);
+    hair.color = saturate(evaluate(frame, tiles, material.albedo, ctx));
+    hair.absorption = hairAbsorptionCoefficient(hair.color, azimuthal);
+    hair.cuticleLayers = lobe.reflectedRatio == 2.f ? .5f + saturate(average(evaluate(frame, tiles, slots.cuticleThickness, ctx))) : 1.f;
     if (hair.flags & HAIR_SCATTER_TRT) {
         const float roughness = hair.flags & HAIR_INDEPENDENT_TRT ?
             average(evaluate(frame, tiles, slots.secondaryRoughness, ctx)) : 2.f * rawRoughness;

@@ -8,12 +8,11 @@ inline bool prepareHairReflection(const MaterialReader& read, native::Material& 
 {
     const int fresnel = read.get<rdl2::Int>("fresnel_type", 1);
     const float ior = read.get<rdl2::Float>("refractive_index", 1.45f);
-    // Glints, the individual-lobe sampler, and layered Fresnel still need
-    // their own CPU implementations and comparisons.
+    // Glints and the individual-lobe sampler still need CPU comparisons.
     if (read.get<rdl2::Bool>("show_hair_glint", false) ||
         !read.get<rdl2::Bool>("use_optimized_sampling", true) ||
         variables.get(rdl2::SceneVariables::sDisableOptimizedHairSampling) ||
-        fresnel < 0 || fresnel > 1 || !(ior > 1.f)) {
+        fresnel < 0 || fresnel > 2 || !(ior > 1.f)) {
         return false;
     }
 
@@ -26,6 +25,7 @@ inline bool prepareHairReflection(const MaterialReader& read, native::Material& 
     material.hairIor = ior;
     material.hairFresnel = fresnel;
     auto& scattering = material.hairScattering;
+    if (fresnel == 2) scattering.cuticleThickness = read.scalar("cuticle_layer_thickness", .1f);
     if (read.get<rdl2::Bool>("show_primary_specular", true)) scattering.flags |= native::HAIR_SCATTER_R;
     if (read.get<rdl2::Bool>("show_multiple_scattering", true)) scattering.flags |= native::HAIR_SCATTER_TRRT;
     if (read.get<rdl2::Bool>("show_secondary_specular", true)) {
