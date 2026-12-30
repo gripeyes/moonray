@@ -11,7 +11,7 @@ inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
     for (uint i = 0; i < frame.mediumCount; ++i) {
         const device Medium& medium = frame.media[i];
         float entry = begin, exit = end;
-        if (mediumInterval(medium, p, wi, mask, entry, exit)) {
+        if (mediumInterval(frame, medium, p, wi, mask, entry, exit)) {
             opticalDepth += float3(medium.extinction) * (exit - entry);
         }
     }
@@ -35,7 +35,7 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
     float begin = stop;
     for (uint i = 0; i < frame.mediumCount; ++i) {
         float entry = start, exit = stop;
-        if (mediumInterval(frame.media[i], p, wi, mask, entry, exit)) {
+        if (mediumInterval(frame, frame.media[i], p, wi, mask, entry, exit)) {
             bounds[count] = float2(entry, exit);
             ids[count++] = i;
             begin = min(begin, entry);

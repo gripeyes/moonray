@@ -175,7 +175,8 @@ enum ExtraFeatures : uint
     EXTRA_MEDIA = 1u << 0,
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_VDB_MEDIUM = 1u << 2,
-    EXTRA_MEDIA_OVERLAP = 1u << 3
+    EXTRA_MEDIA_OVERLAP = 1u << 3,
+    EXTRA_CONVEX_MEDIA = 1u << 4
 };
 
 enum MaterialFlags
@@ -564,6 +565,7 @@ struct Medium
     uint gridInterpolation;
     NativeVec3 gridCenter;
     float step, shadowStep;
+    uint planeOffset, planeCount;
 };
 
 struct Frame

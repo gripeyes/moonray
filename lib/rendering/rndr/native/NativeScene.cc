@@ -2908,6 +2908,9 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
         const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
         if (reason) return reject(reason);
     }
+    medium.planeOffset = uint32_t(mVolumeGrids.size());
+    medium.planeCount = uint32_t(box.planes.size() / 4);
+    mVolumeGrids.insert(mVolumeGrids.end(), box.planes.begin(), box.planes.end());
     mMedia.push_back(medium);
     mFrame.mediumCount = uint32_t(mMedia.size());
     mFrame.volumeSamples = vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples);
@@ -3455,8 +3458,10 @@ NativeScene::extraFeatures() const
 {
     uint32_t extra = mMedia.empty() ? 0u : native::EXTRA_MEDIA;
     if (mMedia.size() > 1) extra |= native::EXTRA_MEDIA_OVERLAP;
-    for (const auto& medium : mMedia)
+    for (const auto& medium : mMedia) {
         if (medium.grid >= 0) extra |= native::EXTRA_VDB_MEDIUM;
+        if (medium.planeCount) extra |= native::EXTRA_CONVEX_MEDIA;
+    }
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     return extra;

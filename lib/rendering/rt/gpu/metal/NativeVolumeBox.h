@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace moonray {
 namespace geom { namespace internal { class VdbVolume; } }
@@ -15,6 +16,7 @@ struct NativeVolumeBox
     float halfSize[3];
     int assignment;
     uint32_t visibility;            // unshifted RDL2 visibility mask
+    std::vector<float> planes;       // convex mesh planes relative to the translation in toLocal
     const geom::internal::VdbVolume* vdb;  // on the owning accelerator generation
 };
 

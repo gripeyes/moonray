@@ -8,11 +8,14 @@ namespace native {
 
 constant bool kMedia = kExtraFeatures & EXTRA_MEDIA;
 
+#include "NativeConvexMedium.h"
+
 // Keep metric distances when the primitive transform contains scale.
-inline bool mediumInterval(const device Medium& m, float3 origin, float3 dir, uint mask,
+inline bool mediumInterval(const device Frame& frame, const device Medium& m, float3 origin, float3 dir, uint mask,
                            thread float& begin, thread float& end)
 {
     if (!(m.visibility & mask)) return false;
+    if (kConvexMedia && m.planeCount) return convexMediumInterval(frame, m, origin, dir, begin, end);
     const float3 p = rowsTimes(m.toLocal, origin, 1.f);
     const float3 d = rowsTimes(m.toLocal, dir, 0.f);
     const float3 extent(m.halfSize);
@@ -48,7 +51,7 @@ inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction
     if (!kMedia || !frame.mediumCount) return 1.f;
     if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask);
     const device Medium& m = frame.media[0];
-    if (!mediumInterval(m, origin, direction, mask, begin, end)) return 1.f;
+    if (!mediumInterval(frame, m, origin, direction, mask, begin, end)) return 1.f;
     if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, jitter, depth);
     const float3 tr = exp(-float3(m.extinction) * (end - begin));
     return volumeLuminance(tr) > 1.f - .995f ? tr : float3(0.f);

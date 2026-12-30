@@ -5,6 +5,7 @@
 
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include "NativeConvexVolume.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
@@ -1465,9 +1466,13 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
                   dynamic_cast<const MetalGPUBox*>(prim))) return false;
         }
-        for (const auto* meshes : {&group->mTriMeshes, &group->mTriMeshesMB}) {
-            if (!std::all_of(meshes->begin(), meshes->end(), supportsRegularSurface)) return false;
+        for (const auto* mesh : group->mTriMeshes) {
+            if (allowNativeVolume && mesh->mVolume &&
+                !(mesh->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE)) continue;
+            if (!supportsRegularSurface(mesh)) return false;
         }
+        if (!std::all_of(group->mTriMeshesMB.begin(), group->mTriMeshesMB.end(),
+                         supportsRegularSurface)) return false;
         for (const auto* inst : group->mInstances) {
             if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
             // Matrix interpolation cannot reproduce MoonRay's quaternion
@@ -1767,6 +1772,16 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             }
             analytic = true;
         }
+        if (kNativeMediaQualified) {
+            for (const auto* mesh : group->mTriMeshes) {
+                if (!mesh->mVolume) continue;
+                if (group != mRootGroup) return "a volume mesh instance";
+                if (boxes.size() == native::kMaxNativeMedia) return "too many homogeneous volumes";
+                NativeVolumeBox input = {};
+                if (const char* reason = packNativeConvexVolume(*mesh, input)) return reason;
+                boxes.push_back(std::move(input));
+            }
+        }
         if (!kNativeMediaQualified && !group->mVdbVolumes.empty()) return "volumes";
         for (const auto* vdb : group->mVdbVolumes) {
             if (group != mRootGroup) return "a VDB instance";
@@ -1806,6 +1821,7 @@ MetalGPUAccelerator::getNativeMeshes() const
         for (size_t i = 0; i < fixed + group->mTriMeshesMB.size(); ++i) {
             const uint32_t record = group->mAccelStructBaseID + i;
             const MetalGPUTriMesh& mesh = *(i < fixed ? group->mTriMeshes[i] : group->mTriMeshesMB[i - fixed]);
+            if (kNativeMediaQualified && mesh.mVolume) continue;
             meshes.push_back({record, uint32_t(mesh.mIndices.count() / 3), &records[record].mData,
                               mesh.mAssignmentIds.cpu_ptr(), mesh.mIndices.cpu_ptr(),
                               reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr()), mesh.mStructure});

@@ -1004,7 +1004,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             if (kMediaOverlap) {
                 radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
                     begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
-            } else if (mediumInterval(frame.media[0], indirectOrigin, direction, mask, begin, end)) {
+            } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end)) {
                 radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0], indirectOrigin,
                     direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
             }
