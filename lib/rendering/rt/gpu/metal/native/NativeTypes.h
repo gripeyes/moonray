@@ -69,7 +69,7 @@ enum MapOperation : uint
     MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT, MAP_SWITCH_DISPLACEMENT,
     MAP_TRIPLANAR,
     MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ, MAP_MULTI_CHANNEL,
-    MAP_HAIR_LENGTH, MAP_HAIR_COLUMN
+    MAP_HAIR_LENGTH, MAP_HAIR_COLUMN, MAP_HAIR_GRADE, MAP_HAIR_CLAMP
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -175,7 +175,10 @@ enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_HAIR_MAPS = 1u << 5,
-    EXTRA_CURVES = 1u << 6
+    EXTRA_CURVES = 1u << 6,
+    EXTRA_HAIR_DIFFUSE = 1u << 7,
+    EXTRA_HAIR_CORRECTION = 1u << 8,
+    EXTRA_HAIR_LAYER = 1u << 9
 };
 
 enum MaterialFlags
@@ -245,8 +248,12 @@ enum FabricFlags
     FABRIC_INDEPENDENT_WEFT = 1 << 2
 };
 
+enum HairModel { HAIR_NONE, HAIR_DIFFUSE };
+
 struct Material
 {
+    uint hairModel;
+    Slot hairBack, hairSubsurface;
     uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
@@ -590,7 +597,7 @@ struct Frame
     uint apertureOffset, apertureSides, apertureWidth, apertureHeight;
     float filterWidth;
 
-    uint maxDepth, maxDiffuse, maxGlossy, maxMirror;
+    uint maxDepth, maxDiffuse, maxGlossy, maxMirror, maxHair;
     uint splits;                // paths averaged into one sample
     uint lightSamples;
     float roughnessClamp;
@@ -665,6 +672,7 @@ struct Path
     uint lightPath;             // state
     uint lobeLightSet;          // the previous lobe, tested in addition to the inherited sets
     uint parentLightSets[kParentLightSets];
+    uint hairDepth;
 };
 
 enum PathFlags

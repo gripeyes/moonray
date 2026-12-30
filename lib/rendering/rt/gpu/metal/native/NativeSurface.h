@@ -443,6 +443,7 @@ struct GraphContext {
 };
 
 #include "NativeHairMaps.metal.h"
+#include "NativeHairWrappers.metal.h"
 #include "NativeMapNoise.h"
 #include "NativeMapTriplanar.h"
 
@@ -581,6 +582,11 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
         } else if ((kExtraFeatures & EXTRA_HAIR_MAPS) &&
                    (op.operation == MAP_HAIR_LENGTH || op.operation == MAP_HAIR_COLUMN)) {
             value *= evaluateHairMap(op, ctx.st.x, results);
+        } else if ((kExtraFeatures & EXTRA_HAIR_CORRECTION) && op.operation == MAP_HAIR_GRADE) {
+            const float3 corrected = evaluateHairCorrection(op, results);
+            value *= op.flags & MAP_UNIT_CLAMP ? saturate(corrected) : corrected;
+        } else if ((kExtraFeatures & (EXTRA_HAIR_LAYER | EXTRA_HAIR_CORRECTION)) && op.operation == MAP_HAIR_CLAMP) {
+            value *= op.flags & MAP_UNIT_CLAMP ? saturate(results[op.colorA]) : max(0.f, results[op.colorA]);
         } else if (op.operation == MAP_PRIMVAR) {
             const float3 attr = ctx.hit ? readPrimvar(frame, *ctx.hit, op.colorA, op.colorB) : float3(NAN);
             value *= !isfinite(attr.x) ? results[op.amountInput] : op.colorB == 1 ? float3(attr.x) : attr;
@@ -869,7 +875,8 @@ enum LobeKind : uint
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
     LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR,
     LOBE_LAMBERT, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
-    LOBE_LAYERS                         // what comes out of the physical layers
+    LOBE_LAYERS,                        // what comes out of the physical layers
+    LOBE_HAIR_DIFFUSE
 };
 
 enum LobeFlags : uint
@@ -916,6 +923,8 @@ struct Lobe
     {
         return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
     }
+    bool spherical() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_DIFFUSE; }
+    bool matchesSide(bool below) const thread { return spherical() || transmits() == below; }
     uint event() const thread
     {
         return (transmits() ? LIGHT_PATH_BELOW : 0) +
@@ -1228,10 +1237,13 @@ inline float3 evalFabric(thread const Lobe& lobe, float3 wo, float3 wi, thread f
     return lobe.color * lobe.weight * lobe.under * (fitted * ci);
 }
 
+#include "NativeHairDiffuse.metal.h"
+
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
+    if (lobe.spherical()) return evalHairDiffuse(lobe, wo, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
@@ -1510,6 +1522,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
 
 inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
+    if (lobe.spherical()) return sampleHairDiffuse(lobe.normal, wo, u);
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
     if (structured(lobe)) {
@@ -1743,6 +1756,7 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
 
 inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
 {
+    if (lobe.spherical()) return lobe.weight * (hairDiffuseCosine(lobe.normal, wo) * (kInvPi * kInvPi));
     const float c = saturate(dot(lobe.normal, wo));
     switch (lobe.kind) {
     case LOBE_LAMBERT:
@@ -2123,6 +2137,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     surface.emission = evaluate(frame, tiles, material.emission, ctx);
     if (material.flags & MATERIAL_DWA_EMISSION) surface.emission = max(float3(0.f), surface.emission);
     surface.scatter = {};
+    if ((kExtraFeatures & EXTRA_HAIR_DIFFUSE) && material.hairModel == HAIR_DIFFUSE) {
+        buildHairDiffuse(surface, frame, tiles, material, ctx, walks);
+        return;
+    }
 #define VALUE(name) evaluate(frame, tiles, material.name, ctx)
 #define AMOUNT(name) saturate(average(VALUE(name)))
 
@@ -2672,7 +2690,7 @@ inline bool splitSurface(const device Frame& frame, thread const Surface& surfac
     uint seen = 0;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (lobe.pick <= 0.f || lobe.transmits() != below || !(visibility & lobe.mask())) continue;
+        if (lobe.pick <= 0.f || !lobe.matchesSide(below) || !(visibility & lobe.mask())) continue;
         float p;
         const uint event = lobe.event();
         seen |= 1u << event;
@@ -2689,7 +2707,7 @@ inline float3 evalSurface(const device Frame& frame, thread const Surface& surfa
     const bool below = dot(wi, surface.ng) <= 0.f;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (lobe.pick <= 0.f || lobe.transmits() != below) continue;
+        if (lobe.pick <= 0.f || !lobe.matchesSide(below)) continue;
         float p;
         const float3 value = evalLobe(frame, surface, lobe, wi, p);
         pdf += lobe.pick * p;

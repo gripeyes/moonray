@@ -622,7 +622,7 @@ inline float3 evalLinkedSurface(const device Frame& frame, thread const Surface&
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
         const uint mask = lobe.diffuse() ? kDiffuseRay : !structured(lobe) && lobe.roughness < kLightEpsilon ? kMirrorRay : kGlossyRay;
-        if (lobe.pick <= 0.f || lobe.transmits() != below || !(light.visibility & (mask << uint(below))) ||
+        if (lobe.pick <= 0.f || !lobe.matchesSide(below) || !(light.visibility & (mask << uint(lobe.transmits()))) ||
             !inLightSet(frame, lobe.lightSet, index)) continue;
         float pdf;
         const float3 value = evalLobe(frame, surface, lobe, wi, pdf) *
@@ -722,7 +722,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         float3 f = 0.f;
         float pdf = 0.f;
         const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
-        if (!(dot(wi, wi) > .5f) || (dot(wi, surface.ng) <= 0.f) != lobe.transmits()) continue;
+        if (!(dot(wi, wi) > .5f) || !lobe.matchesSide(dot(wi, surface.ng) <= 0.f)) continue;
         if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
             value += lobeAlbedo(lobe, surface.wo);
             continue;
@@ -1153,7 +1153,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         thread const Lobe& lobe = surface.lobes[i];
         const bool through = lobe.transmits();
         if (kLobeLightSets && lobe.pick > 0.f && lobe.lightSet) linked = true;
-        transmits = transmits || (through && lobe.kind != LOBE_CLEAR);
+        transmits = transmits || lobe.spherical() || (through && lobe.kind != LOBE_CLEAR);
         reflects = reflects || !through;
     }
     // Encode once and use exactly the same normal when the BSDF ray reaches a light.
@@ -1317,7 +1317,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     float3 f;
     float pdf;
     const float3 next = sampleLobe(frame, surface, lobe, random.pair(), trapped, f, pdf);
-    if (!(dot(next, next) > .5f) || (dot(next, hit.ng) <= 0.f) != lobe.transmits()) return false;
+    if (!(dot(next, next) > .5f) || !lobe.matchesSide(dot(next, hit.ng) <= 0.f)) return false;
     if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
         // No other lobe or light sample can find this direction
         throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
@@ -1359,7 +1359,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const bool mirror = !lobe.diffuse() && !structured(lobe) && lobe.roughness < kLightEpsilon;
     const uint kind = lobe.diffuse() ? 1 : mirror ? 3 : 2;
     const uint limits[4] = {frame.maxDepth, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
-    const bool goesOn = depths.x < limits[0] && depths[kind] < limits[kind];
+    const bool goesOn = depths.x < limits[0] &&
+        (depths[kind] < limits[kind] || (lobe.spherical() && path.hairDepth < frame.maxHair));
+    if (lobe.spherical()) ++path.hairDepth;
     depths.x++;
     depths[kind]++;
     if (goesOn && depths.y + depths.z > 0 && frame.rouletteThreshold > 0.f) {
