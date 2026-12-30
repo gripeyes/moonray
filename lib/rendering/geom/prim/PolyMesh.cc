@@ -728,7 +728,7 @@ PolyMesh::setupRecomputeVertexNormals(bool fixInvalid)
     // set new vertex/face info and create vn
     mPolyMeshCalcNv->set(mVertices, mIndices);
     Attributes* primitiveAttributes = getAttributes();
-    size_t timeSampleCount = primitiveAttributes->getMaxTimeSampleCount();
+    const size_t timeSampleCount = primitiveAttributes->getTimeSampleCount(StandardAttributes::sNormal);
     for (size_t vId = 0; vId < mVertices.size(); ++vId) {
         for (size_t t = 0; t < timeSampleCount; ++t) {
             primitiveAttributes->setVertex(StandardAttributes::sNormal,
@@ -764,7 +764,7 @@ PolyMesh::recomputeVertexNormals()
     // recompute vn based on new vtx
     mPolyMeshCalcNv->update(mVertices);
     Attributes* primitiveAttributes = getAttributes();
-    size_t timeSampleCount = primitiveAttributes->getMaxTimeSampleCount();
+    const size_t timeSampleCount = primitiveAttributes->getTimeSampleCount(StandardAttributes::sNormal);
     for (size_t vId = 0; vId < mVertices.size(); ++vId) {
         for (size_t t = 0; t < timeSampleCount; ++t) {
             primitiveAttributes->setVertex(StandardAttributes::sNormal,
