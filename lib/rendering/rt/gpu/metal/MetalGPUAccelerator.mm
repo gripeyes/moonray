@@ -44,6 +44,7 @@ namespace rt {
 // Optix will call this callback for information / error messages.
 // Phase 2 needs a CPU comparison of primary and shadow hits before admission.
 constexpr bool kTestNativeCurves = false;
+constexpr bool kTestCurveScatterTag = false;
 
 static void optixMessageCallback(unsigned int level,
                                  const char *tag,
@@ -53,6 +54,8 @@ static void optixMessageCallback(unsigned int level,
     scene_rdl2::logging::Logger::info("GPU: ", message);
 }
 
+
+#include "MetalGPUCurveAttributes.h"
 
 class MetalGPUBVHBuilder : public geom::PrimitiveVisitor
 {
@@ -460,6 +463,11 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mIndices.deviceptr() setLabel:@"GPUCurve: Indices Buf"];
 
+    if (kTestCurveScatterTag && !uploadCurveScatterTag(geomCurves, *gpuCurve, indices)) {
+        mFailed = true;
+        mWhyFailed = "There was a problem uploading the curve scatter tags to the GPU";
+        return;
+    }
     if (gpuCurve->mSpanSt.allocAndUpload(spanSt) != cudaSuccess) {
         mFailed = true;
         mWhyFailed = "There was a problem uploading the curve span coordinates to the GPU";
@@ -1769,7 +1777,11 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         for (const auto* custom : group->mCustomPrimitives) {
             if (custom->mVolume) return "volumes";
             if (const auto* curve = dynamic_cast<const MetalGPUCurve*>(custom)) {
-                if (!attributes.empty()) return "primitive attributes on curves";
+                if (!attributes.empty() &&
+                    (!kTestCurveScatterTag || attributes.size() != 1 ||
+                     attributes.front() != shading::StandardAttributes::sScatterTag.getIndex())) {
+                    return "primitive attributes on curves";
+                }
                 if (curve->mExplicitFrame) return "authored curve coordinates or shading frame";
                 customMotion |= curve->mMotionSamplesCount > 1;
                 ++curveCount;

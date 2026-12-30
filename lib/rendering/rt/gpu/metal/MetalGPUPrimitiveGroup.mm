@@ -505,11 +505,15 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
             rec.mData.curve.mSpanSt = curve->mSpanSt.ptr();
             rec.mData.curve.mBasis = curve->mBasis;
             rec.mData.curve.mRound = curve->mRound;
+            rec.mData.curve.mScatterSamples = curve->mScatterSamples;
+            rec.mData.curve.mScatterBasis = curve->mScatterBasis;
+            rec.mData.curve.mScatterTag = curve->mScatterTag.ptr();
             rec.mData.curve.mControlPoints = curve->mControlPoints.ptr();
             
             usedResources.push_back(curve->mIndices.deviceptr());
             usedResources.push_back(curve->mControlPoints.deviceptr());
             usedResources.push_back(curve->mSpanSt.deviceptr());
+            if (curve->mScatterSamples) usedResources.push_back(curve->mScatterTag.deviceptr());
 
         }
         MetalGPUPoints* points = dynamic_cast<MetalGPUPoints*>(prim);

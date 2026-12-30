@@ -41,6 +41,16 @@ inline bool describeCurve(const device Frame& frame, thread const Found& found,
     }
 
     hit = {};
+    hit.curveHit = true;
+    hit.curveScatterTag = NAN;
+    if (curve.mScatterSamples) {
+        const uint i = found.primitive_id;
+        float4 values = curve.mScatterTag[i];
+        if (curve.mScatterSamples > 1) {
+            values = mix(values, curve.mScatterTag[curve.mNumSpans + i], time);
+        }
+        hit.curveScatterTag = dot(values, curveWeights(curve.mScatterBasis, u));
+    }
     hit.mesh = found.user_instance_id[found.instance_count - 1];
     hit.time = time;
     hit.edgeDistance2 = kInfinity;

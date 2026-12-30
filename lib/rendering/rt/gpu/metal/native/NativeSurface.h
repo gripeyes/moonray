@@ -383,6 +383,8 @@ struct Hit
     float edgeDistance2;
     float shadowEpsilon;
     float curveEpsilon;
+    float curveScatterTag;
+    bool curveHit;
     uint overrides[MLI_MAX_LEVELS_COUNT];
     uint overrideCount;
     uint mesh;
@@ -411,6 +413,8 @@ inline float3 readPrimvar(const device Frame& frame, thread const Hit& hit, uint
     const device float* value = instanceValue(frame, hit, offset, channels);
     if (value) {
         for (uint c = 0; c < channels; ++c) result[c] = value[c];
+    } else if ((kExtraFeatures & EXTRA_CURVES) && hit.curveHit) {
+        result.x = hit.curveScatterTag;
     } else {
         const device Mesh& mesh = frame.meshes[hit.mesh];
         const uint stride = mesh.attributeStride;

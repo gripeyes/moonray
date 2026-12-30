@@ -104,6 +104,9 @@ struct HitGroupData
             const float2 __gpu_device__* mSpanSt;
             unsigned mBasis;
             unsigned mRound;
+            unsigned mScatterSamples;
+            unsigned mScatterBasis;
+            const float4 __gpu_device__* mScatterTag;
         } curve;
         struct {
             int mMotionSamplesCount;

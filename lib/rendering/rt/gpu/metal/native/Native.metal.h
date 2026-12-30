@@ -337,6 +337,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float2 uv = found.triangle_barycentric_coord;
     hit.time = time;
     hit.curveEpsilon = 0.f;
+    hit.curveHit = false;
     hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
     hit.mesh = leaf;
     hit.corner = mesh.firstCorner + first;

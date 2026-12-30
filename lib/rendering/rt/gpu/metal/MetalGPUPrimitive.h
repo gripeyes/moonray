@@ -189,7 +189,8 @@ public:
         : MetalGPUCustomPrimitive(context)
         , mIndices(context)
         , mControlPoints(context)
-        , mSpanSt(context) {}
+        , mSpanSt(context)
+        , mScatterTag(context) {}
 
     void getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const override;
     int getFuncTableOffset() const override;
@@ -220,6 +221,9 @@ public:
     // GPU-side copy of the control points
     MetalGPUBuffer<float4> mControlPoints;
     MetalGPUBuffer<float2> mSpanSt;
+    MetalGPUBuffer<float4> mScatterTag;
+    unsigned mScatterSamples = 0;
+    unsigned mScatterBasis = 0;
 };
 
 class MetalGPUPoints : public MetalGPUCustomPrimitive
