@@ -3,7 +3,7 @@
 
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
-#include "native/NativeAnalyticAttributes.h"
+#include "native/NativePointCoordinates.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
@@ -1728,7 +1728,11 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             }
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
                 pointMotion |= points->mMotionSamplesCount > 1;
-                if (points->mExplicitFrame) return "authored point coordinates or shading frame";
+                if (points->mExplicitFrame) {
+                    const auto* source = native::analyticAttributesSource(points->mUserData);
+                    if (!native::supportsNativePointCoordinates(source)) return "animated point coordinates or authored shading frame";
+                    return "authored point coordinates or shading frame";
+                }
             } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
                 return "unsupported procedural primitive";
             }

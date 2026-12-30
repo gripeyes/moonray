@@ -264,9 +264,14 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
     hit.mesh = leaf;
     hit.edgeDistance2 = kInfinity;
     if (record.mSurface == SURFACE_POINTS) {
-        hit.corner = 3 * found.primitive_id;
+        const device Mesh& mesh = frame.meshes[leaf];
+        hit.corner = mesh.firstCorner + 3 * found.primitive_id;
         hit.ng = normalize(p);
         hit.st = 1.f;
+        if (mesh.cornerStride) {
+            const device Corner& uv = frame.corners[mesh.firstCorner + found.primitive_id];
+            hit.st = float2(uv.s, uv.t);
+        }
     } else if (record.mSurface == SURFACE_SPHERE) {
         const device auto& sphere = record.u.sphere;
         const float r = sphere.mRadius;
