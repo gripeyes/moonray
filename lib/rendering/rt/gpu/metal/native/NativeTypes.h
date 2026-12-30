@@ -246,7 +246,8 @@ enum FabricFlags
 struct ToonData
 {
     uint rampOffset, rampCount, version;
-    float inputScale;
+    uint extendRamp;
+    Slot inputScale, terminatorShift, flatness, falloff;
 };
 
 struct Material

@@ -2126,8 +2126,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             !isZero(read.get<rdl2::Float>("fabric_diffuse_scattering", .2f));
         m.albedo = showDiffuse && fabricReflectsDiffuse ? read.color("albedo", sWhite) : off;
         if (dwaToon) {
-            // Gate the ramp-only material until the Toon specular, Oren-Nayar
-            // flattening, spherical illumination and subsurface paths are ported.
+            refuse(type); // Phase 1 gate pending CPU comparisons.
             for (const char* attribute : {"prevent_light_culling", "extend_ramp", "show_clearcoat",
                                          "show_fuzz", "show_glitter", "show_iridescence",
                                          "transmission", "translucency", "scattering_radius",
@@ -2137,7 +2136,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             const int model = read.get<rdl2::Int>("diffuse_model", 0);
             native::ToonData toon{};
             if (showSpecular || metallic != 0.f || read.binding("metallic") || !showDiffuse ||
-                (model != 1 && model != 2) || !readToonRamp(read, model, mCurves, toon)) {
+                !readToonRamp(read, model, mCurves, toon)) {
                 refuse("DwaToonMaterial needs unbound diffuse ramp controls and disabled specular");
                 return -1;
             }

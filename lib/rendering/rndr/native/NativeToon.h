@@ -7,16 +7,26 @@
 namespace {
 
 bool readToonRamp(const MaterialReader& read, int model, std::vector<float>& curves,
-                  native::ToonData& toon)
+                 native::ToonData& toon)
 {
     using namespace native;
+    toon.version = model;
+    if (model == 0) {
+        toon.terminatorShift = read.scalar("terminator_shift", .05f);
+        toon.flatness = read.scalar("diffuse_flatness", 0.f);
+        toon.falloff = read.scalar("diffuse_flatness_falloff", 0.f);
+        return true;
+    }
+    if (model != 1 && model != 2) return false;
+    toon.extendRamp = read.get<rdl2::Bool>("extend_ramp", false);
     auto positions = read.get<rdl2::FloatVector>("positions", {});
     auto colors = read.get<rdl2::RgbVector>("colors", {});
     const auto modes = read.get<rdl2::IntVector>("interpolations", {});
     if (positions.empty() || positions.size() > ispc::RAMP_MAX_POINTS ||
         positions.size() != colors.size() || positions.size() != modes.size()) return false;
-    toon.inputScale = read.get<rdl2::Float>("ramp_input_scale", 1.f);
-    if (read.binding("ramp_input_scale") || !std::isfinite(toon.inputScale) || toon.inputScale <= 0.f) return false;
+    const float inputScale = read.get<rdl2::Float>("ramp_input_scale", 1.f);
+    if (!std::isfinite(inputScale) || inputScale <= 0.f) return false;
+    toon.inputScale = read.scalar("ramp_input_scale", 1.f);
 
     ispc::RampInterpolatorMode interpolators[ispc::RAMP_MAX_POINTS];
     for (size_t i = 0; i < positions.size(); ++i) {
@@ -37,7 +47,6 @@ bool readToonRamp(const MaterialReader& read, int model, std::vector<float>& cur
     const auto& points = *ramp.asIspc();
     toon.rampOffset = curves.size();
     toon.rampCount = points.mNumEntries;
-    toon.version = model;
     for (int i = 0; i < points.mNumEntries; ++i) {
         const auto& c = points.mOutputs[i];
         const auto& slope = points.mSlopes[i];

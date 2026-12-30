@@ -1227,7 +1227,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
-    if (kToon && lobe.kind == LOBE_TOON_DIFFUSE) return evalToonDiffuse(frame, surface, lobe, wi, pdf);
+    if (kToon && lobe.kind == LOBE_TOON_DIFFUSE) return evalToonDiffuse(frame, surface, lobe, wo, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
@@ -2570,10 +2570,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.color = albedo * stays;
             lobe.roughness = lobe.kind == LOBE_LAMBERT ? 1.f : diffuseWidth;
             if (kToon && material.toonIndex) {
-                lobe.kind = LOBE_TOON_DIFFUSE;
-                lobe.normal = smooth;
-                lobe.roughness = 1.f;
-                lobe.toonIndex = material.toonIndex;
+                setupToonDiffuse(frame, tiles, ctx, material, smooth, lobe);
             } else if (polished) {
                 lobe.kind = LOBE_PIGMENT;
                 lobe.ratio = material.coatIor;
