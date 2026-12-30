@@ -5,6 +5,7 @@
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
+#include <moonray/common/noise/Worley.h>
 #include <moonray/rendering/rndr/RenderOutputDriver.h>
 #include <moonray/rendering/geom/IntersectionInit.h>
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -136,6 +137,7 @@ private:
 
 #include "NativeToon.h"
 #include "NativeToonMap.h"
+#include "NativeGlitter.h"
 
 namespace {
 
@@ -2240,6 +2242,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
             }
         }
         read.requireOff("show_glitter", "glitter");
+        if (read.get<rdl2::Bool>("show_glitter", false)) {
+            mGlitterData.push_back(readNativeGlitter(read, mCurves, mTextures, mImages));
+            m.glitterIndex = mGlitterData.size();
+        }
         if (dwaFabric && read.get<rdl2::Bool>("show_specular", true)) {
             m.fabric = native::FABRIC_ENABLED;
             if (read.get<rdl2::Bool>("use_UVs_for_thread_direction", true)) m.fabric |= native::FABRIC_UV_TANGENT;
@@ -3397,6 +3403,7 @@ NativeScene::extraFeatures() const
     if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {
             return op.operation == native::MAP_TOON_FEATURE;
         })) extra |= native::EXTRA_GLITTER;
+    if (!mGlitterData.empty()) extra |= native::EXTRA_GLITTER;
     for (const auto& material : mMaterials) {
         if (!material.backMaterial && (material.usdIor.texture != -1 || material.usdMappedOpacityThreshold)) {
             extra |= native::EXTRA_USD_MAPPED_PARAMETERS;

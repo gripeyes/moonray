@@ -7,11 +7,6 @@
 // the macroflake, stochastic microflake and dense microfacet BSDF lobes.
 // Included inside moonray::native after NativeMath.h.
 
-enum : uint {
-    kGlitterTableSize = 16384,
-    kGlitterStyleTableSize = 10000,
-    kGlitterMaxFlakes = 1500
-};
 constant constexpr float kGlitterEpsilon = 1.e-6f;
 
 struct GlitterDeformation
@@ -46,12 +41,22 @@ inline GlitterDeformation glitterDeformation(float3 currentS, float3 currentT,
 
 struct GlitterWorleyTables
 {
-    const device int* permutation;
+    const device float* permutation;
     const device packed_float3* centers;
     const device packed_float3* normals;
     const device float* pointProbabilityHigh;
     const device float* styleRandoms;
 };
+
+inline GlitterWorleyTables glitterTables(const device float* data)
+{
+    const device float* centers = data + kGlitterTableSize;
+    const device float* normals = centers + 3u * kGlitterTableSize;
+    const device float* probabilities = normals + 3u * kGlitterTableSize;
+    return {data, reinterpret_cast<const device packed_float3*>(centers),
+            reinterpret_cast<const device packed_float3*>(normals),
+            probabilities, probabilities + kGlitterProbabilityCount};
+}
 
 struct GlitterFootprint
 {
@@ -94,7 +99,7 @@ struct GlitterFlake
 
 inline int glitterPerm(const thread GlitterWorleyTables& table, int index)
 {
-    return table.permutation[uint(index) & (kGlitterTableSize - 1)];
+    return int(table.permutation[uint(index) & (kGlitterTableSize - 1)]);
 }
 
 inline float glitterOverlap(const thread GlitterFootprint& hit, float3 offset, float radius,

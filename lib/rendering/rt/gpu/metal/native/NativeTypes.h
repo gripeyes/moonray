@@ -256,8 +256,11 @@ struct ToonData
     Slot inputScale, terminatorShift, flatness, falloff;
 };
 
+#include "NativeGlitterData.h"
+
 struct Material
 {
+    uint glitterIndex; // one-based, zero without glitter
     uint toonIndex; // one-based, zero for conventional diffuse
     uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
@@ -572,6 +575,7 @@ struct Layer
 struct Frame
 {
     NATIVE_PTR(ToonData) toonData;
+    NATIVE_PTR(GlitterData) glitterData;
     uint toonCount;
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
     // Camera. The direction is through + right * px + up * py
