@@ -655,13 +655,18 @@ inline void addToLightPaths(const device Frame& frame, device float* values, con
     }
 }
 
-inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
+inline uint cryptomatteId(const device Frame& frame, thread const Hit& hit)
 {
     const device Mesh& mesh = frame.meshes[hit.mesh];
     const device float* attribute = frame.attributes + mesh.firstAttribute + frame.cryptomatteAttribute;
     if (mesh.attributeStride) attribute += (hit.corner - mesh.firstCorner) * mesh.attributeStride;
     const device float* overrideId = instanceValue(frame, hit, frame.cryptomatteAttribute, 1);
-    const uint id = as_type<uint>(overrideId ? overrideId[0] : attribute[0]);
+    return as_type<uint>(overrideId ? overrideId[0] : attribute[0]);
+}
+
+inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
+{
+    const uint id = cryptomatteId(frame, hit);
     // Without room left the smallest one makes way
     device float* slot = values + frame.cryptomatteOffset;
     device float* smallest = slot;
@@ -911,6 +916,7 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
 } // namespace moonray
 
 #include "NativeWalk.h"
+#include "NativeOutputCryptomatte.metal.h"
 
 namespace moonray {
 namespace native {
@@ -984,6 +990,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (kOutputPreview) {
             path.radiance = found ? fastPreviewColor(frame, hit, direction) : float3(0.f);
             return false;
+        }
+        if (kOutputCryptomatte && camera && found && path.sample % frame.splits == 0) {
+            addCryptomatteFragments(frame, tiles, records, tracer, mask, path, farthest, hit, bump, layers);
         }
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
@@ -1073,35 +1082,17 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if ((kFeatures & FEATURE_AUTOBUMP) && assignment->displacement.texture < -1) {
             autobump(frame, tiles, records, *assignment, bump, hit);
         }
-        surface.position = hit.position;
-        surface.ng = hit.ng;
-        surface.wo = -direction;
-        surface.tangent = hit.dpds;
-        surface.n = surface.coatN = surface.fuzzN = hit.n;
-        surface.normalLength = 1.f;
-        float unused;
-        const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
-        if (material.flags & MATERIAL_NORMAL_MAP) {
-            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength,
-                                  facets);
-        }
-        if (material.flags & MATERIAL_COAT_NORMAL) {
-            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused, facets);
-        }
-        if (material.flags & MATERIAL_FUZZ_NORMAL) {
-            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, unused);
-        }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
-                     onlyDiffuse, walks, flags);
+        fillNativeSurface(surface, frame, tiles, material, hit, direction, path.minRoughness, onlyDiffuse,
+                          walks, flags);
 
         if (camera) {
             path.flags |= PATH_ALPHA;
             if (kOutputs && path.sample % frame.splits == 0) {
                 addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits,
                             mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
-                if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
+                if (!kOutputCryptomatte && frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
             }
         }
         // DwaBase disperses only the first interface. Condition both MIS
@@ -1408,7 +1399,7 @@ kernel void nativeClear(const device moonray::native::Frame& frame [[buffer(0)]]
         }
     }
     if (frame.cryptomatteAttribute >= 0) {
-        for (uint i = 0; i < 2 * kCryptomatteIds; ++i) values[frame.cryptomatteOffset + i] = 0.f;
+        for (uint i = frame.cryptomatteOffset; i < frame.layerFloats; ++i) values[i] = 0.f;
     }
 }
 

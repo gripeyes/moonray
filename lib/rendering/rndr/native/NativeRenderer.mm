@@ -3,6 +3,7 @@
 
 #include "NativeRenderer.h"
 #include "NativeOutputSampleMap.h"
+#include "NativeOutputCryptomatte.h"
 #include "NativeScene.h"
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -952,6 +953,9 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
 
     const auto* results = static_cast<const native::Pixel*>([m.mPixels.get() contents]);
     const auto* values = static_cast<const float*>([m.mLayerValues.get() contents]);
+    if (frame.cryptomatteSettings) {
+        if (const char* reason = nativeCryptomatteFailure(frame, values, pixels.size())) return m.fail(reason);
+    }
     const pbr::AovSchema& schema = *fs.mAovSchema;
     const bool layers = !schema.empty();
     pbr::CryptomatteBuffer* cryptomatte = frame.cryptomatteAttribute >= 0 ? film.getCryptomatteBuffer() : nullptr;
@@ -965,7 +969,9 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                                                : RenderColor(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
             film.addSamplesToRenderBuffer(pixels[i].x, pixels[i].y, sum, float(samples), &odd);
             const float* own = values + i * frame.layerFloats;
-            if (cryptomatte) {
+            if (cryptomatte && frame.cryptomatteSettings) {
+                mergeNativeCryptomatte(*cryptomatte, pixels[i].x, pixels[i].y, own + frame.cryptomatteOffset);
+            } else if (cryptomatte) {
                 using namespace scene_rdl2::math;
                 const float* slot = own + frame.cryptomatteOffset;
                 for (int k = 0; k < native::kCryptomatteIds && slot[2 * k + 1] > 0.f; ++k) {

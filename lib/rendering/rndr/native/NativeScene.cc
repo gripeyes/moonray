@@ -4,6 +4,7 @@
 #include "NativeScene.h"
 #include "NativeOutputSampleMap.h"
 #include "NativeOutputPreview.h"
+#include "NativeOutputCryptomatte.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -3028,15 +3029,20 @@ NativeScene::addLayers(const FrameState& fs)
     if (!expressions.empty()) addLightPaths(fs, expressions);
     if (fs.mRequiresDeepBuffer) refuse("deep images");
     mFrame.cryptomatteAttribute = -1;
+    mFrame.cryptomatteSettings = 0;
     if (fs.mRequiresCryptomatteBuffer) {
         const auto& vars = fs.mRenderContext->getSceneContext().getSceneVariables();
         const auto& names = vars.get(rdl2::SceneVariables::sDeepIDAttributeNames);
         const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
+        const bool multiPresence = vars.get(rdl2::SceneVariables::sCryptomatteMultiPresence);
+        bool fragments = multiPresence;
         for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
             const rdl2::RenderOutput* output = outputs.getRenderOutput(i);
             if (output->getResult() != rdl2::RenderOutput::RESULT_CRYPTOMATTE) continue;
             if (output->cryptomatteHasExtraOutput() || output->getCryptomatteRecordReflected() ||
                 output->getCryptomatteRecordRefracted()) refuse("more than ids in Cryptomatte");
+            if (unsupportedNativeCryptomatte(*output)) refuse("unsupported Cryptomatte fragment channels");
+            fragments |= output->getCryptomatteOutputPositions() || output->getCryptomatteOutputNormals();
         }
         if (vars.get(rdl2::SceneVariables::sCryptomatteMultiPresence)) refuse("Cryptomatte by presence layer");
         if (names.empty()) {
@@ -3045,6 +3051,13 @@ NativeScene::addLayers(const FrameState& fs)
             mFrame.cryptomatteAttribute = attributeFloats;
             mFrame.cryptomatteOffset = mFrame.layerFloats;
             mFrame.layerFloats += 2 * native::kCryptomatteIds;
+            if (fragments) {
+                if (mFrame.maxPresence && hasNativeCryptomatteRayEpsilon(*fs.mLayer)) {
+                    refuse("custom ray epsilon with Cryptomatte presence traversal");
+                }
+                mFrame.cryptomatteSettings = appendNativeCryptomatteSettings(mCurves, vars, multiPresence);
+                mFrame.layerFloats = mFrame.cryptomatteOffset + native::kCryptomatteFragmentBufferFloats;
+            }
             mAttributeKeys.push_back(shading::TypedAttributeKey<float>(names.front()).getIndex());
             mAttributeMissing.push_back(pos_inf);
         }
@@ -3343,6 +3356,7 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = mFastPreview ? native::EXTRA_OUTPUT_PREVIEW : 0u;
+    if (mFrame.cryptomatteSettings) extra |= native::EXTRA_OUTPUT_CRYPTOMATTE;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     for (const auto& layer : mLayers)

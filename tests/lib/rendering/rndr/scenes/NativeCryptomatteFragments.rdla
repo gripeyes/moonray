@@ -1,0 +1,21 @@
+SceneVariables {
+    ["image_width"] = 48, ["image_height"] = 48, ["pixel_samples"] = 4,
+    ["deep_id_attribute_names"] = {"matte_id"}
+}
+PerspectiveCamera("/camera"){["node_xform"] = translate(0,0,5), ["focal"] = 38}
+local light = EnvLight("/sky"){["intensity"] = 1}
+local lights = LightSet("/lights"){light}
+local id = UserData("/id"){["float_key"] = "matte_id", ["float_values_0"] = {1.25}}
+local card = RdlMeshGeometry("/card"){
+    ["vertex_list_0"] = {Vec3(-1,-1,0),Vec3(1,-1,0),Vec3(1,1,0),Vec3(-1,1,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["primitive_attributes"] = {id}, ["is_subd"] = false
+}
+local mat = DwaBaseMaterial("/material"){["albedo"] = Rgb(0.25,0.5,0.75), ["specular"] = 0}
+GeometrySet("/geo"){card}
+Layer("/layer"){{card,"",mat,lights,undef(),undef()}}
+RenderOutput("/fragments"){
+    ["result"] = 13, ["channel_format"] = 0, ["file_name"] = "native-cryptomatte-fragments.exr",
+    ["cryptomatte_depth"] = 2, ["cryptomatte_output_positions"] = true,
+    ["cryptomatte_output_normals"] = true
+}

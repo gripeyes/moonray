@@ -174,7 +174,8 @@ enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
-    EXTRA_OUTPUT_PREVIEW = 1u << 27
+    EXTRA_OUTPUT_PREVIEW = 1u << 27,
+    EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28
 };
 
 enum FastPreviewMode : uint
@@ -544,7 +545,9 @@ enum {
 };
 
 // Cryptomatte: ids and how many samples hit them, after the layers of a pixel
-enum { kCryptomatteIds = 8 };
+enum { kCryptomatteIds = 8, kCryptomatteFragmentFloats = 10,
+       kCryptomatteFragmentBufferFloats = 1 + kCryptomatteIds * kCryptomatteFragmentFloats };
+enum CryptomatteFailure { CRYPTO_FRAGMENT_CAPACITY = 1, CRYPTO_STOCHASTIC_PRESENCE, CRYPTO_NONFINITE_ID };
 
 struct Layer
 {
@@ -616,6 +619,8 @@ struct Frame
     uint lightPathRow;
     uint visibilityMask;
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
+
+    uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
