@@ -1257,23 +1257,31 @@ BsdfBuilder_addMicrofacetAnisotropicBSDF(
     }
 
     if (any(transWeight > 0.0f)) {
-        trans = (varying BsdfLobe * uniform)
-            Arena_alloc(me.mTls->mArena, sizeof(varying TransmissionCookTorranceBsdfLobe));
-        float favg, favgInv;
-        averageFresnelReflectance(ior.mTransmitted/ior.mIncident,
-                                  favg, favgInv);
-        // TODO: MOONSHINE-1035
-        // Relative IOR == 1 is not handled and neither is thinGeometry
+        // A lobe pointer is uniform. Never convert other refracting lanes
+        // to delta transmission because one incident medium matches.
+        if (all(ior.mRatio == 1.f || transWeight <= 0.f)) {
+            trans = (varying BsdfLobe * uniform)
+                Arena_alloc(me.mTls->mArena, sizeof(varying MirrorTransmissionBsdfLobe));
+            MirrorTransmissionBsdfLobe_init(
+                (varying MirrorTransmissionBsdfLobe * uniform) trans, bsdf.mN,
+                ior.mIncident, ior.mTransmitted, bsdf.mTint, bsdf.mAbbeNumber);
+        } else {
+            trans = (varying BsdfLobe * uniform)
+                Arena_alloc(me.mTls->mArena, sizeof(varying TransmissionCookTorranceBsdfLobe));
+            float favg, favgInv;
+            averageFresnelReflectance(ior.mTransmitted/ior.mIncident,
+                                      favg, favgInv);
 
-        TransmissionCookTorranceBsdfLobe_init(
-                (varying TransmissionCookTorranceBsdfLobe * uniform) trans,
-                bsdf.mN,
-                avgTransmissionRoughness,
-                ior.mIncident,
-                ior.mTransmitted,
-                bsdf.mTint,
-                favg, favgInv,
-                bsdf.mAbbeNumber);
+            TransmissionCookTorranceBsdfLobe_init(
+                    (varying TransmissionCookTorranceBsdfLobe * uniform) trans,
+                    bsdf.mN,
+                    avgTransmissionRoughness,
+                    ior.mIncident,
+                    ior.mTransmitted,
+                    bsdf.mTint,
+                    favg, favgInv,
+                    bsdf.mAbbeNumber);
+        }
     }
 
     varying Fresnel * uniform fresnel = nullptr;
