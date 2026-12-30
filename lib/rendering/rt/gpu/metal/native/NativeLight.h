@@ -569,8 +569,8 @@ inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
                                    float3(light.rotation), light.motionCos, -t);
 }
 
-inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                              float3 p, float3 direction, float limit, bool camera, float t, float3 n)
+inline LightSample componentLightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
+                              float3 p, float3 direction, float limit, bool camera, float3 n, float t)
 {
     if (!kLightExtras || !(light.flags & LIGHT_MOVING))
         return lightAlongOpen(frame, tiles, light, p, direction, limit, camera, n);
@@ -581,7 +581,7 @@ inline LightSample lightAlong(const device Frame& frame, const device Tile* tile
     return s;
 }
 
-inline LightSample sampleLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
+inline LightSample sampleComponentLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
                                float3 p, float2 u, float t, float3 n)
 {
     if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u, n);
@@ -590,6 +590,8 @@ inline LightSample sampleLight(const device Frame& frame, const device Tile* til
     if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
     return s;
 }
+
+#include "NativePortals.metal.h"
 
 // ---- light filters
 
@@ -758,10 +760,13 @@ inline float3 filterValue(const device Frame& frame, const device LightFilter& f
     }
 }
 
-inline float3 filterLight(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& s,
+inline float3 filterLight(const device Frame& frame, const device Tile* tiles, uint first, float3 p, thread const LightSample& sample,
                           uint diffuse, uint specular, const device Light& light, float t, Random rng)
 {
     if (!kLightExtras) return 1.f;
+    LightSample s = sample;
+    if ((kExtraFeatures & EXTRA_PORTAL_LIGHT) && (light.flags & LIGHT_PORTAL))
+        s.distance = portalFilterDistance(light, p, s.direction, t);
     // Preorder links let first-child chains share the same register.
     // Preserve authored order for subtraction and stochastic cookies.
     // CPU CombineLightFilter passes the same 3D sample to every child.

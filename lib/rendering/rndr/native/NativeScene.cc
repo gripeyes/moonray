@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeScene.h"
+#include "NativePortals.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -2528,7 +2529,11 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
                 refuse("mesh emitter without finite area");
                 return;
             }
-        } else if (type == "RectLight") {
+        } else if (type == "RectLight" || type == "PortalLight") {
+            if (type == "PortalLight") {
+                refuse(type); // Phase 1 gate until portal comparisons pass.
+                l.flags |= native::LIGHT_PORTAL;
+            }
             l.type = native::LIGHT_RECT;
             l.halfWidth = .5f * read.get<rdl2::Float>("width", 1.f) * sx;
             l.halfHeight = .5f * read.get<rdl2::Float>("height", 1.f) * sy;
@@ -2654,6 +2659,7 @@ NativeScene::addLights(const FrameState& fs)
     for (int i = 0; i < scene.getLightCount(); ++i) {
         if (scene.getLight(i)->isOn()) addLight(*scene.getLight(i), fs);
     }
+    if (!resolveNativePortals(mLightIndices, mLights)) refuse("unresolved portal light reference");
 }
 
 void
@@ -2677,6 +2683,7 @@ NativeScene::addAssignments(const FrameState& fs)
             bool any = false;
             for (size_t i = 0; i < lights->size(); ++i) {
                 const pbr::Light* light = (*lights)[i];
+                if (light->hasPortal()) continue;
                 const auto index = mLightIndices.find(light);
                 if (index == mLightIndices.end()) continue;
                 indices.push_back(index->second);
@@ -3337,6 +3344,8 @@ NativeScene::extraFeatures() const
     uint32_t extra = 0;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+    for (const auto& light : mLights)
+        if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
     return extra;
 }
 

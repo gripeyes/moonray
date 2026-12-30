@@ -172,7 +172,8 @@ enum Features
 
 enum ExtraFeatures : uint
 {
-    EXTRA_VDB_FILTER = 1u << 1
+    EXTRA_VDB_FILTER = 1u << 1,
+    EXTRA_PORTAL_LIGHT = 1u << 21
 };
 
 enum MaterialFlags
@@ -395,7 +396,8 @@ enum LightFlags
     LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
     LIGHT_PRESENCE_SHADOWS = 1 << 9,
     LIGHT_MOVING = 1 << 10,
-    LIGHT_TERMINATOR = 1 << 11
+    LIGHT_TERMINATOR = 1 << 11,
+    LIGHT_PORTAL = 1 << 12
 };
 
 struct Light
@@ -414,7 +416,8 @@ struct Light
     float minShadowDistance, maxShadowDistance;
     uint visibility;            // the ray masks of the lobes it lights
     int image;                  // tile table index of the emission image
-    uint meshStart, meshCount; // ten floats per triangle in curves
+    union { uint meshStart; uint portalReference; }; // triangle table offset or light index
+    uint meshCount;
     int distribution;           // first entry in the distribution table
     int imageWidth, imageHeight;
     uint ies;                   // 1 + LM-63 table offset, or zero
