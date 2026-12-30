@@ -67,7 +67,8 @@ enum MapOperation : uint
     MAP_MX_ATAN2, MAP_MX_SAFEPOWER, MAP_MX_DISTANCE, MAP_MX_REFLECT,
     MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE,
     MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT, MAP_SWITCH_DISPLACEMENT,
-    MAP_TRIPLANAR
+    MAP_TRIPLANAR,
+    MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -107,7 +108,10 @@ enum { kNoiseTableSize = 2048, kNoiseEntry = 4, kNoiseMaxLevels = 32 };
 struct MapInstruction
 {
     Slot input;
-    float amount;
+    union {
+        float amount;
+        int gammaInput; // MAP_MX_REMAP
+    };
     float thresholdMin;
     float thresholdMax;
     int amountInput;            // -1 uses amount alone

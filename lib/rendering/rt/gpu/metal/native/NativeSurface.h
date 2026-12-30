@@ -204,6 +204,27 @@ inline float3 evaluateMapOperation(const device MapInstruction& op, thread const
         const float3 t = saturate((a - b) / select(hi - b, float3(1.f), hi == b));
         return select(t * t * (3.f - 2.f * t), float3(0.f), hi == b);
     }
+    case MAP_MX_REMAP: {
+        const float3 inHigh = results[op.amountInput];
+        const float3 outLow = results[op.lowerInput];
+        const float3 outHigh = results[op.upperInput];
+        const float3 gamma = results[op.gammaInput];
+        const bool3 degenerate = inHigh == b;
+        float3 t = (a - b) / select(inHigh - b, float3(1.f), degenerate);
+        const bool3 applyGamma = (t > 0.f) & (gamma != 1.f) & !degenerate;
+        const float3 powered = pow(select(float3(1.f), t, applyGamma),
+                                   1.f / select(float3(1.f), gamma, applyGamma));
+        t = select(t, powered, applyGamma);
+        if (op.flags & MAP_MIX_CLAMP) t = saturate(t);
+        return select(outLow + t * (outHigh - outLow), outLow, degenerate);
+    }
+    case MAP_MX_IFEQUAL: case MAP_MX_IFGREATER: case MAP_MX_IFGREATEREQ: {
+        const float left = results[op.lowerInput].x;
+        const float right = results[op.upperInput].x;
+        const bool takeFirst = op.operation == MAP_MX_IFEQUAL ? left == right :
+                               op.operation == MAP_MX_IFGREATER ? left > right : left >= right;
+        return takeFirst ? a : b;
+    }
     case MAP_MX_MIX: case MAP_MX_PLUS: case MAP_MX_MINUS: case MAP_MX_DIFFERENCE:
     case MAP_MX_OVERLAY: case MAP_MX_SCREEN: case MAP_MX_BURN: case MAP_MX_DODGE: {
         // a is background. MaterialX clamps negative colors after mixing,
