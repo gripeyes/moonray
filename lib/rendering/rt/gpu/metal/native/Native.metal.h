@@ -29,6 +29,61 @@ inline GraphContext graphContext(thread const Hit& hit)
     return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit};
 }
 
+// Mesh::computeAutobumpNormal samples three points on the undisplaced
+// triangle. Use the native ray footprint for the fade to tessellated detail.
+inline void autobump(const device Frame& frame, const device Tile* tiles,
+                     const device HitGroupData* records, const device Assignment& a, thread Hit& hit)
+{
+    const device Mesh& mesh = frame.meshes[hit.mesh];
+    if (!mesh.bumpStart) return;
+    const device auto* index = records[hit.mesh].mMeshIndices + (hit.corner - mesh.firstCorner);
+    float3 p[3], n[3];
+    float2 st[3];
+    for (uint j = 0; j < 3; ++j) {
+        const device float* v = frame.attributes + (mesh.bumpStart - 1) + 6 * index[j];
+        const device float* end = v + mesh.bumpStep;
+        p[j] = mix(float3(v[0], v[1], v[2]), float3(end[0], end[1], end[2]), hit.time);
+        n[j] = mix(float3(v[3], v[4], v[5]), float3(end[3], end[4], end[5]), hit.time);
+        const device Corner& c = frame.corners[hit.corner + j];
+        st[j] = float2(c.s, c.t);
+        if (mesh.cornerStride) {
+            const device Corner& last = frame.corners[hit.corner + mesh.cornerStride + j];
+            st[j] = mix(st[j], float2(last.s, last.t), hit.time);
+        }
+    }
+    const float3 e1 = p[1] - p[0], e2 = p[2] - p[0];
+    const float size = sqrt(length(cross(e1, e2)));
+    const float width = sqrt(hit.footprint.x * hit.footprint.y * length(hit.dpds) * length(hit.dpdt));
+    if (!(width < size)) return;
+    const float stepSize = max(width, 1.e-4f * size);
+    float2 d = min(float2(.5f), stepSize / float2(length(e1), length(e2)));
+    d = select(d, -d, hit.weights.x < d);
+    const float2 s = st[1] - st[0], t = st[2] - st[0];
+    const float det = s.x * t.y - s.y * t.x;
+    const float3 smooth = normalize(n[0] * hit.weights.x + n[1] * hit.weights.y + n[2] * hit.weights.z);
+    Hit sample = hit;
+    sample.dpds = abs(det) > 1.e-20f ? (e1 * t.y - e2 * s.y) / det : basisAround(smooth).x;
+    sample.dpdt = abs(det) > 1.e-20f ? (e2 * s.x - e1 * t.x) / det : cross(smooth, sample.dpds);
+    sample.footprint = max(abs(d.x * s), abs(d.y * t));
+    float3 offset[3];
+    for (uint j = 0; j < 3; ++j) {
+        const float3 w = hit.weights + (j == 0 ? float3(0.f) : j == 1 ? float3(-d.x, d.x, 0.f) : float3(-d.y, 0.f, d.y));
+        sample.weights = w;
+        sample.position = p[0] + w.y * e1 + w.z * e2;
+        sample.st = st[0] + w.y * s + w.z * t;
+        sample.ng = sample.n = normalize(w.x * n[0] + w.y * n[1] + w.z * n[2]);
+        const GraphContext ctx = graphContext(sample);
+        const float h = average(evaluate(frame, tiles, a.bumpHeight, ctx)) - a.bumpZero;
+        offset[j] = sample.n * (h * average(evaluate(frame, tiles, a.bumpMultiplier, ctx)));
+    }
+    const float3 x = e1 - dot(e1, smooth) * smooth + (offset[1] - offset[0]) / d.x;
+    const float3 y = e2 - dot(e2, smooth) * smooth + (offset[2] - offset[0]) / d.y;
+    float3 bumped = normalize(cross(x, y));
+    if (dot(cross(hit.dpds, hit.dpdt) * sign(det), hit.ng) < 0.f) bumped = -bumped;
+    const float3 result = normalize(mix(hit.n, bumped, min(1.f, 2.f * (1.f - width / size))));
+    if (all(isfinite(result))) hit.n = result;
+}
+
 inline uint rayMask(uint flags)
 {
     const uint mask = flags & PATH_FROM_DIFFUSE ? kDiffuseRay : flags & PATH_FROM_GLOSSY ? kGlossyRay
@@ -843,6 +898,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             ? frame.materials[(hit.entering ? assigned.frontMaterial : assigned.backMaterial) - 1]
             : assigned;
         const uint flags = sided ? (material.flags & ~uint(kSidedUniformFlags)) | assigned.flags : material.flags;
+        if ((kFeatures & FEATURE_AUTOBUMP) && assignment->autobump) {
+            autobump(frame, tiles, records, *assignment, hit);
+        }
         surface.position = hit.position;
         surface.ng = hit.ng;
         surface.wo = -direction;

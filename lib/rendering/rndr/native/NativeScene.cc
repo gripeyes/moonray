@@ -9,6 +9,7 @@
 #include <moonray/rendering/geom/IntersectionInit.h>
 #include <moonray/rendering/geom/prim/BVHUserData.h>
 #include <moonray/rendering/geom/prim/Primitive.h>
+#include <moonray/rendering/geom/prim/Mesh.h>
 #include <moonray/rendering/shading/RampControl.h>
 #include <moonray/rendering/shading/ColorCorrect.h>
 #include <moonray/rendering/mcrt_common/ThreadLocalState.h>
@@ -2196,6 +2197,20 @@ NativeScene::addAssignments(const FrameState& fs)
                     mCurves.insert(mCurves.end(), {v.x, v.y, v.z});
                 }
             }
+            const auto* displacement = layer.lookupDisplacement(id);
+            if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {
+                if (displacement->getSceneClass().getName() != "NormalDisplacement") {
+                    refuse("autobump requires NormalDisplacement");
+                } else {
+                    MaterialReader d(*this, displacement);
+                    assignment.autobump = 1;
+                    assignment.bumpHeight = d.scalar("height", 1.f);
+                    assignment.bumpMultiplier = d.scalar("height_multiplier", 1.f);
+                    if (d.binding("height")) {
+                        assignment.bumpZero = d.get<rdl2::Float>("height", 1.f) * d.get<rdl2::Float>("zero_value", 0.f);
+                    }
+                }
+            }
             if (layer.lookupVolumeShader(id)) refuse("volumes");
         }
         mAssignments.push_back(assignment);
@@ -2754,6 +2769,7 @@ NativeScene::features() const
     for (const auto& stack : mPhysicalLayers) {
         if (stack.mayUseFlux) features |= native::FEATURE_LEGACY_LAYERS;
     }
+    for (const auto& a : mAssignments) if (a.autobump) features |= native::FEATURE_AUTOBUMP;
     if (!mAdjustments.empty()) features |= native::FEATURE_ADJUST;
     if (!mCorrections.empty()) features |= native::FEATURE_COLOR_CORRECTION;
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
@@ -2817,7 +2833,32 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     for (uint32_t i = 0; i < meshes.size(); ++i) {
         const auto* user = static_cast<const geom::internal::BVHUserData*>(meshes[i].mUserData);
         if (!user) continue;
-        if (user->mPrimitive->hasAutobump()) refuse("bump added to missing detail");
+        if (user->mPrimitive->hasAutobump()) {
+            const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
+            if (!source || source->getIsReference() || source->autobumpKeyCount() > 2) {
+                refuse("instanced or multi-segment autobump");
+                return false;
+            }
+            const size_t count = source->autobumpVertexCount(), keys = source->autobumpKeyCount();
+            if (!count || !keys || mAttributes.size() + 6 * count * keys >= ~0u) {
+                refuse("invalid autobump vertex storage");
+                return false;
+            }
+            native::Mesh& dest = mMeshes[meshes[i].mRecord];
+            dest.bumpStart = uint32_t(mAttributes.size()) + 1;
+            dest.bumpStep = keys == 2 ? uint32_t(6 * count) : 0;
+            mAttributes.resize(mAttributes.size() + 6 * count * keys);
+            float* dst = mAttributes.data() + dest.bumpStart - 1;
+            for (size_t key = 0; key < keys; ++key) {
+                for (size_t v = 0; v < count; ++v) {
+                    if (!(v % runLength) && cancelled()) return false;
+                    Vec3f p, n;
+                    source->autobumpVertex(v, key, p, n);
+                    *dst++ = p.x; *dst++ = p.y; *dst++ = p.z;
+                    *dst++ = n.x; *dst++ = n.y; *dst++ = n.z;
+                }
+            }
+        }
         mMeshes[meshes[i].mRecord].firstCorner = uint32_t(corners);
         if (meshes[i].mKeyStride) {
             mMeshes[meshes[i].mRecord].cornerStride = 3u * meshes[i].mTriangles;
@@ -2966,7 +3007,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         return false;
     }
     if (!floats) return true;
-    size_t size = 0;
+    size_t size = mAttributes.size();
     for (size_t i = 0; i < meshes.size(); ++i) {
         native::Mesh& mesh = mMeshes[meshes[i].mRecord];
         mesh.firstAttribute = uint32_t(size);

@@ -143,7 +143,8 @@ enum Features
     FEATURE_IRIDESCENCE     = 1 << 24,
     FEATURE_COLOR_CORRECTION = 1 << 25,
     FEATURE_ADJUST          = 1 << 26,
-    FEATURE_ALL             = (1 << 27) - 1
+    FEATURE_AUTOBUMP        = 1 << 27,
+    FEATURE_ALL             = (1 << 28) - 1
 };
 
 enum MaterialFlags
@@ -438,6 +439,8 @@ struct Corner
 
 struct Mesh
 {
+    uint bumpStart;            // one-based offset to pre-displacement P,N pairs
+    uint bumpStep;             // floats to next shutter key
     uint firstCorner;
     uint firstAttribute;
     uint attributeStep;         // offset in floats to shutter-close values, zero for static attributes
@@ -450,6 +453,9 @@ struct Assignment
 {
     int material;               // -1 is not renderable
     uint firstLight, lightCount;
+    Slot bumpHeight, bumpMultiplier;
+    float bumpZero;
+    uint autobump;
     uint fiberTransform;        // three basis vectors in curves when fibers are enabled
     uint filtered;              // the light list is followed by one chain of filters per light
 };
