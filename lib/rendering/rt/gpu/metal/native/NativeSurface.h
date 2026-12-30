@@ -1472,6 +1472,8 @@ inline float3 evalWithFacets(const device Frame& frame, thread const Surface& su
     return evalBare(frame, surface, lobe, wo, wi, pdf);
 }
 
+#include "NativeCoatedGlass.h"
+
 inline float3 evalLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wi, thread float& pdf)
 {
@@ -1484,6 +1486,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
         return f * coat.through * coatAbsorption(coat, max(dot(coat.normal, surface.wo), 0.f),
                                                  max(dot(coat.normal, wi), 0.f));
     }
+    if (coatedGlass(lobe)) return evalCoatedGlass(frame, surface, lobe, wi, pdf);
     float3 inside;
     float ci, bent;
     if (coat.cosine <= 0.f || !refracted(coat.normal, wi, coat.ratio, inside, ci, bent) || ci <= kLightEpsilon) {
@@ -1713,6 +1716,7 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
     thread const Coat& coat = surface.coat;
     if (!kCoat || !(lobe.flags & LOBE_COATED) || coat.ratio == 1.f)
         return sampleWithFacets(surface, lobe, surface.wo, u);
+    if (coatedGlass(lobe)) return coat.cosine > 0.f ? sampleWithFacets(surface, lobe, coat.wo, u) : float3(0.f);
     const bool returns = hasReturns(coat, lobe);
     if (returns) {
         if (coat.cosine <= 0.f) return 0.f;
@@ -2649,7 +2653,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TOON_DIFFUSE && l.kind != LOBE_TRANSLUCENT &&
             dot(l.normal, surface.wo) <= 0.f) continue;
         float3 strength;
-        if (kCoat && (l.flags & LOBE_COATED)) {
+        if (coatedGlass(l)) {
+            strength = coatedGlassAlbedo(surface, l);
+        } else if (kCoat && (l.flags & LOBE_COATED)) {
             strength = lobeAlbedo(l, surface.coat.ratio == 1.f ? surface.wo : surface.coat.wo) * surface.coat.through;
         } else {
             strength = lobeAlbedo(l, surface.wo);

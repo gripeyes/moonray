@@ -724,7 +724,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
         if (!(dot(wi, wi) > .5f) || (dot(wi, surface.ng) <= 0.f) != lobe.transmits()) continue;
         if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
-            value += lobeAlbedo(lobe, surface.wo);
+            value += coatedGlass(lobe) ? coatedGlassAlbedo(surface, lobe) : lobeAlbedo(lobe, surface.wo);
             continue;
         }
         if (!trapped) f = evalLobe(frame, surface, lobe, wi, pdf);
@@ -1328,7 +1328,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     if (!(dot(next, next) > .5f) || (dot(next, hit.ng) <= 0.f) != lobe.transmits()) return false;
     if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
         // No other lobe or light sample can find this direction
-        throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
+        throughput *= (coatedGlass(lobe) ? coatedGlassAlbedo(surface, lobe) : lobeAlbedo(lobe, surface.wo)) / lobe.pick;
         pdf = 1e18f;
     } else {
         if (kLobeLightSets && linked) {

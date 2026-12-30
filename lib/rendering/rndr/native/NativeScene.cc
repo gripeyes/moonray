@@ -3388,6 +3388,10 @@ NativeScene::extraFeatures() const
         if (!material.backMaterial && (material.usdIor.texture != -1 || material.usdMappedOpacityThreshold)) {
             extra |= native::EXTRA_USD_MAPPED_PARAMETERS;
         }
+        if ((material.flags & native::MATERIAL_LAYERED_COAT) &&
+            (material.transmission.texture != -1 || material.transmission.value.x != 0.f)) {
+            extra |= native::EXTRA_COATED_GLASS;
+        }
         if (material.mappedNormalDials) extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
         if ((material.flags & native::MATERIAL_NORMAL_MAP) && material.normal.texture == -1) {
             extra |= native::EXTRA_USD_CONSTANT_NORMAL;
