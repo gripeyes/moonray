@@ -438,6 +438,7 @@ struct GraphContext {
     thread const Hit* hit;
 };
 
+#include "NativeHairMaps.metal.h"
 #include "NativeMapNoise.h"
 #include "NativeMapTriplanar.h"
 
@@ -573,6 +574,9 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             if (op.lowerInput == 0) value *= a + b;
             else if (op.lowerInput == 1) value *= length_squared(a) > length_squared(b) ? a : b;
             else value *= length_squared(a) < length_squared(b) ? a : b;
+        } else if ((kExtraFeatures & EXTRA_HAIR_MAPS) &&
+                   (op.operation == MAP_HAIR_LENGTH || op.operation == MAP_HAIR_COLUMN)) {
+            value *= evaluateHairMap(op, ctx.st.x, results);
         } else if (op.operation == MAP_PRIMVAR) {
             const float3 attr = ctx.hit ? readPrimvar(frame, *ctx.hit, op.colorA, op.colorB) : float3(NAN);
             value *= !isfinite(attr.x) ? results[op.amountInput] : op.colorB == 1 ? float3(attr.x) : attr;

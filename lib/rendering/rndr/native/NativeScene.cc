@@ -136,6 +136,8 @@ private:
 
 namespace {
 
+#include "NativeHairMaps.h"
+
 int
 attributeChannels(int index)
 {
@@ -249,6 +251,8 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     switch (op.operation) {
     case MAP_LEAF:
     case MAP_STATE: return;
+    case MAP_HAIR_LENGTH: visit(op.lowerInput); visit(op.upperInput); visit(op.amountInput); break;
+    case MAP_HAIR_COLUMN: visit(op.amountInput); return;
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
     case MAP_TRIPLANAR:
         if (op.lowerInput == TRIPLANAR_EXPLICIT) {
@@ -456,7 +460,12 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
-        if (type == "SwitchDisplacement") {
+        if (isCandidateHairMap(type)) {
+            const MaterialReader read(*this, map);
+            if (!prepareHairMap(read, type, value, op,
+                    [&](const char* name) { return addMapOperand(read, name, depth + 1, program); },
+                    [&](native::MapInstruction input) { return appendMapInstruction(program, input); })) return -1;
+        } else if (type == "SwitchDisplacement") {
             MaterialReader d(*this, map);
             const auto child = [&](int slot) {
                 const std::string name = "displacement" + std::to_string(slot);
@@ -3337,6 +3346,9 @@ NativeScene::extraFeatures() const
     uint32_t extra = 0;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+    for (const auto& map : mMapInstructions)
+        if (map.operation == native::MAP_HAIR_LENGTH || map.operation == native::MAP_HAIR_COLUMN)
+            extra |= native::EXTRA_HAIR_MAPS;
     return extra;
 }
 

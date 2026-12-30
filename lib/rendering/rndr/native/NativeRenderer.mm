@@ -219,7 +219,8 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     // A different intersection signature can never reuse the previous
     // pipeline, even when its material specialization is a superset.
     const uint32_t motion = accelerator.nativeMotion();
-    const uint64_t extra = uint64_t{mScene.extraFeatures()} << 32;
+    const uint32_t curveFeatures = mScene.mFrame.curveCount ? native::EXTRA_CURVES : 0u;
+    const uint64_t extra = uint64_t{mScene.extraFeatures() | curveFeatures} << 32;
     if (extra & motionMask) return fail("native feature mask exceeds the pipeline key");
     const uint64_t signature = (uint64_t{motion} << 62) | extra;
     static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
