@@ -803,7 +803,7 @@ enum LobeKind : uint
 {
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
-    LOBE_FLAKES, LOBE_THREADS, LOBE_RETURN, LOBE_POLISHED_MIRROR,
+    LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR,
     LOBE_LAMBERT, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
     LOBE_LAYERS                         // what comes out of the physical layers
 };
@@ -1135,6 +1135,35 @@ inline float3 pigmentColor(thread const Lobe& lobe, float mu, float z, bool inte
     return result;
 }
 
+// DwaFabricBsdfLobe fits the BRDF's directional normalization by exponent.
+constant float kFabricNormalization[] = {
+    .41788f, .52691f, .64072f, .76163f, .88620f, 1.00729f, 1.13352f, 1.26158f,
+    1.39352f, 1.52527f, 1.64034f, 1.78520f, 1.91616f, 2.01158f, 2.18194f,
+    2.27028f, 2.41961f, 2.54223f, 2.69755f, 2.81754f, 2.98730f, 3.07603f,
+    3.22963f, 3.28170f, 3.48190f, 3.61855f, 3.75108f, 3.83304f, 3.96912f,
+    4.09358f
+};
+
+inline float3 evalFabric(thread const Lobe& lobe, float3 wo, float3 wi, thread float& pdf)
+{
+    const float co = dot(lobe.normal, wo), ci = dot(lobe.normal, wi);
+    if (min(co, ci) <= 1e-6f) return 0.f;
+    const float3 sum = wo + wi;
+    if (dot(sum, sum) <= 1e-12f) return 0.f;
+    const float3 h = normalize(sum);
+    const float ho = dot(h, wo);
+    if (ho <= 1e-6f) return 0.f;
+
+    const float threadCosine = abs(dot(h, lobe.tangent));
+    const float exponent = lobe.alpha;
+    // The full-sphere density around the thread axis is folded onto N's
+    // hemisphere. Reflecting about H contributes the 1/(4 dot(H, wo)) Jacobian.
+    pdf = (exponent + 1.f) * (.5f * kInvPi) * pow(saturate(1.f - threadCosine), exponent) / (4.f * ho);
+    const float fitted = kFabricNormalization[uint(exponent) - 1u] *
+                         pow(1.f - min(threadCosine, .99f), exponent);
+    return lobe.color * lobe.weight * lobe.under * (fitted * ci);
+}
+
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
@@ -1173,6 +1202,8 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
         return lobe.color * lobe.weight * (lobe.under * ci * shading::ltcEval(co, ci, dot(x, wi), lobe.roughness, pdf));
     }
     const float fix = inner ? 1.f : shadowTerminator(surface.shadowFix, surface.ng, n, wi);
+
+    if (kFuzz && lobe.kind == LOBE_FABRIC) return evalFabric(lobe, wo, wi, pdf) * fix;
 
     if (kLayered && lobe.kind == LOBE_LAYERS) {
         const Basis basis = basisAround(n);
@@ -1430,6 +1461,19 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         const float2 disk = toDisk(float2((u.x - lobe.reflected) / (1.f - lobe.reflected), u.y));
         return axes.toGlobal(float3(disk, sqrt(max(0.f, 1.f - dot(disk, disk)))));
     }
+    if (kFuzz && lobe.kind == LOBE_FABRIC) {
+        const Basis aroundThread = basisAround(lobe.tangent);
+        const float uMagnitude = abs(2.f * u.x - 1.f);
+        const float magnitude = 1.f - pow(uMagnitude, 1.f / (lobe.alpha + 1.f));
+        const float cosine = copysign(magnitude, u.x - .5f);
+        const float sine = sqrt(max(0.f, 1.f - cosine * cosine));
+        const float phi = 2.f * kPi * u.y;
+        float3 h = aroundThread.toGlobal(float3(sine * cos(phi), sine * sin(phi), cosine));
+        if (dot(n, h) < 0.f) h = -h;
+        if (dot(n, wo) <= 1e-6f || dot(h, wo) <= 1e-6f) return 0.f;
+        const float3 wi = reflect(-wo, h);
+        return dot(n, wi) > 1e-6f ? wi : float3(0.f);
+    }
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return reflect(-wo, n);
     if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_OREN || lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
         const float2 p = toDisk(u);
@@ -1642,6 +1686,7 @@ inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
     case LOBE_EON:
     case LOBE_POROUS:
     case LOBE_LAYERS:
+    case LOBE_FABRIC:
     case LOBE_TRANSLUCENT: return lobe.color * lobe.weight * lobe.under;
     case LOBE_PIGMENT: return pigmentColor(lobe, c, c, true) * lobe.weight * lobe.under;
     case LOBE_FLAKES:
@@ -2178,6 +2223,48 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
     }
 
+    float fabricThrough = 1.f;
+    if (kFuzz && material.fabric) {
+        const float spec = 1.f - AMOUNT(fabricDiffuse);
+        if (diffuseOnly) {
+            fabricThrough = 1.f - spec;
+        } else if (spec > 0.f) {
+            const float3 n = (material.flags & MATERIAL_NORMAL_MAP) ? mirror : surface.n;
+            const float3 reference = material.fabric & FABRIC_UV_TANGENT ? surface.tangent : float3(1.f, 0.f, 0.f);
+            const float3 side = cross(n, reference);
+            const float3 y = dot(side, side) > 1e-20f ? normalize(side) : basisAround(n).y;
+            const Basis basis = {cross(y, n), y, n};
+            const float3 warp = VALUE(warpDirection);
+            const float3 direction = dot(warp, warp) > 1e-20f ? normalize(warp) : float3(1.f, 0.f, 0.f);
+            const float3 warpColor = saturate(VALUE(warpColor));
+            const float warpWidth = AMOUNT(warpRoughness);
+            const bool independent = material.fabric & FABRIC_INDEPENDENT_WEFT;
+            const float3 weftColor = independent ? saturate(VALUE(weftColor)) : warpColor;
+            const float weftWidth = independent ? AMOUNT(weftRoughness) : warpWidth;
+            const float elevation = clamp(average(VALUE(warpElevation)), -89.f, 89.f) * (kPi / 180.f);
+            const float sine = sin(elevation), cosine = cos(elevation);
+            for (int i = 0; i < 2; ++i) {
+                const float weight = spec * (i ? 1.f - material.warpCoverage : material.warpCoverage);
+                const float3 color = i ? weftColor : warpColor;
+                if (weight <= 0.f || maxOf(color) <= 0.f) continue;
+                const float3 axis = i ? float3(-direction.y, direction.x, direction.z)
+                    : float3(direction.x * cosine - direction.z * sine, direction.y,
+                             direction.x * sine + direction.z * cosine);
+                Lobe fabric = {};
+                fabric.kind = LOBE_FABRIC;
+                fabric.normal = n;
+                fabric.tangent = normalize(basis.toGlobal(axis));
+                fabric.roughness = clamp(max(i ? weftWidth : warpWidth, minRoughness), .05f, 1.f);
+                fabric.alpha = ceil(1.f + 29.f * square(1.f - fabric.roughness));
+                fabric.color = color;
+                fabric.weight = weight;
+                fabric.under = above;
+                surface.lobes[surface.count++] = fabric;
+                fabricThrough -= weight;
+            }
+        }
+    }
+
     Lobe lobe = {};
     lobe.normal = mirror;
     lobe.under = above;
@@ -2290,7 +2377,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.flags |= LOBE_BRUSHED | LOBE_BECKMANN;
         }
     }
-    float through = 1.f;
+    float through = max(0.f, fabricThrough);
     const float3 variance = kSurfaceExtras && (material.flags & MATERIAL_DIRECTIONAL_NORMAL)
         ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side) : float3(0.f);
     const bool filteredBase = any(variance != float3(0.f));

@@ -1510,7 +1510,7 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
     for (int id : children) {
         const auto& c = mMaterials[id];
         if (c.adjustment || c.correction || c.backMaterial || c.layers >= 0 || c.metalFilm >= 0 ||
-            c.filmTarget || c.iridescenceTarget || c.abbeNumber || used(c.fuzz) || used(c.translucency) ||
+            c.filmTarget || c.iridescenceTarget || c.abbeNumber || c.fabric || used(c.fuzz) || used(c.translucency) ||
             (c.flags & (MATERIAL_WALK | MATERIAL_FACETS | MATERIAL_COAT_DARKEN | MATERIAL_DIRECTIONAL_NORMAL |
                         MATERIAL_PIGMENT | MATERIAL_COAT_RETURNS | MATERIAL_COAT_ROUGHEN)))
             return fail("DWA blend with child-specific shading");
@@ -1631,10 +1631,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto adjusted = mMaterials[source];
-        if (adjusted.backMaterial || adjusted.adjustment || adjusted.layers >= 0 ||
+        if (adjusted.backMaterial || adjusted.adjustment || adjusted.fabric || adjusted.layers >= 0 ||
             adjusted.metalFilm >= 0 || adjusted.dielectricFilm >= 0 || adjusted.conductorFilm >= 0 ||
             (adjusted.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
-            refuse("DwaAdjust with sides, nested adjustments, physical layers, film, SSS or coat darkening");
+            refuse("DwaAdjust with sides, nested adjustments, fabric, physical layers, film, SSS or coat darkening");
             return -1;
         }
         const int thin = read.get<rdl2::Int>("thin_geometry", 0);
@@ -1695,10 +1695,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto corrected = mMaterials[source];
-        if (corrected.backMaterial || corrected.layers >= 0 || corrected.irisCount ||
+        if (corrected.backMaterial || corrected.fabric || corrected.layers >= 0 || corrected.irisCount ||
             corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
             (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
-            refuse("DwaColorCorrect with sides, physical layers, film, iridescence ramp, SSS or coat darkening");
+            refuse("DwaColorCorrect with sides, fabric, physical layers, film, iridescence ramp, SSS or coat darkening");
             return -1;
         }
         if (!read.get<rdl2::Bool>("on", true)) return index = source;
@@ -1807,6 +1807,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     const bool dwaBase = type == "DwaBaseMaterial";
     const bool dwaSkin = type == "DwaSkinMaterial";
+    const bool dwaFabric = type == "DwaFabricMaterial";
     const bool dwaVelvet = type == "DwaVelvetMaterial_v2";
     const bool dwaMetal = type == "DwaMetalMaterial";
     const bool dwaEmissive = type == "DwaEmissiveMaterial";
@@ -1866,10 +1867,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
-    } else if (dwaBase || dwaSkin || dwaVelvet || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
+    } else if (dwaBase || dwaSkin || dwaVelvet || dwaFabric || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
         // The CPU DwaBase models supply unit conductor and transmission
         // weights for DwaMetal and DwaRefractive, respectively.
-        const bool showSpecular = !dwaEmissive && !dwaVelvet && read.get<rdl2::Bool>("show_specular", true);
+        const bool showSpecular = !dwaEmissive && !dwaVelvet && !dwaFabric && read.get<rdl2::Bool>("show_specular", true);
         const bool eon = read.get<rdl2::Bool>("use_eon", false);
         const bool porous = read.get<rdl2::Bool>("use_porous_diffuse", false);
         const float metallic = dwaMetal ? 1.f : read.get<rdl2::Float>("metallic", 0.f);
@@ -1881,9 +1882,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
         // or metal. Suppressing caustics must not resurrect white diffuse.
         const bool allGlass = showTransmission && !read.binding("transmission") &&
                               isOne(read.get<rdl2::Float>("transmission", 0.f));
-        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet) &&
+        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet || dwaFabric) &&
                                  !allMetal && !allGlass && read.get<rdl2::Bool>("show_diffuse", true);
-        m.albedo = showDiffuse ? read.color("albedo", sWhite) : off;
+        const bool fabricReflectsDiffuse = !dwaFabric ||
+            !isZero(read.get<rdl2::Float>("fabric_diffuse_scattering", .2f));
+        m.albedo = showDiffuse && fabricReflectsDiffuse ? read.color("albedo", sWhite) : off;
         m.diffuseRoughness = read.scalar("diffuse_roughness", 0.f);
         m.specular = showSpecular ? read.scalar("specular", 1.f) : off;
         m.roughness = read.scalar("roughness", .5f);
@@ -1948,6 +1951,23 @@ NativeScene::addMaterial(const rdl2::Material* object)
             }
         }
         read.requireOff("show_glitter", "glitter");
+        if (dwaFabric && read.get<rdl2::Bool>("show_specular", true)) {
+            m.fabric = native::FABRIC_ENABLED;
+            if (read.get<rdl2::Bool>("use_UVs_for_thread_direction", true)) m.fabric |= native::FABRIC_UV_TANGENT;
+            m.fabricDiffuse = read.scalar("fabric_diffuse_scattering", .2f);
+            m.warpColor = read.color("warp_color", sWhite);
+            m.warpRoughness = read.scalar("warp_roughness", .75f);
+            m.warpElevation = read.scalar("warp_thread_elevation", 0.f);
+            m.warpCoverage = saturate(read.get<rdl2::Float>("warp_thread_coverage", .75f));
+            const auto* direction = read.binding("warp_thread_direction");
+            m.warpDirection = direction ? mapSlot(direction, sWhite) : native::Slot{
+                toNative(read.get<rdl2::Vec3f>("warp_thread_direction", Vec3f(1.f, 1.f, 0.f))), -1};
+            if (read.get<rdl2::Bool>("use_independent_weft_attributes", false)) {
+                m.fabric |= native::FABRIC_INDEPENDENT_WEFT;
+                m.weftColor = read.color("weft_color", sWhite);
+                m.weftRoughness = read.scalar("weft_roughness", .75f);
+            }
+        }
         if (dwaBase && coat && read.get<rdl2::Bool>("polished_pigment", false) &&
             !(m.flags & native::MATERIAL_COAT_DARKEN) && !read.get<rdl2::Bool>("prevent_light_culling", false)) {
             m.flags |= native::MATERIAL_PIGMENT;
@@ -3074,7 +3094,7 @@ NativeScene::features() const
         if (used(m.coat) || (m.adjustment && mAdjustments[m.adjustment - 1].specular[0] >= 0))
             features |= native::FEATURE_COAT;
         if (m.flags & native::MATERIAL_COAT_RETURNS) features |= native::FEATURE_COAT_RETURNS;
-        if (used(m.fuzz)) features |= native::FEATURE_FUZZ;
+        if (used(m.fuzz) || m.fabric) features |= native::FEATURE_FUZZ;
         if (m.fuzzStructure) features |= native::FEATURE_FLAKES;
         if (m.flags & native::MATERIAL_FACETS) features |= native::FEATURE_FACETS;
         if (m.flags & native::MATERIAL_PIGMENT) features |= native::FEATURE_PIGMENT;

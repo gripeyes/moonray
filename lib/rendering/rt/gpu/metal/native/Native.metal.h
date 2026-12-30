@@ -704,7 +704,8 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         if (layer.source == LAYER_LOBE_COLOR) {
             // BsdfLobe::getProperty uses scale and normal-incidence Fresnel.
             // Lambert and velvet instead expose their intrinsic color.
-            if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN) value += lobe.color;
+            if (lobe.diffuse() || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_SHEEN ||
+                lobe.kind == LOBE_FABRIC) value += lobe.color;
             else if (structured(lobe)) value += lobe.weight;
             else value += lobe.weight * (lobe.transmits() ? glassFresnelTransmission(lobe, 1.f)
                                                           : lobeFresnel(lobe, 1.f));
