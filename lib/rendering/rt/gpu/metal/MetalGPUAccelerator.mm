@@ -42,6 +42,9 @@ namespace rt {
 
 
 // Optix will call this callback for information / error messages.
+// Phase 2 needs a CPU comparison of primary and shadow hits before admission.
+constexpr bool kTestNativeCurves = false;
+
 static void optixMessageCallback(unsigned int level,
                                  const char *tag,
                                  const char *message,
@@ -74,6 +77,12 @@ public:
     virtual void visitCurves(geom::Curves& curves) override
     {
         if (mFailed) return;
+
+        if (!kTestNativeCurves) {
+            mFailed = true;
+            mWhyFailed = "Metal curve shadows differ from Embree. Rendering curves on CPU.";
+            return;
+        }
 
         const auto* primitive = geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&curves);
         MNRY_ASSERT_REQUIRE(primitive && primitive->getType() == geom::internal::Primitive::CURVES);

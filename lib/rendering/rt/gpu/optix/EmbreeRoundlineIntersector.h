@@ -237,7 +237,6 @@ struct ConeGeometry
         return inside_cone;
     }
 
-protected:
     float3 p0;
     float3 p1;
     float3 dP;
@@ -251,30 +250,21 @@ protected:
     float g;
 };
 
-struct ConeGeometryIntersector : public ConeGeometry
+struct ConeGeometryIntersector
 {
-    using ConeGeometry::p0;
-    using ConeGeometry::p1;
-    using ConeGeometry::dP;
-    using ConeGeometry::dPdP;
-    using ConeGeometry::r0;
-    using ConeGeometry::sqr_r0;
-    using ConeGeometry::r1;
-    using ConeGeometry::dr;
-    using ConeGeometry::r0dr;
-    using ConeGeometry::g;
+    ConeGeometry geometry;
 
     inline ROUNDLINE_DEVICE
     ConeGeometryIntersector(ROUNDLINE_THREAD const float3& ray_org, ROUNDLINE_THREAD const float3& ray_dir, ROUNDLINE_THREAD const float& dOdO, ROUNDLINE_THREAD const float& rcp_dOdO, ROUNDLINE_THREAD const float4& a, ROUNDLINE_THREAD const float4& b)
-        : ConeGeometry(a,b),
+        : geometry(a,b),
         org(ray_org),
-        O(ray_org-p0),
+        O(ray_org-geometry.p0),
         dO(ray_dir),
         dOdO(dOdO),
         rcp_dOdO(rcp_dOdO),
-        OdP(dot(dP,O)),
-        dOdP(dot(dP,dO)),
-        yp(OdP + r0dr) {}
+        OdP(dot(geometry.dP,O)),
+        dOdP(dot(geometry.dP,dO)),
+        yp(OdP + geometry.r0dr) {}
 
 /*
     This function intersects a ray with a cone that touches a
@@ -345,13 +335,13 @@ struct ConeGeometryIntersector : public ConeGeometry
         /* compute quadratic equation A*t^2 + B*t + C = 0 */
         const float OO = dot(O,O);
         const float OdO = dot(dO,O);
-        const float A = g * dOdO - sqr(dOdP);
-        const float B = 2.0f * (g*OdO - dOdP*yp);
-        const float C = g*OO - sqr(OdP) - sqr_r0*dPdP - 2.0f*r0dr*OdP;
+        const float A = geometry.g * dOdO - sqr(dOdP);
+        const float B = 2.0f * (geometry.g*OdO - dOdP*yp);
+        const float C = geometry.g*OO - sqr(OdP) - geometry.sqr_r0*geometry.dPdP - 2.0f*geometry.r0dr*OdP;
 
         /* we miss the cone if determinant is smaller than zero */
         const float D = B*B - 4.0f*A*C;
-        valid &= (D >= 0.0f & g > 0.0f);  // if g <= 0 then the cone is inside a sphere end
+        valid &= (D >= 0.0f & geometry.g > 0.0f);  // if g <= 0 then the cone is inside a sphere end
 
         /* When rays are parallel to the cone surface, then the
          * ray may be inside or outside the cone. We just assume a
@@ -368,11 +358,11 @@ struct ConeGeometryIntersector : public ConeGeometry
         const float rcp_2A = rcp(2.0f*A);
         t_cone_front = (-B-Q)*rcp_2A;
         y_cone_front = yp + t_cone_front*dOdP;
-        lower = select( (y_cone_front > -ulp) & (y_cone_front <= g) & (g > 0.0f), t_cone_front, pos_inf);
+        lower = select( (y_cone_front > -ulp) & (y_cone_front <= geometry.g) & (geometry.g > 0.0f), t_cone_front, pos_inf);
 #if !defined (EMBREE_BACKFACE_CULLING_CURVES)
         t_cone_back = (-B+Q)*rcp_2A;
         y_cone_back  = yp + t_cone_back *dOdP;
-        upper = select( (y_cone_back  > -ulp) & (y_cone_back  <= g) & (g > 0.0f), t_cone_back , neg_inf);
+        upper = select( (y_cone_back  > -ulp) & (y_cone_back  <= geometry.g) & (geometry.g > 0.0f), t_cone_back , neg_inf);
 #endif
         return true;
     }
@@ -388,22 +378,22 @@ struct ConeGeometryIntersector : public ConeGeometry
                             ROUNDLINE_THREAD float& lower, ROUNDLINE_THREAD float& upper)
     {
         /* calculate front and back hit with end sphere */
-        const float3 O1 = org - p1;
+        const float3 O1 = org - geometry.p1;
         const float O1dO = dot(O1,dO);
-        const float h2 = sqr(O1dO) - dOdO*(sqr(O1) - sqr(r1));
+        const float h2 = sqr(O1dO) - dOdO*(sqr(O1) - sqr(geometry.r1));
         const float rhs1 = select( h2 >= 0.0f, sqrt(h2), neg_inf );
 
         /* clip away front hit if it is inside next cone segment */
         t_sph1_front = (-O1dO - rhs1)*rcp_dOdO;
         const float3 hit_front = org + t_sph1_front*dO;
-        bool valid_sph1_front = h2 >= 0.0f & yp + t_sph1_front*dOdP > g & !coneR.isClippedByPlane(valid, hit_front);
+        bool valid_sph1_front = h2 >= 0.0f & yp + t_sph1_front*dOdP > geometry.g & !coneR.isClippedByPlane(valid, hit_front);
         lower = select(valid_sph1_front, t_sph1_front, pos_inf);
 
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
         /* clip away back hit if it is inside next cone segment */
         t_sph1_back = (-O1dO + rhs1)*rcp_dOdO;
         const float3 hit_back = org + t_sph1_back*dO;
-        bool valid_sph1_back = h2 >= 0.0f & yp + t_sph1_back*dOdP > g & !coneR.isClippedByPlane(valid, hit_back);
+        bool valid_sph1_back = h2 >= 0.0f & yp + t_sph1_back*dOdP > geometry.g & !coneR.isClippedByPlane(valid, hit_back);
         upper = select(valid_sph1_back, t_sph1_back, neg_inf);
 #else
         upper = neg_inf;
@@ -415,9 +405,9 @@ struct ConeGeometryIntersector : public ConeGeometry
                               ROUNDLINE_THREAD float& lower, ROUNDLINE_THREAD float& upper)
     {
         /* calculate front and back hit with end sphere */
-        const float3 O1 = org - p0;
+        const float3 O1 = org - geometry.p0;
         const float O1dO = dot(O1,dO);
-        const float h2 = sqr(O1dO) - dOdO*(sqr(O1) - sqr(r0));
+        const float h2 = sqr(O1dO) - dOdO*(sqr(O1) - sqr(geometry.r0));
         const float rhs1 = select(h2 >= 0.0f, sqrt(h2), neg_inf);
 
         /* clip away front hit if it is inside next cone segment */
@@ -484,10 +474,10 @@ struct ConeGeometryIntersector : public ConeGeometry
         const float y = select(front_hit, y_cone_front, y_cone_back);
         const float t = select(front_hit, t_cone_front, t_cone_back);
         const float3 h = O + t*dO;
-        return g*h-dP*y;
+        return geometry.g*h-geometry.dP*y;
 #else
         const float3 h = O + t_cone_front*dO;
-        return g*h-dP*y_cone_front;
+        return geometry.g*h-geometry.dP*y_cone_front;
 #endif
     }
 
@@ -498,9 +488,9 @@ struct ConeGeometryIntersector : public ConeGeometry
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
         const float t_sph1 = select(front_hit, t_sph1_front, t_sph1_back);
-        return org+t_sph1*dO-p1;
+        return org+t_sph1*dO-geometry.p1;
 #else
-        return org+t_sph1_front*dO-p1;
+        return org+t_sph1_front*dO-geometry.p1;
 #endif
     }
 
@@ -509,9 +499,9 @@ struct ConeGeometryIntersector : public ConeGeometry
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
         const float t_sph0 = select(front_hit, t_sph0_front, t_sph0_back);
-        return org+t_sph0*dO-p0;
+        return org+t_sph0*dO-geometry.p0;
 #else
-        return org+t_sph0_front*dO-p0;
+        return org+t_sph0_front*dO-geometry.p0;
 #endif
     }
 
@@ -526,9 +516,9 @@ struct ConeGeometryIntersector : public ConeGeometry
     {
 #if !defined(EMBREE_BACKFACE_CULLING_CURVES)
         const float y = select(front_hit, y_cone_front, y_cone_back);
-        return clamp(y*rcp(g));
+        return clamp(y*rcp(geometry.g), 0.f, 1.f);
 #else
-        return clamp(y_cone_front*rcp(g));
+        return clamp(y_cone_front*rcp(geometry.g), 0.f, 1.f);
 #endif
     }
 
@@ -609,7 +599,7 @@ bool intersectConeSphere(const bool valid_i,
     bool validCone = valid;
     cone.intersectCone(validCone, t_cone_lower, t_cone_upper);
 
-    valid &= (validCone | (cone.g <= 0.0f));  // if cone is entirely in sphere end - check sphere
+    valid &= (validCone | (cone.geometry.g <= 0.0f));  // if cone is entirely in sphere end - check sphere
     if (!valid) {
         return false;
     }

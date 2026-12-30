@@ -25,17 +25,17 @@ intersectionRoundLinear(const device void* hgData, ray_data PerRayData& prd,
     if (!__anyhit__(hgData, prd, true, prim, leaf)) return {false, true, 0.f};
 
     const device auto& curve = static_cast<const device HitGroupData*>(hgData)[leaf].u.curve;
-    const uint vertex = curve.mIndices[prim];
+    const uint control = curve.mIndices[prim];
     const float time = clamp(prd.pointTime, 0.f, 1.f);
-    const float4 v0 = roundLinearControlPoint(curve, vertex, time);
-    const float4 v1 = roundLinearControlPoint(curve, vertex + 1, time);
+    const float4 v0 = roundLinearControlPoint(curve, control, time);
+    const float4 v1 = roundLinearControlPoint(curve, control + 1, time);
     // Embree generates neighbor flags from consecutive primitive indices when
     // the geometry doesn't provide a flags buffer.
     const float4 missing(roundline::pos_inf);
-    const float4 left = prim > 0 && curve.mIndices[prim - 1] + 1 == vertex
-                      ? roundLinearControlPoint(curve, vertex - 1, time) : missing;
-    const float4 right = prim + 1 < curve.mNumSpans && curve.mIndices[prim + 1] == vertex + 1
-                       ? roundLinearControlPoint(curve, vertex + 2, time) : missing;
+    const float4 left = prim > 0 && curve.mIndices[prim - 1] + 1 == control
+                      ? roundLinearControlPoint(curve, control - 1, time) : missing;
+    const float4 right = prim + 1 < curve.mNumSpans && curve.mIndices[prim + 1] == control + 1
+                       ? roundLinearControlPoint(curve, control + 2, time) : missing;
 
     roundline::EmbreeRayHit hit = {origin, direction, tNear, tFar, float3(0.f), 0.f, 0.f};
     const roundline::RoundLinearCurveEpilog epilog(&hit);
