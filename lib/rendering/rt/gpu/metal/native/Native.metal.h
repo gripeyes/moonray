@@ -14,10 +14,11 @@
 #include "NativeMath.h"
 #include "NativeSurface.h"
 #include "NativeLight.h"
-#include "NativeUsdNormal.h"
 
 namespace moonray {
 namespace native {
+
+#include "NativeUsdNormal.h"
 
 // Ray masks of MoonRay
 constant uint kCameraRay = 1u << 0;
