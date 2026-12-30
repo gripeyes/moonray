@@ -14,6 +14,9 @@
 namespace moonray {
 namespace rndr {
 
+// Off until deep images match the CPU in a running renderer.
+inline constexpr bool kNativeDeepQualified = false;
+
 inline const char* unsupportedNativeDeep(const FrameState& fs, const native::Frame& frame)
 {
     if (fs.mDeepFormat != int(pbr::DeepFormat::OpenEXR2_0) &&

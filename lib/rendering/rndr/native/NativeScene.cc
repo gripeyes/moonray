@@ -3425,7 +3425,7 @@ NativeScene::addLayers(const FrameState& fs)
         if (mFrame.deepVolumeEnabled) {
             if (const char* reason = unsupportedNativeDeepVolume(fs)) refuse(reason);
         }
-        refuse("deep images");
+        if (!kNativeDeepQualified) refuse("deep images");
     }
     mFrame.cryptomatteAttribute = -1;
     mFrame.cryptomatteSettings = 0;
