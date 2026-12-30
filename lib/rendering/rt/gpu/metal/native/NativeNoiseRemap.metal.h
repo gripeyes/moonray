@@ -22,9 +22,11 @@ inline float3 evaluateRemappedNoise(const device Frame& frame, const device MapI
     const float3 p = noisePosition(settings, table, op, ctx, results);
     const float3 controls = results[op.upperInput];
     const float2 edges = op.noiseEdgesInput >= 0 ? results[op.noiseEdgesInput].xy : float2(0.f);
-    const float2 fractal = (kExtraFeatures & EXTRA_NOISE_DOMAIN) && op.noiseFractalInput >= 0
-        ? results[op.noiseFractalInput].xy : float2(settings[NOISE_LACUNARITY], settings[NOISE_PERSISTENCE]);
-    const float level = settings[NOISE_LEVEL];
+    const float3 octaves = (kExtraFeatures & EXTRA_NOISE_DOMAIN) && op.noiseFractalInput >= 0
+        ? results[op.noiseFractalInput] : float3(settings[NOISE_LACUNARITY], settings[NOISE_PERSISTENCE],
+                                                settings[NOISE_LEVEL]);
+    const float2 fractal = octaves.xy;
+    const float level = octaves.z;
     const float r = noiseRemap(noiseRawChannel(level, table, p, fractal), controls, edges, op.flags);
     if (op.flags & MAP_NOISE_RGB) {
         constexpr int tableFloats = kNoiseTableSize * kNoiseEntry;

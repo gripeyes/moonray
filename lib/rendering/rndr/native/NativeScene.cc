@@ -725,7 +725,9 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                     if (read.binding(name)) return unsupported(name);
             }
             if (!domainTrial && read.binding("frequency_multiplier")) return unsupported("frequency_multiplier");
-            if (read.binding("max_level")) return unsupported("max_level");
+            const bool boundLevel = read.binding("max_level");
+            if (boundLevel && (!nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_MAX_LEVEL") || !qualifyNoiseLevelBinding(read)))
+                return unsupported("max_level");
             const bool fractal = read.binding("lacunarity") || read.binding("persistence");
             if (fractal && !nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_FRACTAL"))
                 return unsupported(read.binding("lacunarity") ? "lacunarity" : "persistence");
@@ -782,11 +784,11 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 op.colorB = addMapOperand(read, "color_B", depth + 1, program);
                 if (op.colorA < 0 || op.colorB < 0) return -1;
             }
-            if (remapBindings || remapEdges || domain || fractal) {
+            if (remapBindings || remapEdges || domain || fractal || boundLevel) {
                 if (!addNoiseRemap(read, depth + 1, program, op)) return -1;
             }
             if (domain && !addNoiseDomain(read, depth + 1, program, op)) return -1;
-            if (fractal && !addNoiseFractal(read, depth + 1, program, op)) return -1;
+            if ((fractal || boundLevel) && !addNoiseFractal(read, depth + 1, program, op)) return -1;
             if (transformed && !addNoiseTransform(read, depth + 1, program, op, transformOrder, rotationOrder))
                 return -1;
             if (program.size() == native::kMapInstructions) {
