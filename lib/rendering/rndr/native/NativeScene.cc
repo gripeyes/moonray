@@ -1873,7 +1873,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (adjusted.toonIndex || adjusted.backMaterial || adjusted.adjustment || adjusted.fabric || adjusted.layers >= 0 ||
             adjusted.metalFilm >= 0 || adjusted.dielectricFilm >= 0 || adjusted.conductorFilm >= 0 ||
             (adjusted.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
-            refuse("DwaAdjust with Toon, sides, nested adjustments, fabric, physical layers, film, SSS or coat darkening");
+            refuse("DwaAdjust with sides, nested adjustments, fabric, physical layers, film, SSS or coat darkening");
             return -1;
         }
         const int thin = read.get<rdl2::Int>("thin_geometry", 0);
@@ -1937,7 +1937,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (corrected.toonIndex || corrected.backMaterial || corrected.fabric || corrected.layers >= 0 || corrected.irisCount ||
             corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
             (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
-            refuse("DwaColorCorrect with Toon, sides, fabric, physical layers, film, iridescence ramp, SSS or coat darkening");
+            refuse("DwaColorCorrect with sides, fabric, physical layers, film, iridescence ramp, SSS or coat darkening");
             return -1;
         }
         if (!read.get<rdl2::Bool>("on", true)) return index = source;
