@@ -23,6 +23,7 @@
 #include "RenderContext.h"
 #include "RenderDriver.h"
 #include "ResumeHistoryMetaData.h"
+#include "RenderOutputDriver.h"
 #include "TileSampleSpecialEvent.h"
 #include "PathVisualizerManager.h"
 
@@ -190,16 +191,25 @@ RenderDriver::renderFrame(RenderDriver *driver, const FrameState &fs)
 
     bool canceled = false;
 
+    const bool resumeFrame = fs.mRenderContext->getSceneContext().getResumeRender();
+    const auto* outputDriver = fs.mRenderContext->getRenderOutputDriver();
+    const bool nativeResume = resumeFrame && progressCheckpointStartTileSampleId != 0 &&
+                              outputDriver && outputDriver->resumeUsesNativeSampling();
+    auto& resumeHistory = *fs.mRenderContext->getResumeHistoryMetaData();
+    resumeHistory.setNativeSamples(false);
     bool rendered = false;
 #if MOONRAY_USE_METAL
     driver->mNativeCheckpointActive = false;
     if (fs.mNative) {
         if (fs.mRenderMode == RenderMode::PROGRESS_CHECKPOINT) {
-            driver->mNativeCheckpointActive = beginNativeCheckpoint(driver, fs);
+            if (!resumeFrame || nativeResume)
+                driver->mNativeCheckpointActive = beginNativeCheckpoint(driver, fs);
+            resumeHistory.setNativeSamples(driver->mNativeCheckpointActive);
         } else {
             const NativeResult result = nativeRenderFrame(driver, fs);
             rendered = result != NativeResult::UNSUPPORTED;
             canceled = result == NativeResult::CANCELED;
+            resumeHistory.setNativeSamples(result == NativeResult::DONE);
         }
         if (!rendered && !driver->mNativeCheckpointActive) {
             driver->createXPUQueues(fs.mGPUAccel);
@@ -207,6 +217,12 @@ RenderDriver::renderFrame(RenderDriver *driver, const FrameState &fs)
         }
     }
 #endif
+
+    if (nativeResume && !resumeHistory.hasNativeSamples()) {
+        scene_rdl2::logging::Logger::error("Native Metal is required to continue this checkpoint's sample sequence.");
+        rendered = true;
+        canceled = true;
+    }
 
     if (!rendered) switch(fs.mRenderMode) {
     case RenderMode::BATCH:

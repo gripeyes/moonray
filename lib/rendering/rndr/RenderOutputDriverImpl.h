@@ -285,6 +285,7 @@ private:
     bool mResumableOutput;          // flag to output resumable Visibility/ClosestFilter AOV buffer
                                     // This flag is not indicate that this process is a resume render.
     unsigned mFinalMaxSamplesPerPixel;
+    int mResumeNativeSampling = -1; // unset, CPU, native Metal
     int mResumeTileSamples;         // tile samples for resume render which is read from resume file
     int mResumeNumConsistentSamples; // numConsistentSamples for resume render which is read from resume file
     int mResumeAdaptiveSampling;    // use adaptive sampling (-1:init 0:false 1:true), read from resume file

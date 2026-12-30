@@ -2348,6 +2348,12 @@ RenderOutputDriver::revertFilmData(Film &film,
                                  adaptiveSampling, adaptiveSampleParam);
 }
 
+bool
+RenderOutputDriver::resumeUsesNativeSampling() const
+{
+    return mImpl->mResumeNativeSampling == 1;
+}
+
 void
 RenderOutputDriver::setLastCheckpointRenderTileSamples(const unsigned samples)
 {
