@@ -26,7 +26,9 @@ inline bool supportsAnalyticAttributes(const geom::internal::NamedPrimitive* pri
     for (int index : keys) {
         const shading::AttributeKey key(index);
         if (!attrs->hasAttribute(key)) continue;
-        if (attrs->getTimeSampleCount(index) != 1) return false;
+        const auto samples = attrs->getTimeSampleCount(index);
+        if (samples < 1 || samples > 2 ||
+            (samples > 1 && key.getType() == scene_rdl2::rdl2::TYPE_INT)) return false;
         switch (attrs->getRate(key)) {
         case shading::RATE_CONSTANT:
         case shading::RATE_PART:

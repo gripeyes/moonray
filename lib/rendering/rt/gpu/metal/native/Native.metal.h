@@ -261,6 +261,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
     const float3 p = prd.customNormal;
     float3 ds = 0.f, dt = 0.f;
     hit = {};
+    hit.time = time;
     hit.mesh = leaf;
     hit.edgeDistance2 = kInfinity;
     if (record.mSurface == SURFACE_POINTS) {
@@ -271,6 +272,10 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         if (mesh.cornerStride) {
             const device Corner& uv = frame.corners[mesh.firstCorner + found.primitive_id];
             hit.st = float2(uv.s, uv.t);
+            if (mesh.cornerStride > 1) {
+                const device Corner& end = frame.corners[mesh.firstCorner + found.primitive_id + mesh.cornerStride - 1];
+                hit.st = (1.f - time) * hit.st + time * float2(end.s, end.t);
+            }
         }
     } else if (record.mSurface == SURFACE_SPHERE) {
         const device auto& sphere = record.u.sphere;

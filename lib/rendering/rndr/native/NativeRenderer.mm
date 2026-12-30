@@ -661,7 +661,8 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
         return stop(mScene.mObstacles.empty() ? "cancelled" : *mScene.mObstacles.begin());
     }
     if (const char* problem = packNativeAnalyticPrimvars(mScene, accelerator)) return stop(problem);
-    if (const char* problem = packNativePointCoordinates(mScene, accelerator)) return stop(problem);
+    bool animatedPointCoordinates = false;
+    if (const char* problem = packNativePointCoordinates(mScene, accelerator, animatedPointCoordinates)) return stop(problem);
     std::vector<native::InstanceTransform> instances(accelerator.getRecordCount());
     for (uint32_t i = 0; i < instances.size(); ++i) {
         auto& instance = instances[i];
@@ -672,7 +673,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     if (!upload(mMeshes, mScene.mMeshes) || !upload(mCorners, mScene.mCorners) ||
         !upload(mAttributes, mScene.mAttributes) || !upload(mInstances, instances)) return false;
     for (size_t i = 0; i < baked.size(); ++i) baked[i].mesh = mScene.mMeshes[records[i]];
-    mAttributeMotion = std::any_of(mScene.mMeshes.begin(), mScene.mMeshes.end(),
+    mAttributeMotion = animatedPointCoordinates || std::any_of(mScene.mMeshes.begin(), mScene.mMeshes.end(),
                                   [](const native::Mesh& mesh) { return mesh.attributeStep != 0; });
     mBakedMeshes.swap(baked);
     // Shared memory: the GPU has its copy

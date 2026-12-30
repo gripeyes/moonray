@@ -8,7 +8,8 @@
 
 namespace moonray::rndr {
 
-inline const char* packNativePointCoordinates(NativeScene& scene, const rt::MetalGPUAccelerator& accelerator)
+inline const char* packNativePointCoordinates(NativeScene& scene, const rt::MetalGPUAccelerator& accelerator,
+                                              bool& animated)
 {
     if (!scene.mFrame.analytic) return nullptr;
     const auto* records = accelerator.getNativeHitRecords();
@@ -24,16 +25,21 @@ inline const char* packNativePointCoordinates(NativeScene& scene, const rt::Meta
         const auto key = native::pointCoordinateKey(*attrs);
         if (key.getIndex() < 0) continue;
         const size_t count = primitive->getSubPrimitiveCount();
-        if (count > maxCorners - (scene.mCorners.size() - start) ||
+        const size_t samples = attrs->getTimeSampleCount(key.getIndex());
+        if (count == 0) continue;
+        if (count > (maxCorners - (scene.mCorners.size() - start)) / samples ||
             count > (std::numeric_limits<uint32_t>::max() - scene.mCorners.size()) / 3) {
             return "more than 64 MiB of point coordinates or scene address space";
         }
         auto& mesh = scene.mMeshes[i];
         mesh.firstCorner = scene.mCorners.size();
-        mesh.cornerStride = 1;
-        for (size_t p = 0; p < count; ++p) {
-            const auto st = getAnalyticPrimvar<scene_rdl2::math::Vec2f>(attrs, key, p, 1.f);
-            scene.mCorners.push_back({0u, st.x, st.y});
+        mesh.cornerStride = samples == 2 ? count + 1 : 1;
+        animated |= samples == 2;
+        for (size_t sample = 0; sample < samples; ++sample) {
+            for (size_t p = 0; p < count; ++p) {
+                const auto st = getAnalyticPrimvar<scene_rdl2::math::Vec2f>(attrs, key, p, 1.f, int(sample));
+                scene.mCorners.push_back({0u, st.x, st.y});
+            }
         }
     }
     return nullptr;
