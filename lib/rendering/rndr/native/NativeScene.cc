@@ -156,10 +156,14 @@ bool isColorCorrection(const std::string& type)
            type == "ColorCorrectTMIMap" || type == "ClampMap";
 }
 
+#include "NativeMaterialXChannelTrials.inl"
+
 native::MapOperation materialXOperation(const std::string& type)
 {
     using namespace native;
     if (type.compare(0, 3, "ND_") != 0) return MAP_LEAF;
+    const auto channel = materialXChannelOperation(type);
+    if (channel != MAP_LEAF) return channel;
     const auto suffix = type.find('_', 3);
     if (suffix == std::string::npos) return MAP_LEAF;
     const auto variant = type.substr(suffix + 1);
@@ -250,6 +254,8 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     switch (op.operation) {
     case MAP_LEAF:
     case MAP_STATE: return;
+    case MAP_MX_EXTRACT:
+    case MAP_MX_RGB_TO_HSV:
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
     case MAP_TRIPLANAR:
         if (op.lowerInput == TRIPLANAR_EXPLICIT) {
@@ -291,6 +297,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_MX_RAMPLR: case MAP_MX_RAMPTB:
     case MAP_CHECKER:
     case MAP_PACK:
+    case MAP_MX_COMBINE3:
     case MAP_MX_CLAMP:
     case MAP_MIX:
     case MAP_MX_CONTRAST:
@@ -863,6 +870,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
         } else if (const auto operation = materialXOperation(type); operation != native::MAP_LEAF) {
             using namespace native;
             MaterialReader read(*this, map);
+            if (isMaterialXChannelOperation(operation))
+                return addMaterialXChannel(map, operation, op, depth, program);
             const bool invert = type.compare(0, 10, "ND_invert_") == 0;
             const bool unary = read.has("in");
             const bool vector2 = type.find("_vector2") != std::string::npos;
@@ -1020,6 +1029,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 }
 
 #include "NativeNoiseRemap.inl"
+#include "NativeMaterialXChannel.inl"
 
 int
 NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
@@ -3367,6 +3377,7 @@ NativeScene::extraFeatures() const
             extra |= native::EXTRA_RAMP_COLOR;
         if (op.operation == native::MAP_NOISE && op.upperInput >= 0)
             extra |= native::EXTRA_NOISE_REMAP;
+        if (isMaterialXChannelOperation(op.operation)) extra |= native::EXTRA_MX_CHANNEL;
     }
     return extra;
 }

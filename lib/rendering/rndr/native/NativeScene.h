@@ -115,6 +115,9 @@ private:
     int appendMapInstruction(std::vector<native::MapInstruction>& program, native::MapInstruction op);
     int addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
                       std::vector<native::MapInstruction>& program);
+    int addMaterialXChannel(const scene_rdl2::rdl2::SceneObject* map, native::MapOperation operation,
+                            native::MapInstruction& op, unsigned depth,
+                            std::vector<native::MapInstruction>& program);
     bool addNoiseRemap(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
                        native::MapInstruction& op);
     int addColorCorrection(const MaterialReader& read, const std::string& type, const scene_rdl2::math::Color& value,
