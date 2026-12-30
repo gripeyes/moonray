@@ -150,6 +150,9 @@ public:
     // large percentage of the overall scene geometry.
     void setEmbreeAccelerator(RTCDevice rtcDevice);
 
+    // Flat groups of three positions in shutter-open render space.
+    bool getEmitterTriangles(std::vector<scene_rdl2::math::Vec3f>& points, size_t limit) const;
+
 private:
     void initAttributeKeys(const scene_rdl2::rdl2::SceneClass &sc);
     void reset();

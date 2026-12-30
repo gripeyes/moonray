@@ -1573,6 +1573,26 @@ MeshLight::getPdfOfFace(size_t nodeID, const scene_rdl2::math::Vec3f& p, const s
     return pdf;
 }
 
+bool
+MeshLight::getEmitterTriangles(std::vector<scene_rdl2::math::Vec3f>& points, size_t limit) const
+{
+    if (mDeformationMb || mMbSteps > 1 || mMapShader || mFaces.empty() || mFaces.size() > limit) return false;
+    for (const Face& face : mFaces) {
+        if (!(face.mInvArea > 0.f)) continue;
+        const auto vertex = [&](size_t i) { return xformPointLocal2Render(getFaceVertex(face, i, 0.f), 0.f); };
+        const auto a = vertex(0), b = vertex(1), c = vertex(2);
+        if (getFaceVertexCount(face) == 3) {
+            points.insert(points.end(), {a, b, c});
+        } else {
+            const auto d = vertex(3);
+            points.insert(points.end(), {a, b, d});
+            if (c != d) points.insert(points.end(), {c, d, b});
+        }
+        if (points.size() > limit * 3) return false;
+    }
+    return !points.empty();
+}
+
 float
 MeshLight::getFaceSolidAngle(const Face& face, const scene_rdl2::math::Vec3f& p, float time, float& first) const
 {

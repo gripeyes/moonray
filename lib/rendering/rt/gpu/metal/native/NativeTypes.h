@@ -148,7 +148,8 @@ enum Features
     FEATURE_ADJUST          = 1 << 26,
     FEATURE_AUTOBUMP        = 1 << 27,
     FEATURE_CURVATURE       = 1 << 28,
-    FEATURE_ALL             = (1 << 29) - 1
+    FEATURE_MESH_LIGHT      = 1 << 29,
+    FEATURE_ALL             = (1 << 30) - 1
 };
 
 enum MaterialFlags
@@ -345,7 +346,7 @@ enum TextureFlags
     TEXTURE_T_SHIFT = 13
 };
 
-enum LightType { LIGHT_RECT, LIGHT_DISK, LIGHT_SPHERE, LIGHT_DISTANT, LIGHT_ENV, LIGHT_SPOT, LIGHT_CYLINDER };
+enum LightType { LIGHT_RECT, LIGHT_DISK, LIGHT_SPHERE, LIGHT_DISTANT, LIGHT_ENV, LIGHT_SPOT, LIGHT_CYLINDER, LIGHT_MESH };
 
 enum LightFlags
 {
@@ -379,6 +380,7 @@ struct Light
     float minShadowDistance, maxShadowDistance;
     uint visibility;            // the ray masks of the lobes it lights
     int image;                  // tile table index of the emission image
+    uint meshStart, meshCount; // ten floats per triangle in curves
     int distribution;           // first entry in the distribution table
     int imageWidth, imageHeight;
     uint ies;                   // 1 + LM-63 table offset, or zero

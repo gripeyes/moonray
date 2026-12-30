@@ -83,6 +83,7 @@ if (MOONRAY_USE_METAL)
              ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/Eon.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../shading/bsdf/GgxLayer.h
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/AreaShaping.hh
+             ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/SphericalTriangle.hh
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/SphericalDisk.hh
              ${CMAKE_CURRENT_SOURCE_DIR}/../pbr/light/SphericalRectangle.hh
              ${CMAKE_CURRENT_SOURCE_DIR}/gpu/*.h)
