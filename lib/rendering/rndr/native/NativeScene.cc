@@ -2106,7 +2106,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (!prepareHairDiffuse(read, m, mFrame.legacyTrials)) refuse("unsupported hair subsurface profile");
     } else if (kTestHairMaterialV3 && type == "HairMaterial_v3") {
         const auto& variables = object->getSceneClass().getSceneContext()->getSceneVariables();
-        if (!prepareHairReflection(read, m, variables)) refuse(type);
+        if (!prepareHairReflection(read, m, variables, mMapInstructions)) refuse(type);
     } else if (type == "UsdPreviewSurface") {
         const float threshold = read.get<rdl2::Float>("opacityThreshold", 0.f);
         if (threshold > 0.f) {

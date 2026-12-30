@@ -12,5 +12,7 @@ struct HairScattering
     float3 absorption;
     float3 color;
     float ttAzimuthalVariance, ttSaturation, ttAzimuthalRoughness, cuticleLayers;
+    float glintRoughness, glintEccentricity, glintSaturation;
+    float3 glintNormal;
     uint flags;
 };

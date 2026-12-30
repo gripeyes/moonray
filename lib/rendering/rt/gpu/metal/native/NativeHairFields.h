@@ -11,7 +11,8 @@ enum HairScatteringFlags
     HAIR_SCATTER_TT = 1u << 2,
     HAIR_SCATTER_TRRT = 1u << 3,
     HAIR_INDEPENDENT_TRT = 1u << 4,
-    HAIR_INDEPENDENT_TT = 1u << 5
+    HAIR_INDEPENDENT_TT = 1u << 5,
+    HAIR_SCATTER_GLINT = 1u << 6
 };
 
 struct HairScatteringSlots
@@ -20,5 +21,6 @@ struct HairScatteringSlots
     Slot transmissionTint, transmissionShift, transmissionRoughness;
     Slot transmissionAzimuthalRoughness, transmissionSaturation;
     Slot cuticleThickness;
+    Slot glintRoughness, glintMinTwists, glintMaxTwists, glintEccentricity, glintSaturation, glintTag;
     uint flags;
 };
