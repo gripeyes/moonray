@@ -554,6 +554,7 @@ struct Layer
 };
 
 enum { kMaxNativeMedia = 4 };
+enum NativeVolumeOverlapMode { VOLUME_SUM = 0, VOLUME_MAX = 1, VOLUME_RND = 2 };
 
 struct Medium
 {
@@ -627,7 +628,7 @@ struct Frame
     uint visibilityMask;
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
-    uint mediumCount, volumeSamples, volumeOverlapMax;
+    uint mediumCount, volumeSamples, volumeOverlapMode;
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

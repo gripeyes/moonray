@@ -44,16 +44,16 @@ inline float volumeLuminance(float3 color)
 constant bool kMediaOverlap = kExtraFeatures & EXTRA_MEDIA_OVERLAP;
 
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
-                            float begin, float end, uint mask);
+                            float begin, float end, uint mask, Random rng);
 
 inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction,
-                      float begin, float end, uint mask, float jitter = .5f, uint depth = 1u)
+                      float begin, float end, uint mask, Random rng, uint depth)
 {
     if (!kMedia || !frame.mediumCount) return 1.f;
-    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask);
+    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask, rng);
     const device Medium& m = frame.media[0];
     if (!mediumInterval(frame, m, origin, direction, mask, begin, end)) return 1.f;
-    if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, jitter, depth);
+    if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, rng.pair().x, depth);
     const float3 tr = exp(-float3(m.extinction) * (end - begin));
     return volumeLuminance(tr) > 1.f - .995f ? tr : float3(0.f);
 }
@@ -61,8 +61,7 @@ inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction
 inline float3 shadowMedium(const device Frame& frame, float3 p, thread const LightSample& s,
                            float nearT, Random rng, uint depth)
 {
-    return mediumT(frame, p, s.direction, nearT, s.distance * kShadowEnd, 1u << 1,
-                   kVdbMedium ? rng.pair().x : .5f, depth);
+    return mediumT(frame, p, s.direction, nearT, s.distance * kShadowEnd, 1u << 1, rng, depth);
 }
 
 template<class Trace, class Events>

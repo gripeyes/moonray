@@ -60,18 +60,46 @@ inline int dominantMedium(const device Frame& frame, uint active)
     return selected;
 }
 
+// CPU RND samples the active volumes in assignment order, with
+// probabilities proportional to each volume's extinction luminance.
+inline uint randomMedium(const device Frame& frame, uint active, float u, thread float& weight)
+{
+    float3 total = 0.f;
+    for (uint i = 0; i < frame.mediumCount; ++i) {
+        if (active & (1u << i)) total += float3(frame.media[i].extinction);
+    }
+    const float luminance = volumeLuminance(total);
+    if (luminance <= 0.f) return ctz(active);
+
+    float3 cumulative = 0.f;
+    for (uint i = 0; i < frame.mediumCount; ++i) {
+        if (!(active & (1u << i))) continue;
+        const float3 extinction(frame.media[i].extinction);
+        cumulative += extinction;
+        if (u < volumeLuminance(cumulative) / luminance) {
+            weight = luminance / volumeLuminance(extinction);
+            return i;
+        }
+    }
+    return ctz(active);
+}
+
 // Shadow attenuation for SUM is the integral of each active extinction.
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
-                            float begin, float end, uint mask)
+                            float begin, float end, uint mask, Random rng)
 {
     float3 opticalDepth = 0.f;
-    if (frame.volumeOverlapMax) {
+    if (frame.volumeOverlapMode != VOLUME_SUM) {
         HomogeneousIntervals intervals(frame, p, wi, begin, end, mask);
         while (intervals.begin < end) {
             float entry, exit;
             const uint active = intervals.next(frame.mediumCount, entry, exit);
-            const int selected = dominantMedium(frame, active);
-            if (selected >= 0) opticalDepth += float3(frame.media[selected].extinction) * (exit - entry);
+            if (!active) continue;
+            float weight = 1.f;
+            const uint selected = frame.volumeOverlapMode == VOLUME_RND
+                ? randomMedium(frame, active, rng.pair().x, weight)
+                : uint(dominantMedium(frame, active));
+            opticalDepth += float3(frame.media[selected].extinction) * weight * (exit - entry);
         }
     } else {
         for (uint i = 0; i < frame.mediumCount; ++i) {
@@ -100,24 +128,28 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
     const bool sampleScattering = !scattered;
     scattered |= intervals.begin < stop;
     float3 radiance = 0.f;
+    Random selectionRng{rng.index, mixBits(rng.key ^ 0x7d1u), rng.dimension};
     for (uint segment = 0; intervals.begin < stop; ++segment) {
         float begin, end;
         uint active = intervals.next(frame.mediumCount, begin, end);
         if (!active) continue;
-        const int chosen = dominantMedium(frame, active);
+        float weight = 1.f;
+        const uint chosen = frame.volumeOverlapMode == VOLUME_RND
+            ? randomMedium(frame, active, selectionRng.pair().x, weight)
+            : uint(dominantMedium(frame, active));
         const int assignment = int(frame.media[chosen].assignment);
-        if (frame.volumeOverlapMax) active = 1u << uint(chosen);
+        if (frame.volumeOverlapMode != VOLUME_SUM) active = 1u << chosen;
 
         float3 extinction = 0.f, emission = 0.f, scattering = 0.f, anisotropy = 0.f;
         for (uint j = 0; j < frame.mediumCount; ++j) {
             if (!(active & (1u << j))) continue;
             const device Medium& medium = frame.media[j];
-            const float3 sigmaT(medium.extinction);
+            const float3 sigmaT = float3(medium.extinction) * weight;
             const float3 sigmaS = sigmaT * float3(medium.albedo);
             extinction += sigmaT;
             scattering += sigmaS;
             anisotropy += sigmaS * medium.g;
-            emission += float3(medium.emission);
+            emission += float3(medium.emission) * weight;
         }
         if constexpr (Events::enabled) {
             events.segment(begin, end, extinction, transmittance);
