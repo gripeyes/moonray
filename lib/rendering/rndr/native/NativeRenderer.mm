@@ -844,6 +844,18 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         std::memcpy([m.mFrame.get() contents], &sampledFrame, sizeof(sampledFrame));
     }
     auto* list = static_cast<uint32_t*>([m.mPixelList.get() contents]);
+    pbr::DeepBuffer* deep = frame.deepOffset ? film.getDeepBuffer() : nullptr;
+    if (deep && samples != 1) return m.fail("one camera sample per deep record is required");
+    if (deep && deep->getFormat() == pbr::DeepFormat::OpenDCX2_0) {
+        const auto stereo = fs.mScene->getCamera()->getStereoView();
+        const unsigned target = differentialSamples ? differentialSamples : fs.mMaxSamplesPerPixel;
+        auto* values = static_cast<float*>([m.mLayerValues.get() contents]);
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, pixels.size(), 1024), [&](const auto& range) {
+            for (size_t i = range.begin(); i < range.end(); ++i) {
+                setNativeDeepRaster(fs, frame, values, i, pixels[i].x, pixels[i].y, pixels[i].samples, target, stereo);
+            }
+        });
+    }
     for (size_t i = 0; i < pixels.size(); ++i) {
         list[2 * i] = pixels[i].x | pixels[i].y << 16;
         list[2 * i + 1] = pixels[i].samples;
@@ -904,6 +916,8 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     [encoder setBuffer:m.mPaths offset:0 atIndex:3];
                     [encoder setBuffer:m.mLive[0] offset:0 atIndex:4];
                     [encoder setBuffer:m.mCounts offset:0 atIndex:5];
+                    [encoder setBuffer:m.mLayerValues offset:0 atIndex:6];
+                    if (frame.deepOffset) [encoder useResource:m.mLayers usage:MTLResourceUsageRead];
                     [encoder useResource:m.mCurves usage:MTLResourceUsageRead];
                     compute(encoder, m.mBegin, count);
 
@@ -959,8 +973,6 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     }
     const pbr::AovSchema& schema = *fs.mAovSchema;
     const bool layers = !schema.empty();
-    pbr::DeepBuffer* deep = frame.deepOffset ? film.getDeepBuffer() : nullptr;
-    if (deep && samples != 1) return m.fail("one camera sample per deep record is required");
     pbr::CryptomatteBuffer* cryptomatte = frame.cryptomatteAttribute >= 0 ? film.getCryptomatteBuffer() : nullptr;
     tbb::parallel_for(tbb::blocked_range<size_t>(0, pixels.size(), 1024), [&](const tbb::blocked_range<size_t>& range) {
         std::vector<float> aovs(schema.numChannels());

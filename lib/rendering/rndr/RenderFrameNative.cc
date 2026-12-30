@@ -6,7 +6,7 @@
 /// so it goes around the tile queue and the thread pool.
 
 #include "RenderDriver.h"
-#include <moonray/rendering/pbr/core/DeepBuffer.h>
+#include "native/NativeOutputDeep.h"
 
 #include "AdaptiveRenderTilesTable.h"
 #include "RenderContext.h"
@@ -62,7 +62,7 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
 
     Film& film = *driver->mFilm;
     const bool deep = film.getDeepBuffer() != nullptr;
-    if (deep) film.getDeepBuffer()->setSamplesPerPixel(fs.mMaxSamplesPerPixel);
+    if (deep) configureNativeDeep(*film.getDeepBuffer(), fs.mMaxSamplesPerPixel);
     const auto& tiles = *driver->getTiles();
     const auto& displayFilters = driver->getDisplayFilterDriver();
     const auto updateDisplayFilters = [&] {

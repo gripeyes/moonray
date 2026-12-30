@@ -551,7 +551,8 @@ enum { kCryptomatteIds = 8, kCryptomatteFragmentFloats = 10,
 enum CryptomatteFailure { CRYPTO_FRAGMENT_CAPACITY = 1, CRYPTO_STOCHASTIC_PRESENCE, CRYPTO_NONFINITE_ID };
 
 enum { kDeepSurfaceIdLimit = 6, kDeepSurfaceHitFloats = 5,
-       kDeepSurfaceFloats = kDeepSurfaceHitFloats + kDeepSurfaceIdLimit };
+       kDeepSurfaceRaster = kDeepSurfaceHitFloats + kDeepSurfaceIdLimit,
+       kDeepSurfaceFloats = kDeepSurfaceRaster + 2 };
 
 struct Layer
 {

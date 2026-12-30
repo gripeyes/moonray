@@ -6,6 +6,12 @@
 namespace moonray {
 namespace native {
 
+inline float2 deepRaster(const device Frame& frame, const device float* layers, uint pixel)
+{
+    const device float* record = layers + pixel * frame.layerFloats + frame.deepOffset - 1;
+    return float2(record[kDeepSurfaceRaster], record[kDeepSurfaceRaster + 1]);
+}
+
 inline void recordDeepSurface(const device Frame& frame, device float* pixel,
                               thread const Hit& hit, float rayZ)
 {

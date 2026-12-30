@@ -4,9 +4,10 @@
 #pragma once
 
 #include <moonray/rendering/pbr/core/DeepBuffer.h>
+#include <moonray/rendering/pbr/sampler/Sampler.h>
 #include <moonray/rendering/rndr/FrameState.h>
 #include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
-#include <moonray/shading/AttributeKey.h>
+#include <moonray/rendering/shading/AttributeKey.h>
 
 #include <vector>
 
@@ -15,7 +16,8 @@ namespace rndr {
 
 inline const char* unsupportedNativeDeep(const FrameState& fs, const native::Frame& frame)
 {
-    if (fs.mDeepFormat != int(pbr::DeepFormat::OpenEXR2_0)) return "deep images with subpixel masks";
+    if (fs.mDeepFormat != int(pbr::DeepFormat::OpenEXR2_0) &&
+        fs.mDeepFormat != int(pbr::DeepFormat::OpenDCX2_0)) return "unknown deep image format";
     if (frame.maxPresence) return "deep images with presence or cutouts";
     if (fs.mDeepIDChannelNames->size() > native::kDeepSurfaceIdLimit) return "too many deep ID channels";
     if (fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) return "deep images in fast preview";
@@ -27,6 +29,7 @@ inline void setupNativeDeep(const FrameState& fs, native::Frame& frame, std::vec
                             uint32_t& attributeFloats)
 {
     native::Layer ids = {};
+    ids.filter = fs.mDeepFormat == int(pbr::DeepFormat::OpenDCX2_0);
     ids.attribute = attributeFloats;
     for (const auto& name : *fs.mDeepIDChannelNames) {
         if (ids.channels == native::kDeepSurfaceIdLimit) break;
@@ -40,6 +43,24 @@ inline void setupNativeDeep(const FrameState& fs, native::Frame& frame, std::vec
     frame.layerFloats += native::kDeepSurfaceFloats;
 }
 
+inline void configureNativeDeep(pbr::DeepBuffer& deep, unsigned samplesPerPixel)
+{
+    deep.setSamplesPerPixel(samplesPerPixel);
+    const unsigned resolution = samplesPerPixel >= 64 ? 8 : samplesPerPixel >= 16 ? 4 :
+                                samplesPerPixel >= 4 ? 2 : 1;
+    deep.setSubpixelRes(resolution);
+}
+
+inline void setNativeDeepRaster(const FrameState& fs, const native::Frame& frame, float* values, size_t index,
+                                unsigned x, unsigned y, unsigned sample, unsigned target, StereoView stereo)
+{
+    pbr::Sampler sampler(pbr::PixelScramble(x, y, fs.mFrameNumber, stereo), fs.mPixelFilter, true, target);
+    const pbr::Sample offset = sampler.getPrimarySample(x, y, fs.mFrameNumber, sample, false, 0.f);
+    float* record = values + index * frame.layerFloats + frame.deepOffset - 1;
+    record[native::kDeepSurfaceRaster] = offset.pixelX;
+    record[native::kDeepSurfaceRaster + 1] = offset.pixelY;
+}
+
 inline void mergeNativeDeep(pbr::DeepBuffer& deep, const native::Frame& frame,
                             const native::Pixel& pixel, const float* values, unsigned x, unsigned y)
 {
@@ -47,9 +68,10 @@ inline void mergeNativeDeep(pbr::DeepBuffer& deep, const native::Frame& frame,
     if (!(record[0] >= 0.f)) return;
     const scene_rdl2::math::Vec3f normal(record[2], record[3], record[4]);
     const scene_rdl2::math::Color radiance(pixel.sum[0], pixel.sum[1], pixel.sum[2]);
-    // OpenEXR ignores the subpixel mask. The CPU writer handles segment
-    // merging and derives coverage from the final film sample counts.
-    deep.addSample(nullptr, x, y, .5f, .5f, 0, record + native::kDeepSurfaceHitFloats,
+    const bool masked = deep.getFormat() == pbr::DeepFormat::OpenDCX2_0;
+    const float sx = masked ? record[native::kDeepSurfaceRaster] : .5f;
+    const float sy = masked ? record[native::kDeepSurfaceRaster + 1] : .5f;
+    deep.addSample(nullptr, x, y, sx, sy, 0, record + native::kDeepSurfaceHitFloats,
                    record[0], record[1], normal, pixel.sum[3], radiance, values, 1.f, 1.f);
 }
 

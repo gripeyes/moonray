@@ -1407,7 +1407,8 @@ kernel void nativeClear(const device moonray::native::Frame& frame [[buffer(0)]]
         }
     }
     if (frame.cryptomatteAttribute >= 0) {
-        for (uint i = frame.cryptomatteOffset; i < frame.layerFloats; ++i) values[i] = 0.f;
+        const uint end = kOutputCryptomatte && frame.deepOffset ? frame.deepOffset - 1 : frame.layerFloats;
+        for (uint i = frame.cryptomatteOffset; i < end; ++i) values[i] = 0.f;
     }
     if (kOutputCryptomatte && frame.deepOffset) values[frame.deepOffset - 1] = -1.f;
 }
@@ -1418,6 +1419,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
                         device moonray::native::Path* paths [[buffer(3)]],
                         device uint* live [[buffer(4)]],
                         device uint* counts [[buffer(5)]],
+                        const device float* layers [[buffer(6)]],
                         uint index [[thread_position_in_grid]])
 {
     using namespace moonray::native;
@@ -1430,7 +1432,10 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     const uint sample = pixelList[slot].y + wave.sample;
     // The camera ray belongs to the sample, so its splits share it
     Random random = {sample, mixBits(pixel.x + mixBits(pixel.y + mixBits(frame.frameNumber))), 0};
-    const float2 raster = float2(pixel) + filterOffset(frame, random.pair());
+    const float2 jitter = random.pair();
+    const float2 raster = float2(pixel) + (kOutputCryptomatte && frame.deepOffset &&
+                                          frame.layers[frame.layerCount].filter
+        ? deepRaster(frame, layers, slot) : filterOffset(frame, jitter));
 
     const float2 lens = frame.lensRadius > 0.f ? aperturePoint(frame, random.pair()) * frame.lensRadius : float2(0.f);
     device Path& path = paths[index];
