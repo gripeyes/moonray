@@ -46,6 +46,7 @@ struct Tracer
     typename Intersector::result_type
     trace(metal::raytracing::ray r, uint mask, bool any, thread PerRayData& prd) const
     {
+        prd.pointTime = time;
         Intersector query;
         query.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
         if (any) query.accept_any_intersection(true);
@@ -162,10 +163,19 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         ds = box.mL2P.transformVector(p.x != 0.f ? float3(0, box.mHeight, 0) : float3(box.mLength, 0, 0));
         dt = box.mL2P.transformVector(p.z != 0.f ? float3(0, box.mHeight, 0) : float3(0, 0, box.mWidth));
     } else return false;
-    if (frame.motionOutput && frame.geometryMotion && found.instance_count > 1 &&
-        record.mSurface != SURFACE_POINTS) {
-        float3 position;
-        if (record.mSurface == SURFACE_SPHERE) {
+    if (frame.motionOutput && frame.geometryMotion && !prd.closestShadow) {
+        float3 position, delta = 0.f;
+        if (record.mSurface == SURFACE_POINTS) {
+            // Points::postIntersect measures the center, using its first two
+            // keys even when more are present for curved motion.
+            const device auto& points = record.u.points;
+            const uint first = found.primitive_id * points.mMotionSamplesCount;
+            position = points.mPoints[first].xyz;
+            if (points.mMotionSamplesCount > 1) {
+                delta = points.mPoints[first + 1].xyz - position;
+                position += time * delta;
+            }
+        } else if (record.mSurface == SURFACE_SPHERE) {
             position = record.u.sphere.mL2P.transformPoint(p);
         } else {
             // Undo the box callback's face projection before applying the
@@ -176,7 +186,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
                              p.y != 0.f ? float3(uv.x, .5f * p.y, uv.y) : float3(uv, .5f * p.z);
             position = box.mL2P.transformPoint(q * float3(box.mLength, box.mHeight, box.mWidth));
         }
-        hit.motion = primitiveMotion(frame, found, time, position, float3(0.f));
+        hit.motion = primitiveMotion(frame, found, time, position, delta);
     }
     if (record.mIsNormalReversed) hit.ng = -hit.ng;
     hit.n = hit.ng;
