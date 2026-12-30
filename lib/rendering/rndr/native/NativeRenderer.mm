@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeRenderer.h"
+#include "NativeOutputSampleMap.h"
 #include "NativeScene.h"
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -32,6 +33,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdlib>
 #include <cstdio>
 #include <cstdlib>
@@ -820,7 +822,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
 
 bool
 NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
-                           const std::function<bool()>& cancelled)
+                           const std::function<bool()>& cancelled, unsigned differentialSamples)
 {
     if (pixels.empty()) return true;
     Impl& m = *mImpl;
@@ -829,6 +831,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     double gpuSeconds = 0.;
     unsigned buffers = 0;
     const native::Frame& frame = m.mScene.mFrame;
+    if (differentialSamples) {
+        native::Frame sampledFrame = frame;
+        const auto& variables = fs.mScene->getRdlSceneContext()->getSceneVariables();
+        const float resolution = variables.get(scene_rdl2::rdl2::SceneVariables::sResKey);
+        setNativeSampleDifferentials(sampledFrame, differentialSamples, fs.mTextureBlur, resolution);
+        // Every previous pass has finished before the shared frame is updated.
+        std::memcpy([m.mFrame.get() contents], &sampledFrame, sizeof(sampledFrame));
+    }
     auto* list = static_cast<uint32_t*>([m.mPixelList.get() contents]);
     for (size_t i = 0; i < pixels.size(); ++i) {
         list[2 * i] = pixels[i].x | pixels[i].y << 16;

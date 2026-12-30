@@ -33,8 +33,9 @@ public:
 
     /// Adds samples to pixels and puts them in the film. False when cancelled
     /// or the GPU failed. A failed pass leaves the film as it was.
+    /// A sample map supplies a shared differential count for the pixels in this pass.
     bool renderPass(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
-                    const std::function<bool()>& cancelled);
+                    const std::function<bool()>& cancelled, unsigned differentialSamples = 0);
 
     const std::string& getObstacle() const;
     bool hasFailed() const;

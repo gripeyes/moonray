@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeScene.h"
+#include "NativeOutputSampleMap.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -3265,12 +3266,7 @@ NativeScene::update(const FrameState& fs)
     // geometry, diffusion and camera ray cones independent of texture blur.
     const float resolution = vars.get(rdl2::SceneVariables::sResKey);
     if (!(resolution > 0.f)) refuse("non-positive resolution scale");
-    const float samples = std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
-    const float scale = 1.f + fs.mTextureBlur * (samples > 1.f ? 2.f : 1.f);
-    mFrame.primaryDifferential = 1.f / min(2.f, samples);
-    mFrame.differentialScale = max(1.f, scale / resolution);
-    mFrame.textureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, scale / resolution);
-    mFrame.primaryTextureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, samples * .5f);
+    setNativeSampleDifferentials(mFrame, fs.mMaxSamplesPerPixel, fs.mTextureBlur, resolution);
     if (fs.mFastMode != FastRenderMode::NORMALS || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) {
         if (fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) refuse("the fast preview mode");
     }
