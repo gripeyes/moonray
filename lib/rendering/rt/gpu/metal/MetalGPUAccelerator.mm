@@ -1875,7 +1875,11 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             if (!mRootGroup->mTopLevelIAS) return "a VDB without native surface geometry";
             if (boxes.size() == native::kMaxNativeMedia) return "too many volumes";
             const int assignment = vdb->getIntersectionAssignmentId(0);
-            if (!vdb->getShadowLinkings().empty()) return "volume shadow linking";
+            // GeometryManager adds an entry per assignment, normally without any link in it.
+            for (const auto& link : vdb->getShadowLinkings()) {
+                if (link.second && (link.second->getIsComplemented() || !link.second->getLights().empty() ||
+                                    !link.second->getReceivers().empty())) return "volume shadow linking";
+            }
             NativeVolumeBox input = {};
             input.assignment = assignment;
             input.visibility = vdb->getRdlGeometry()->getVisibilityMask();
