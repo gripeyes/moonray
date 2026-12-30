@@ -3401,6 +3401,8 @@ NativeScene::features() const
         }
     }
     if (mFilters.size() > 1) features |= native::FEATURE_LIGHT_EXTRAS;
+    for (const auto& filter : mFilters)
+        if (filter.type == native::LIGHTFILTER_VDB) features |= native::FEATURE_SPARSE_GRID;
     for (const native::Light& light : mLights) {
         if (light.type == native::LIGHT_MESH) features |= native::FEATURE_MESH_LIGHT;
         if (light.ies || light.type == native::LIGHT_SPOT || light.type == native::LIGHT_CYLINDER ||

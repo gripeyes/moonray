@@ -79,6 +79,7 @@ public:
                        const scene_rdl2::math::Vec3f &pos,
                        Interpolation interp) const;
 
+    const openvdb::GridBase& grid() const { MNRY_ASSERT_REQUIRE(mIsInitialized); return *mGrid; }
     const std::string& getFileName() const { MNRY_ASSERT_REQUIRE(mIsInitialized); return mFileName; }
     const std::string& getGridName() const { MNRY_ASSERT_REQUIRE(mIsInitialized); return mGridName; }
     const std::string& getValueType() const { MNRY_ASSERT_REQUIRE(mIsInitialized); return mValueType; }

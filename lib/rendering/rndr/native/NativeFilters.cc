@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "NativeFilters.h"
+#include "NativeSparseGrid.h"
+#include <moonray/rendering/pbr/lightfilter/VdbLightFilter.h>
+#include <moonray/rendering/shading/OpenVdbSampler.h>
 #include "NativeScene.h"
 #include <moonray/rendering/pbr/lightfilter/CookieLightFilter.h>
 #include <moonray/rendering/pbr/lightfilter/CookieLightFilter_v2.h>
@@ -112,6 +115,40 @@ NativeFilters::add(const pbr::LightFilter* filter, const pbr::Light& light, unsi
         f.mode = intensity->mLightPathSelection;
         f.color = toNative(intensity->mRadianceMod);
 
+    } else if (const auto* vdb = dynamic_cast<const pbr::VdbLightFilter*>(filter)) {
+        f.type = native::LIGHTFILTER_VDB;
+        setRows(vdb->mVdbR2V[0], f.toFilter);
+        setRows(vdb->mVdbR2V[1], f.toScreen);
+        f.mode = vdb->mVdbInterpolation;
+        f.radius = vdb->mBlurValue;
+        f.edge = float(vdb->mBlurType);
+        f.color = toNative(vdb->mColorTint);
+        if (vdb->mInvertDensity) f.flags |= native::LIGHTFILTER_INVERT;
+        const auto* ramp = vdb->mDensityRamp.asIspc();
+        f.curve = int(curves.size());
+        curves.push_back(float(ramp->mNumEntries));
+        for (int i = 0; i < ramp->mNumEntries; ++i) {
+            curves.insert(curves.end(), {ramp->mInputs[i], ramp->mOutputs[i],
+                          float(ramp->mInterpolators[i]), ramp->mSlopes[i]});
+        }
+        // A missing grid has constant density one in VdbLightFilter::sampleVdb.
+        f.cookieTexture = -1;
+        if (!std::equal(f.toFilter, f.toFilter + 12, f.toScreen)) f.motion = -2;
+        const auto saved = mGrids.find(filter);
+        if (saved != mGrids.end()) {
+            f.cookieTexture = saved->second;
+        } else if (vdb->mDensitySampler) {
+            const auto& grid = vdb->mDensitySampler->grid();
+            f.cookieTexture = int(curves.size());
+            bool ok;
+            if (grid.isType<openvdb::FloatGrid>())
+                ok = sparse::pack(static_cast<const openvdb::FloatGrid&>(grid), curves);
+            else if (grid.isType<openvdb::VectorGrid>())
+                ok = sparse::pack(static_cast<const openvdb::VectorGrid&>(grid), curves);
+            else return "unsupported VDB filter value type";
+            if (!ok) return "VDB filter storage limit or unsupported grid transform";
+            mGrids.emplace(filter, f.cookieTexture);
+        }
     } else if (const auto* decay = dynamic_cast<const pbr::DecayLightFilter*>(filter)) {
         f.type = native::LIGHTFILTER_DECAY;
         f.flags = (decay->mFalloffNear ? native::LIGHTFILTER_NEAR : 0) |

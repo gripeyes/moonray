@@ -646,6 +646,8 @@ inline float cookieWarp(float r)
     return u;
 }
 
+#include "NativeGrid.metal.h"
+
 inline float3 cookieRGB(const device float* c) { return float3(c[0], c[1], c[2]); }
 
 inline float3 cookieValue(const device Frame& frame, const device Tile* tiles,
@@ -762,6 +764,8 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
     if (!kLightExtras) return 1.f;
     // Preorder links let first-child chains share the same register.
     // Preserve authored order for subtraction and stochastic cookies.
+    // CPU CombineLightFilter passes the same 3D sample to every child.
+    const Random volumeSample = rng;
     float3 stack[kFilterRegisters];
     uint depth = 0;
     float3 total = 1.f;
@@ -777,6 +781,8 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
                 const uint count = f.mode <= 2 ? diffuse + specular : f.mode <= 4 ? diffuse : specular;
                 const bool active = (f.mode & 1u) ? count > 0 : count == 1;
                 next = active ? float3(f.color) : float3(1.f);
+            } else if ((kFeatures & FEATURE_SPARSE_GRID) && f.type == LIGHTFILTER_VDB) {
+                next = vdbFilter(frame, f, p, t, volumeSample);
             } else if (f.type == LIGHTFILTER_COOKIE) {
                 rng.dimension += 1;
                 next = cookieValue(frame, tiles, f, frame.curves + f.curve, p, t, rng);

@@ -167,7 +167,8 @@ enum Features
     FEATURE_CURVATURE       = 1 << 28,
     FEATURE_MESH_LIGHT      = 1 << 29,
     FEATURE_MATERIAL_AOV    = 1u << 30,
-    FEATURE_ALL             = (1u << 31) - 1
+    FEATURE_SPARSE_GRID     = 1u << 31,
+    FEATURE_ALL             = 0xffffffffu
 };
 
 enum MaterialFlags
@@ -424,7 +425,7 @@ struct Light
 enum LightFilterType
 {
     LIGHTFILTER_END, LIGHTFILTER_CONSTANT, LIGHTFILTER_DECAY, LIGHTFILTER_ROD,
-    LIGHTFILTER_BARN_DOOR, LIGHTFILTER_RAMP, LIGHTFILTER_COMBINE, LIGHTFILTER_COOKIE
+    LIGHTFILTER_BARN_DOOR, LIGHTFILTER_RAMP, LIGHTFILTER_COMBINE, LIGHTFILTER_COOKIE, LIGHTFILTER_VDB
 };
 
 enum LightFilterFlags
@@ -462,7 +463,7 @@ struct LightFilter
     float range[4];             // decay: near start and end, far start and end. Ramps: start and scale
     float nearDistance;
     uint children;              // combine: how many of the next belong to it
-    int cookieTexture;          // map or graph slot for the original cookie
+    int cookieTexture;          // cookie map slot or offset of a packed VDB grid
     uint parent;                // enclosing group index + 1, zero for roots
 };
 
