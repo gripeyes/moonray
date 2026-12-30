@@ -4,10 +4,10 @@
 #pragma once
 
 constexpr bool kTestHairDiffuseMaterial = false;
+constexpr bool kTestHairMaterialV3 = false;
 
-inline bool prepareHairDiffuse(const MaterialReader& read, native::Material& material, unsigned legacyTrials)
+inline void prepareHairCommon(const MaterialReader& read, native::Material& material)
 {
-    material.hairModel = native::HAIR_DIFFUSE;
     material.flags |= native::MATERIAL_THIN;
     if (!read.get<rdl2::Bool>("casts_caustics", false)) material.flags |= native::MATERIAL_NO_CAUSTICS;
     if (read.get<rdl2::Float>("presence", 1.f) != 1.f || read.binding("presence")) {
@@ -18,6 +18,12 @@ inline bool prepareHairDiffuse(const MaterialReader& read, native::Material& mat
         material.emission = read.color("emission", sWhite);
         material.flags |= native::MATERIAL_DWA_EMISSION;
     }
+}
+
+inline bool prepareHairDiffuse(const MaterialReader& read, native::Material& material, unsigned legacyTrials)
+{
+    prepareHairCommon(read, material);
+    material.hairModel = native::HAIR_DIFFUSE;
     const bool independent = read.get<rdl2::Bool>("use_independent_front_and_back_hair_color", false);
     material.albedo = read.color(independent ? "front_hair_color" : "hair_color", sWhite);
     material.hairBack = independent ? read.color("back_hair_color", sWhite) : material.albedo;

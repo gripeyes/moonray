@@ -138,6 +138,7 @@ namespace {
 
 #include "NativeHairMaps.h"
 #include "NativeHairMaterials.h"
+#include "NativeHairReflection.h"
 #include "NativeHairWrappers.h"
 
 int
@@ -2103,6 +2104,9 @@ NativeScene::addMaterial(const rdl2::Material* object)
 
     if (kTestHairDiffuseMaterial && type == "HairDiffuseMaterial") {
         if (!prepareHairDiffuse(read, m, mFrame.legacyTrials)) refuse("unsupported hair subsurface profile");
+    } else if (kTestHairMaterialV3 && type == "HairMaterial_v3") {
+        const auto& variables = object->getSceneClass().getSceneContext()->getSceneVariables();
+        if (!prepareHairReflection(read, m, variables)) refuse(type);
     } else if (type == "UsdPreviewSurface") {
         const float threshold = read.get<rdl2::Float>("opacityThreshold", 0.f);
         if (threshold > 0.f) {
@@ -2813,7 +2817,7 @@ NativeScene::addAssignments(const FrameState& fs)
     for (const auto& entry : mMaterialIndices) {
         if (entry.second < 0) continue;
         const auto& type = entry.first->getSceneClass().getName();
-        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial" && type != "DwaSkinMaterial") continue;
+        if (type != "DwaBaseMaterial" && type != "DwaRefractiveMaterial" && type != "DwaSkinMaterial" && type != "HairMaterial_v3") continue;
         const MaterialReader read(*this, entry.first);
         auto& material = mMaterials[entry.second];
         material.diffuseLightSet = lightSetOffset(read, "diffuse_lightset");
@@ -3378,7 +3382,7 @@ NativeScene::extraFeatures() const
         if (map.operation == native::MAP_HAIR_CLAMP) extra |= native::EXTRA_HAIR_LAYER;
     }
     for (const auto& material : mMaterials)
-        if (material.hairModel == native::HAIR_DIFFUSE) extra |= native::EXTRA_HAIR_DIFFUSE;
+        if (material.hairModel != native::HAIR_NONE) extra |= native::EXTRA_HAIR_DIFFUSE;
     return extra;
 }
 

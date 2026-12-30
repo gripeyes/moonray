@@ -3,6 +3,8 @@
 
 #pragma once
 
+constant float kHairEpsilon = 1e-6f;
+
 inline float hairDiffuseCosine(float3 tangent, float3 direction)
 {
     const float longitudinal = dot(tangent, direction);
@@ -15,16 +17,16 @@ inline float3 evalHairDiffuse(thread const Lobe& lobe, float3 wo, float3 wi, thr
     pdf = sqrt(max(1.f - longitudinal * longitudinal, 0.f)) * (kInvPi * kInvPi);
     const float3 acrossIn = cross(lobe.normal, wi);
     const float3 acrossOut = cross(lobe.normal, wo);
-    const float alignment = dot(acrossIn, acrossOut) / max(length(acrossIn) * length(acrossOut), kMapEpsilon);
+    const float alignment = dot(acrossIn, acrossOut) / max(length(acrossIn) * length(acrossOut), kHairEpsilon);
     const float3 color = mix(lobe.k, lobe.color, .5f * (1.f + alignment));
     return color * lobe.weight * (hairDiffuseCosine(lobe.normal, wi) * (kInvPi * kInvPi));
 }
 
-inline float3 sampleHairDiffuse(float3 tangent, float3 wo, float2 u)
+inline Basis hairViewBasis(float3 tangent, float3 wo)
 {
     float3 normal = wo - clamp(dot(tangent, wo), -1.f, 1.f) * tangent;
     float3 binormal = cross(normal, tangent);
-    if (dot(binormal, binormal) > kMapEpsilon) {
+    if (dot(binormal, binormal) > kHairEpsilon) {
         normal = normalize(normal);
         binormal = normalize(binormal);
     } else {
@@ -32,10 +34,16 @@ inline float3 sampleHairDiffuse(float3 tangent, float3 wo, float2 u)
         normal = frame.x;
         binormal = frame.y;
     }
+    return {normal, binormal, tangent};
+}
+
+inline float3 sampleHairDiffuse(float3 tangent, float3 wo, float2 u)
+{
+    const Basis frame = hairViewBasis(tangent, wo);
     const float longitudinal = 2.f * (u.x - .5f);
     const float radial = sqrt(max(1.f - longitudinal * longitudinal, 0.f));
     const float phi = 2.f * kPi * u.y;
-    return normalize(longitudinal * tangent + radial * (sin(phi) * normal + cos(phi) * binormal));
+    return normalize(longitudinal * tangent + radial * (sin(phi) * frame.x + cos(phi) * frame.y));
 }
 
 inline void buildHairDiffuse(thread Surface& surface, const device Frame& frame,

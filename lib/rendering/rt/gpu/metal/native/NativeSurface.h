@@ -873,7 +873,7 @@ enum LobeKind : uint
 {
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
-    LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR,
+    LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR, LOBE_HAIR_R,
     LOBE_LAMBERT, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
     LOBE_LAYERS,                        // what comes out of the physical layers
     LOBE_HAIR_DIFFUSE
@@ -923,7 +923,7 @@ struct Lobe
     {
         return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
     }
-    bool spherical() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_DIFFUSE; }
+    bool spherical() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && (kind == LOBE_HAIR_DIFFUSE || kind == LOBE_HAIR_R); }
     bool matchesSide(bool below) const thread { return spherical() || transmits() == below; }
     uint event() const thread
     {
@@ -1238,12 +1238,13 @@ inline float3 evalFabric(thread const Lobe& lobe, float3 wo, float3 wi, thread f
 }
 
 #include "NativeHairDiffuse.metal.h"
+#include "NativeHairReflection.metal.h"
 
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
-    if (lobe.spherical()) return evalHairDiffuse(lobe, wo, wi, pdf);
+    if (lobe.spherical()) return lobe.diffuse() ? evalHairDiffuse(lobe, wo, wi, pdf) : evalHairReflection(lobe, wo, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
@@ -1522,7 +1523,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
 
 inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
-    if (lobe.spherical()) return sampleHairDiffuse(lobe.normal, wo, u);
+    if (lobe.spherical()) return lobe.diffuse() ? sampleHairDiffuse(lobe.normal, wo, u) : sampleHairReflection(lobe, wo, u);
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
     if (structured(lobe)) {
@@ -1756,7 +1757,8 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
 
 inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
 {
-    if (lobe.spherical()) return lobe.weight * (hairDiffuseCosine(lobe.normal, wo) * (kInvPi * kInvPi));
+    if (lobe.spherical()) return lobe.diffuse() ?
+        lobe.weight * (hairDiffuseCosine(lobe.normal, wo) * (kInvPi * kInvPi)) : lobe.weight;
     const float c = saturate(dot(lobe.normal, wo));
     switch (lobe.kind) {
     case LOBE_LAMBERT:
@@ -2139,6 +2141,10 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     surface.scatter = {};
     if ((kExtraFeatures & EXTRA_HAIR_DIFFUSE) && material.hairModel == HAIR_DIFFUSE) {
         buildHairDiffuse(surface, frame, tiles, material, ctx, walks);
+        return;
+    }
+    if ((kExtraFeatures & EXTRA_HAIR_DIFFUSE) && material.hairModel == HAIR_REFLECTION) {
+        buildHairReflection(surface, frame, tiles, material, ctx, diffuseOnly, minRoughness);
         return;
     }
 #define VALUE(name) evaluate(frame, tiles, material.name, ctx)

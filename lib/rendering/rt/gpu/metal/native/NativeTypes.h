@@ -248,12 +248,14 @@ enum FabricFlags
     FABRIC_INDEPENDENT_WEFT = 1 << 2
 };
 
-enum HairModel { HAIR_NONE, HAIR_DIFFUSE };
+enum HairModel { HAIR_NONE, HAIR_DIFFUSE, HAIR_REFLECTION };
 
 struct Material
 {
     uint hairModel;
-    Slot hairBack, hairSubsurface;
+    Slot hairBack, hairSubsurface, hairTint, hairRoughness, hairShift;
+    float hairIor;
+    uint hairFresnel;
     uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
