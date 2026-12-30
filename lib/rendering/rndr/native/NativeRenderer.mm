@@ -99,12 +99,12 @@ struct NativeRenderer::Impl
     Held<id<MTLComputePipelineState>> mClear, mBegin, mPrepare, mStep;
     Held<id<MTLIntersectionFunctionTable>> mTable;
     const rt::MetalGPUAccelerator* mAccelerator = nullptr;
-    uint32_t mFeatures = 0;                 // that mStep knows
-    uint32_t mWanted = 0;                   // that the scene uses
+    uint64_t mFeatures = 0;                 // pipeline key for mStep
+    uint64_t mWanted = 0;                   // pipeline key for the scene
     // The program for just the features in use, made while a more general one draws
     struct Making
     {
-        uint32_t features = 0;
+        uint64_t features = 0;
         Held<id<MTLComputePipelineState>> step;
         Held<id<MTLIntersectionFunctionTable>> table;
         std::atomic<bool> done{false};
@@ -163,7 +163,7 @@ struct NativeRenderer::Impl
     }
 
     bool preparePipelines(const rt::MetalGPUAccelerator& accelerator, bool interactive);
-    void make(uint32_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker);
+    void make(uint64_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker);
     void takeMade();
     id<MTLTexture> loadTile(const NativeImage& image, const std::string& file, uint32_t largest,
                            bool& postFilterGamma);
@@ -175,7 +175,7 @@ struct NativeRenderer::Impl
 };
 
 void
-NativeRenderer::Impl::make(uint32_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker)
+NativeRenderer::Impl::make(uint64_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker)
 {
     // It takes seconds, and nobody waits for it: not a closed viewport and not the end of the program
     static std::atomic<bool> leaving{false};
@@ -190,7 +190,7 @@ NativeRenderer::Impl::make(uint32_t features, const rt::MetalGPUAccelerator::Nat
             id<MTLComputePipelineState> step = nil;
             id<MTLIntersectionFunctionTable> table = nil;
             std::string error;
-            const bool made = maker(making->features, false, &step, &table, &error);
+            const bool made = maker(static_cast<uint32_t>(making->features), false, &step, &table, &error);
             if (leaving) return;
             making->step = Held<id<MTLComputePipelineState>>(made ? step : nil);
             making->table = Held<id<MTLIntersectionFunctionTable>>(made ? table : nil);
@@ -216,23 +216,24 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
     // Scenes do not pay for what their materials and lights do not use
     // A different intersection signature can never reuse the previous
     // pipeline, even when its material specialization is a superset.
-    constexpr uint32_t moving = 3u << 30;
-    const uint32_t signature = accelerator.nativeMotion() << 30;
+    constexpr uint64_t motionMask = uint64_t{3} << 32;
+    const uint32_t motion = accelerator.nativeMotion();
+    const uint64_t signature = uint64_t{motion} << 32;
     static constexpr const char* steps[] = {"nativeStep", "nativeStep_im", "nativeStep_pm", "nativeStep_im_pm"};
-    const uint32_t full = native::FEATURE_ALL | signature;
+    const uint64_t full = native::FEATURE_ALL | signature;
     mWanted = mScene.features() | signature | (mScene.mFrame.analytic ? native::FEATURE_ANALYTIC : 0);
-    const bool same = (mFeatures & moving) == signature && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
+    const bool same = (mFeatures & motionMask) == signature && mStep.get() && mDevice == accelerator.getDevice() && mAccelerator == &accelerator;
     if (same) takeMade();
     if (same && mFeatures == mWanted) return true;
     if (same && (mFeatures & mWanted) == mWanted && mMaking && mMaking->features == mWanted) return true;
 
     std::string error;
-    const auto maker = accelerator.getNativePipelineMaker(steps[accelerator.nativeMotion()], &error);
+    const auto maker = accelerator.getNativePipelineMaker(steps[motion], &error);
     if (!maker) return fail(error);
-    const auto use = [&](uint32_t features, bool onlySaved) {
+    const auto use = [&](uint64_t features, bool onlySaved) {
         id<MTLComputePipelineState> step = nil;
         id<MTLIntersectionFunctionTable> table = nil;
-        if (!maker(features, onlySaved, &step, &table, &error)) return false;
+        if (!maker(static_cast<uint32_t>(features), onlySaved, &step, &table, &error)) return false;
         mStep = Held<id<MTLComputePipelineState>>(step);
         mTable = Held<id<MTLIntersectionFunctionTable>>(table);
         mFeatures = features;

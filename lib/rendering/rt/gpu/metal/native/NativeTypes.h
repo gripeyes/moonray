@@ -166,7 +166,8 @@ enum Features
     FEATURE_AUTOBUMP        = 1 << 27,
     FEATURE_CURVATURE       = 1 << 28,
     FEATURE_MESH_LIGHT      = 1 << 29,
-    FEATURE_ALL             = (1 << 30) - 1
+    FEATURE_MATERIAL_AOV    = 1u << 30,
+    FEATURE_ALL             = (1u << 31) - 1
 };
 
 enum MaterialFlags

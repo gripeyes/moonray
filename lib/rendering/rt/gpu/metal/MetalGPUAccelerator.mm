@@ -1593,10 +1593,11 @@ MetalGPUAccelerator::getNativePipelineMaker(const char* kernel, std::string* err
         const auto linkedFunctions = static_cast<NSArray*>(linked.get());
         MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
         [constants setConstantValue:&features type:MTLDataTypeUInt atIndex:0];
+        const std::string archive = "native-" + kernel + "-" + std::to_string(features);
         const bool made = createMetalRaygenKernel(static_cast<id<MTLDevice>>(device.get()),
                                                   static_cast<id<MTLLibrary>>(library.get()), linkedFunctions,
                                                   kernel.c_str(), pipeline, errorMsg, constants,
-                                                  ("native-" + std::to_string(features)).c_str(), onlySaved);
+                                                  archive.c_str(), onlySaved);
         [constants release];
         return made && createIntersectionFunctionTables(linkedFunctions, *pipeline, table, errorMsg);
     };
