@@ -695,10 +695,14 @@ enum PathFlags
     PATH_WALKING        = 1 << 6,   // below the surface
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
-    PATH_INVALID_CAMERA = 1 << 9,
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
+    PATH_INVALID_CAMERA = 1 << 12,
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
+
+static_assert((PATH_INVALID_CAMERA &
+               (0x1ffu | (1u << 9) | PATH_WALK_ENTERED | (1u << 11) | (~0u << PATH_WALKS_SHIFT))) == 0,
+              "Invalid camera rays must not overlap surface, volume, or walk state");
 
 // A random walk that is under way
 struct Walk
