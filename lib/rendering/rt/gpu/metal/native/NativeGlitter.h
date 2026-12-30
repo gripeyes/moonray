@@ -7,7 +7,8 @@
 // the macroflake, stochastic microflake and dense microfacet BSDF lobes.
 #include <metal_stdlib>
 
-namespace moonray::native {
+namespace moonray {
+namespace native {
 
 constexpr uint kGlitterTableSize = 16384;
 constexpr uint kGlitterStyleTableSize = 10000;
@@ -33,10 +34,9 @@ struct GlitterFootprint
 
 struct GlitterFlake
 {
-    float3 normal;
     float weight;
-    uint id;
-    uint style;
+    ushort id;
+    ushort style;
 };
 
 inline int glitterPerm(const thread GlitterWorleyTables& table, int index)
@@ -74,7 +74,7 @@ inline void gatherGlitterCell(const thread GlitterWorleyTables& table,
         const uint style = uint(styleValue > styleCdf.x);
         if (styleValue <= styleCdf.y) {
             const float weight = glitterOverlap(hit, hit.position - center, radii[style]);
-            if (weight > 1.e-5f) flakes[count++] = {float3(table.normals[hash]), weight, hash, style};
+            if (weight > 1.e-5f) flakes[count++] = {weight, ushort(hash), ushort(style)};
         }
         hash = (hash + 1) & (kGlitterTableSize - 1);
     }
@@ -111,4 +111,5 @@ inline uint gatherGlitter(const thread GlitterWorleyTables& table, const thread 
     return count; // The BSDF builder still needs to order these by ID.
 }
 
-} // namespace moonray::native
+} // namespace native
+} // namespace moonray
