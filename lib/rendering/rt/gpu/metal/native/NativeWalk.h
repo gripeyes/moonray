@@ -8,6 +8,7 @@
 
 #include "NativeTypes.h"
 #include "NativeMath.h"
+#include "../../../../shading/bsdf/PrincipalCurvature.h"
 
 namespace moonray {
 namespace native {
@@ -95,6 +96,28 @@ inline float3 cosineAround(float3 n, float2 u)
     return basisAround(n).toGlobal(float3(p, sqrt(max(0.f, 1.f - dot(p, p)))));
 }
 
+// Use the same symmetric form and principal frame as Intersection.
+inline float4 creaseCap(thread const Hit& hit, float amount)
+{
+    const float3 u = hit.dpds, v = hit.dpdt;
+    const auto k = shading::principalCurvature(dot(u,u), dot(u,v), dot(v,v), dot(u, hit.dnds),
+        .5f * (dot(u, hit.dndt) + dot(v, hit.dnds)), dot(v, hit.dndt));
+    const float2 radius = 1.f / (1.f + .01f * amount * max(float2(k.first, k.second), 0.f));
+    const float3 t = u - dot(hit.n, u) * hit.n;
+    const float3 x = length_squared(t) > 1.e-24f ? normalize(t) : basisAround(hit.n).x;
+    const float3 y = cross(hit.n, x);
+    return float4(radius.x * (k.x * x + (dot(y, v) < 0.f ? -k.y : k.y) * y), radius.y);
+}
+
+inline float3 creaseDirection(float3 n, float4 cap, float2 u)
+{
+    const float phi = 2.f * kPi * u.y;
+    const float2 disk = sqrt(1.f - u.x) * float2(cos(phi), sin(phi));
+    const float3 y = normalize(cross(n, cap.xyz));
+    const float3 xy = cap.xyz * disk.x + y * (cap.w * disk.y);
+    return -xy - n * sqrt(max(0.f, 1.f - length_squared(xy)));
+}
+
 inline bool walkMember(const device Frame& frame, uint receiver, int candidate)
 {
     if (candidate < 0) return false;
@@ -166,7 +189,10 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
         for (uint attempt = 0; attempt < trials; ++attempt) {
             if (attempt) {
                 random = walkRandom(path, coordinates, frame, 8192u + attempt);
-                direction = -cosineAround(float3(walk.normal), random.pair());
+                const float2 trial = random.pair();
+                direction = (kFeatures & FEATURE_CURVATURE) && walk.creaseY > 0.f ?
+                    creaseDirection(float3(walk.normal), float4(float3(walk.creaseX), walk.creaseY), trial) :
+                    -cosineAround(float3(walk.normal), trial);
                 shell = 1;
             }
             const float2 u = random.pair();
