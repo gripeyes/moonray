@@ -193,7 +193,6 @@ enum Features
 enum ExtraFeatures : uint
 {
     EXTRA_MEDIA = 1u << 0,
-    EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_VDB_MEDIUM = 1u << 2,
     EXTRA_MEDIA_OVERLAP = 1u << 3,
     EXTRA_CONVEX_MEDIA = 1u << 4,
@@ -219,6 +218,7 @@ enum ExtraFeatures : uint
     EXTRA_SHADOW_FALLOFF = 1u << 24,
     EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25,
     EXTRA_CAMERA_PROJECTION = 1u << 30,
+    EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
     EXTRA_OUTPUT_PREVIEW = 1u << 27,
     EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28,
@@ -737,6 +737,7 @@ struct Frame
     uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
     uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
     uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
+    uint deepVolumeEnabled;
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

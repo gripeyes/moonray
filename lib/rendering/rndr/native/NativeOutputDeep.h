@@ -62,17 +62,18 @@ inline void setNativeDeepRaster(const FrameState& fs, const native::Frame& frame
 }
 
 inline void mergeNativeDeep(pbr::DeepBuffer& deep, const native::Frame& frame,
-                            const native::Pixel& pixel, const float* values, unsigned x, unsigned y)
+                            const native::Pixel& pixel, const float* values, unsigned x, unsigned y,
+                            bool volumeReplay = false)
 {
     const float* record = values + frame.deepOffset - 1;
     if (!(record[0] >= 0.f)) return;
     const scene_rdl2::math::Vec3f normal(record[2], record[3], record[4]);
     const scene_rdl2::math::Color radiance(pixel.sum[0], pixel.sum[1], pixel.sum[2]);
-    const bool masked = deep.getFormat() == pbr::DeepFormat::OpenDCX2_0;
+    const bool masked = frame.deepVolumeEnabled || deep.getFormat() == pbr::DeepFormat::OpenDCX2_0;
     const float sx = masked ? record[native::kDeepSurfaceRaster] : .5f;
     const float sy = masked ? record[native::kDeepSurfaceRaster + 1] : .5f;
     deep.addSample(nullptr, x, y, sx, sy, 0, record + native::kDeepSurfaceHitFloats,
-                   record[0], record[1], normal, pixel.sum[3], radiance, values, 1.f, 1.f);
+                   record[0], record[1], normal, volumeReplay ? 1.f : pixel.sum[3], radiance, values, 1.f, 1.f);
 }
 
 } // namespace rndr

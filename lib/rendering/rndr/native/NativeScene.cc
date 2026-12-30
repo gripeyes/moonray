@@ -13,6 +13,7 @@
 #include "NativeOutputPreview.h"
 #include "NativeOutputCryptomatte.h"
 #include "NativeOutputDeep.h"
+#include "NativeOutputDeepVolume.h"
 #include "NativeFilters.h"
 #include "NativeVdbVolume.h"
 #include "NativeDisjointMedia.h"
@@ -3404,6 +3405,10 @@ NativeScene::addLayers(const FrameState& fs)
     mFrame.deepOffset = 0;
     if (fs.mRequiresDeepBuffer) {
         if (const char* reason = unsupportedNativeDeep(fs, mFrame)) refuse(reason);
+        mFrame.deepVolumeEnabled = !mVolumeAssignments.empty();
+        if (mFrame.deepVolumeEnabled) {
+            if (const char* reason = unsupportedNativeDeepVolume(fs)) refuse(reason);
+        }
         refuse("deep images");
     }
     mFrame.cryptomatteAttribute = -1;
