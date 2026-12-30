@@ -3,16 +3,83 @@
 
 #pragma once
 
+struct HomogeneousIntervals
+{
+    float2 bounds[kMaxNativeMedia];
+    float begin;
+    float stop;
+
+    HomogeneousIntervals(const device Frame& frame, float3 p, float3 wi,
+                         float start, float limit, uint mask) : begin(limit), stop(limit)
+    {
+        for (uint i = 0; i < frame.mediumCount; ++i) {
+            float entry = start, exit = limit;
+            if (mediumInterval(frame, frame.media[i], p, wi, mask, entry, exit)) {
+                bounds[i] = float2(entry, exit);
+                begin = min(begin, entry);
+            } else {
+                bounds[i] = float2(limit);
+            }
+        }
+    }
+
+    uint next(uint count, thread float& entry, thread float& exit)
+    {
+        entry = begin;
+        exit = stop;
+        uint active = 0u;
+        for (uint i = 0; i < count; ++i) {
+            if (entry >= bounds[i].y) continue;
+            if (entry < bounds[i].x) {
+                exit = min(exit, bounds[i].x);
+            } else {
+                active |= 1u << i;
+                exit = min(exit, bounds[i].y);
+            }
+        }
+        begin = exit;
+        return active;
+    }
+};
+
+inline int dominantMedium(const device Frame& frame, uint active)
+{
+    float largest = -1.f;
+    int selected = -1;
+    for (uint i = 0; i < frame.mediumCount; ++i) {
+        if (!(active & (1u << i))) continue;
+        const device Medium& medium = frame.media[i];
+        const float amount = volumeLuminance(float3(medium.extinction));
+        // CPU volume IDs for root media follow the layer assignment order.
+        if (amount > largest ||
+            (amount == largest && medium.assignment < frame.media[selected].assignment)) {
+            largest = amount;
+            selected = int(i);
+        }
+    }
+    return selected;
+}
+
 // Shadow attenuation for SUM is the integral of each active extinction.
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
                             float begin, float end, uint mask)
 {
     float3 opticalDepth = 0.f;
-    for (uint i = 0; i < frame.mediumCount; ++i) {
-        const device Medium& medium = frame.media[i];
-        float entry = begin, exit = end;
-        if (mediumInterval(frame, medium, p, wi, mask, entry, exit)) {
-            opticalDepth += float3(medium.extinction) * (exit - entry);
+    if (frame.volumeOverlapMax) {
+        HomogeneousIntervals intervals(frame, p, wi, begin, end, mask);
+        while (intervals.begin < end) {
+            float entry, exit;
+            const uint active = intervals.next(frame.mediumCount, entry, exit);
+            const int selected = dominantMedium(frame, active);
+            if (selected >= 0) opticalDepth += float3(frame.media[selected].extinction) * (exit - entry);
+        }
+    } else {
+        for (uint i = 0; i < frame.mediumCount; ++i) {
+            const device Medium& medium = frame.media[i];
+            float entry = begin, exit = end;
+            if (mediumInterval(frame, medium, p, wi, mask, entry, exit)) {
+                opticalDepth += float3(medium.extinction) * (exit - entry);
+            }
         }
     }
     const float3 tr = exp(-opticalDepth);
@@ -29,48 +96,28 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
                                float time, uint depth, uint nonMirror, Random rng,
                                thread float3& transmittance, thread bool& scattered)
 {
-    float2 bounds[kMaxNativeMedia];
-    uint ids[kMaxNativeMedia];
-    uint count = 0;
-    float begin = stop;
-    for (uint i = 0; i < frame.mediumCount; ++i) {
-        float entry = start, exit = stop;
-        if (mediumInterval(frame, frame.media[i], p, wi, mask, entry, exit)) {
-            bounds[count] = float2(entry, exit);
-            ids[count++] = i;
-            begin = min(begin, entry);
-        }
-    }
-
+    HomogeneousIntervals intervals(frame, p, wi, start, stop, mask);
     const bool sampleScattering = !scattered;
-    scattered |= count != 0;
+    scattered |= intervals.begin < stop;
     float3 radiance = 0.f;
-    for (uint segment = 0; begin < stop; ++segment) {
-        float end = stop;
+    for (uint segment = 0; intervals.begin < stop; ++segment) {
+        float begin, end;
+        uint active = intervals.next(frame.mediumCount, begin, end);
+        if (!active) continue;
+        const int chosen = dominantMedium(frame, active);
+        const int assignment = int(frame.media[chosen].assignment);
+        if (frame.volumeOverlapMax) active = 1u << uint(chosen);
+
         float3 extinction = 0.f, emission = 0.f, scattering = 0.f, anisotropy = 0.f;
-        float dominant = 0.f;
-        int assignment = -1;
-        for (uint j = 0; j < count; ++j) {
-            if (begin >= bounds[j].y) continue;
-            if (begin < bounds[j].x) {
-                end = min(end, bounds[j].x);
-            } else {
-                end = min(end, bounds[j].y);
-                const device Medium& medium = frame.media[ids[j]];
-                const float3 sigmaT(medium.extinction);
-                const float3 sigmaS = sigmaT * float3(medium.albedo);
-                extinction += sigmaT;
-                scattering += sigmaS;
-                anisotropy += sigmaS * medium.g;
-                emission += float3(medium.emission);
-                const float amount = volumeLuminance(sigmaT);
-                // CPU volume IDs for root media follow layer assignment order.
-                const int candidateAssignment = int(medium.assignment);
-                if (amount > dominant || (amount == dominant && candidateAssignment < assignment)) {
-                    dominant = amount;
-                    assignment = candidateAssignment;
-                }
-            }
+        for (uint j = 0; j < frame.mediumCount; ++j) {
+            if (!(active & (1u << j))) continue;
+            const device Medium& medium = frame.media[j];
+            const float3 sigmaT(medium.extinction);
+            const float3 sigmaS = sigmaT * float3(medium.albedo);
+            extinction += sigmaT;
+            scattering += sigmaS;
+            anisotropy += sigmaS * medium.g;
+            emission += float3(medium.emission);
         }
         const float3 tau = extinction * (end - begin);
         const float3 tr = exp(-tau);

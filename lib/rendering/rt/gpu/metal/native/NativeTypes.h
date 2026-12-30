@@ -627,7 +627,7 @@ struct Frame
     uint visibilityMask;
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
-    uint mediumCount, volumeSamples;
+    uint mediumCount, volumeSamples, volumeOverlapMax;
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

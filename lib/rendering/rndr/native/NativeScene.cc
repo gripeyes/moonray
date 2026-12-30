@@ -2858,11 +2858,12 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     }
 
     const auto& vars = fs.mRenderContext->getSceneContext().getSceneVariables();
+    const int overlapMode = vars.get(rdl2::SceneVariables::sVolumeOverlapMode);
     if (vars.get(rdl2::SceneVariables::sMaxVolumeDepth) != 1 ||
         vars.get(rdl2::SceneVariables::sVolumeIndirectSamples) != 0 ||
         vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples) != 4 ||
         vars.get(rdl2::SceneVariables::sVolumeOpacityThreshold) != 0.995f ||
-        vars.get(rdl2::SceneVariables::sVolumeOverlapMode) != int(rdl2::VolumeOverlapMode::SUM) ||
+        (overlapMode != int(rdl2::VolumeOverlapMode::SUM) && overlapMode != int(rdl2::VolumeOverlapMode::MAX)) ||
         vars.get(rdl2::SceneVariables::sPropagateVisibilityBounceType)) {
         return reject("unsupported volume integration settings");
     }
@@ -2928,6 +2929,7 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     mMedia.push_back(medium);
     mFrame.mediumCount = uint32_t(mMedia.size());
     mFrame.volumeSamples = vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples);
+    mFrame.volumeOverlapMax = overlapMode == int(rdl2::VolumeOverlapMode::MAX);
     return true;
 }
 
