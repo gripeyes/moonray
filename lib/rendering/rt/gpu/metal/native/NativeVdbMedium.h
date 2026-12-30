@@ -104,6 +104,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.step * float(max(1u, depth) - uint(depth > 1u));
     const float3 extinction(medium.extinction);
+    const uint mode = depth == 0 ? medium.gridInterpolation : 0u;
     VdbOpticalResult result = {};
     while (runs.next(begin, end)) {
         const float first = begin + step * jitter;
@@ -115,7 +116,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
                 return result;
             }
             const float t = min(end, first + float(i) * step);
-            const float density = runs.sample(t, medium.gridInterpolation);
+            const float density = runs.sample(t, mode);
             const float delta = t - previous;
             const float next = result.opticalLength + density * delta;
             if (density > 0.f && delta > 0.f) {
