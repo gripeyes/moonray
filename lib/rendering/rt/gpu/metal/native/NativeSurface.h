@@ -439,6 +439,7 @@ struct GraphContext {
 
 #include "NativeMapNoise.h"
 #include "NativeMapTriplanar.h"
+#include "NativeRampColor.metal.h"
 
 inline float3 rampColor(const device float* point)
 {
@@ -615,7 +616,10 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
         } else if (kMapNoise && op.operation == MAP_NOISE) {
             value *= evaluateMapNoise(frame, op, ctx, results);
         } else if (kMapRamp && op.operation == MAP_RAMP) {
-            value *= evaluateMapRamp(frame, op, ctx, results);
+            float3 color = evaluateMapRamp(frame, op, ctx, results);
+            if ((kExtraFeatures & EXTRA_RAMP_COLOR) && op.upperInput)
+                color = decodeRampColor(color, op.upperInput);
+            value *= color;
         } else if (op.operation == MAP_BLEND) {
             const float lo = op.lowerInput < 0 ? op.thresholdMin : results[op.lowerInput].x;
             const float hi = op.upperInput < 0 ? op.thresholdMax : results[op.upperInput].x;

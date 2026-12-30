@@ -3,6 +3,7 @@
 
 #include "NativeScene.h"
 #include "NativeFilters.h"
+#include "NativeMapTrials.h"
 
 #include <moonray/common/noise/Perlin.h>
 #include <moonray/rendering/rndr/RenderOutputDriver.h>
@@ -593,7 +594,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             const int shadingSpace = read.get<rdl2::Int>("space", RAMP_RENDER);
             const int space = coordinates == 1 ? RAMP_EXPLICIT : shadingSpace;
             const int wrap = read.get<rdl2::Int>("wrap_type", 0);
-            if (read.get<rdl2::Int>("color_space", 0)) return unsupported("non-RGB interpolation");
+            const int colorSpace = read.get<rdl2::Int>("color_space", 0);
+            if (colorSpace != ispc::COLOR_RAMP_CONTROL_SPACE_RGB &&
+                (!nativeMapTrial("MOONRAY_NATIVE_TRIAL_RAMP") || colorSpace < 0 ||
+                 colorSpace >= ispc::COLOR_RAMP_CONTROL_SPACE_TOTAL)) return unsupported("non-RGB interpolation");
             if (shape < RAMP_V || shape > RAMP_INPUT || wrap < 0 || wrap > 1) {
                 return unsupported("an invalid shape or wrap type");
             }
@@ -604,29 +608,34 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             const auto positions = read.get<rdl2::FloatVector>("positions", {});
             const auto colors = read.get<rdl2::RgbVector>("colors", {});
             const auto modes = read.get<rdl2::IntVector>("interpolations", {});
-            if (positions.empty() || positions.size() > ispc::RAMP_MAX_POINTS ||
-                positions.size() != colors.size() || positions.size() != modes.size() ||
-                (shape == RAMP_FOUR_CORNER && positions.size() != 4)) {
+            const size_t count = positions.size();
+            if ((count == 0 || count > ispc::RAMP_MAX_POINTS) &&
+                (!nativeMapTrial("MOONRAY_NATIVE_TRIAL_RAMP") || count > kRampMapCpuPointLimit))
+                return unsupported("invalid point arrays or more than ten points");
+            if (count != colors.size() || count != modes.size() ||
+                (shape == RAMP_FOUR_CORNER && count != 4)) {
                 return unsupported("invalid point arrays or more than ten points");
             }
             ispc::RampInterpolatorMode interpolators[ispc::RAMP_MAX_POINTS];
-            for (size_t i = 0; i < positions.size(); ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 const Color c = colors[i];
                 if (!std::isfinite(positions[i]) || !std::isfinite(c.r) ||
                     !std::isfinite(c.g) || !std::isfinite(c.b) ||
                     modes[i] < RAMP_STEP || modes[i] > RAMP_MONOTONE_CUBIC) {
                     return unsupported("invalid ramp points");
                 }
-                interpolators[i] = static_cast<ispc::RampInterpolatorMode>(modes[i]);
-            }
-            if (positions.size() == 1) {
-                op.input.value = toNative(value * colors.front());
-                return appendMapInstruction(program, op);
+                if (i < ispc::RAMP_MAX_POINTS)
+                    interpolators[i] = static_cast<ispc::RampInterpolatorMode>(modes[i]);
             }
             shading::ColorRampControl ramp;
-            ramp.init(positions.size(), positions.data(), colors.data(), interpolators,
-                      ispc::COLOR_RAMP_CONTROL_SPACE_RGB, false);
+            ramp.init(std::min(count, size_t(ispc::RAMP_MAX_POINTS)), positions.data(), colors.data(), interpolators,
+                      static_cast<ispc::ColorRampControlSpace>(colorSpace), false);
             const auto& points = *ramp.asIspc();
+            if (count <= 1) {
+                op.input.value = toNative(value * ramp.eval2D(Vec2f(0.f),
+                    static_cast<ispc::RampInterpolator2DType>(shape), 0.f));
+                return appendMapInstruction(program, op);
+            }
             const auto repeat = read.get<rdl2::Vec2f>("uv_repeat", Vec2f(1.f));
             const auto wave = read.get<rdl2::Vec2f>("uv_wave", Vec2f(0.f));
             if (shape != RAMP_INPUT &&
@@ -637,6 +646,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             op.operation = MAP_RAMP;
             op.colorA = shape;
             op.colorB = points.mNumEntries;
+            op.upperInput = points.mColorSpace;
             op.lowerInput = space;
             op.amountInput = -1;
             if (shape == RAMP_INPUT) {
@@ -3337,6 +3347,9 @@ NativeScene::extraFeatures() const
     uint32_t extra = 0;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
+    for (const auto& op : mMapInstructions)
+        if (op.operation == native::MAP_RAMP && op.upperInput != ispc::COLOR_RAMP_CONTROL_SPACE_RGB)
+            extra |= native::EXTRA_RAMP_COLOR;
     return extra;
 }
 

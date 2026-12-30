@@ -172,7 +172,8 @@ enum Features
 
 enum ExtraFeatures : uint
 {
-    EXTRA_VDB_FILTER = 1u << 1
+    EXTRA_VDB_FILTER = 1u << 1,
+    EXTRA_RAMP_COLOR = 1u << 16
 };
 
 enum MaterialFlags
