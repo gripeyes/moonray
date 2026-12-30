@@ -272,6 +272,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
             visit(op.upperInput);
             optional(op.noiseEdgesInput);
         }
+        if (op.flags & MAP_NOISE_DOMAIN) visit(op.noiseDomainInput);
         if (op.flags & MAP_NOISE_RGB) return;
         break;
     case MAP_DWA_MIX:
@@ -704,10 +705,16 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 return unsupported("a noise type other than classic 3D Perlin");
             }
             const bool trial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_REMAP");
-            for (const char* name : {"translation", "rotation", "scale", "frequency_multiplier",
-                                     "max_level", "lacunarity", "persistence", "distortion"}) {
+            const bool domainTrial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_DOMAIN");
+            const bool domain = domainTrial && (read.binding("frequency_multiplier") || read.binding("distortion"));
+            for (const char* name : {"translation", "rotation", "scale"}) {
                 if (read.binding(name)) return unsupported(name);
             }
+            if (!domainTrial && read.binding("frequency_multiplier")) return unsupported("frequency_multiplier");
+            for (const char* name : {"max_level", "lacunarity", "persistence"}) {
+                if (read.binding(name)) return unsupported(name);
+            }
+            if (!domainTrial && read.binding("distortion")) return unsupported("distortion");
             const bool remapBindings = read.binding("amplitude") || read.binding("bias") || read.binding("gain");
             if (!trial && remapBindings) {
                 for (const char* name : {"amplitude", "bias", "gain"})
@@ -759,9 +766,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 op.colorB = addMapOperand(read, "color_B", depth + 1, program);
                 if (op.colorA < 0 || op.colorB < 0) return -1;
             }
-            if (remapBindings || remapEdges) {
+            if (remapBindings || remapEdges || domain) {
                 if (!addNoiseRemap(read, depth + 1, program, op)) return -1;
             }
+            if (domain && !addNoiseDomain(read, depth + 1, program, op)) return -1;
             if (program.size() == native::kMapInstructions) {
                 return unsupported("a map graph above the native limit");
             }
@@ -1043,6 +1051,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 
 #include "NativeMapReference.inl"
 #include "NativeNoiseRemap.inl"
+#include "NativeNoiseDomain.inl"
 #include "NativeMaterialXChannel.inl"
 
 int
@@ -3392,6 +3401,7 @@ NativeScene::extraFeatures() const
         if (op.operation == native::MAP_NOISE) {
             if (op.upperInput >= 0) extra |= native::EXTRA_NOISE_REMAP;
             if (op.lowerInput == native::NOISE_REFERENCE) extra |= native::EXTRA_NOISE_REFERENCE;
+            if (op.flags & native::MAP_NOISE_DOMAIN) extra |= native::EXTRA_NOISE_DOMAIN;
         }
         if (isMaterialXChannelOperation(op.operation)) extra |= native::EXTRA_MX_CHANNEL;
     }

@@ -121,6 +121,8 @@ private:
     int addMapReferencePosition(std::vector<native::MapInstruction>& program,
                                 const scene_rdl2::math::Color& missingValue);
     void appendNoiseReferenceFallback(const scene_rdl2::rdl2::SceneObject* map);
+    bool addNoiseDomain(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
+                        native::MapInstruction& op);
     bool addNoiseRemap(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
                        native::MapInstruction& op);
     int addColorCorrection(const MaterialReader& read, const std::string& type, const scene_rdl2::math::Color& value,

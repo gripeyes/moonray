@@ -40,6 +40,7 @@ enum MapFlags
     MAP_NOISE_INVERT = 1 << 6,
     MAP_NOISE_SMOOTH = 1 << 7,
     MAP_VECTOR2 = 1 << 8,
+    MAP_NOISE_DOMAIN = 1 << 9,
     MAP_DWA_HSV = MAP_NOISE_RGB,
     MAP_DWA_HSL = MAP_NOISE_INVERT,
     MAP_TRIPLANAR_HEX = MAP_NOISE_RGB
@@ -117,7 +118,10 @@ struct MapInstruction
         float thresholdMin;
         int noiseEdgesInput; // MAP_NOISE with a remap packet
     };
-    float thresholdMax;
+    union {
+        float thresholdMax;
+        int noiseDomainInput; // MAP_NOISE_DOMAIN
+    };
     int amountInput;            // -1 uses amount alone
     int colorA;
     int colorB;
@@ -180,7 +184,8 @@ enum ExtraFeatures : uint
     EXTRA_RAMP_COLOR = 1u << 16,
     EXTRA_NOISE_REMAP = 1u << 17,
     EXTRA_MX_CHANNEL = 1u << 18,
-    EXTRA_NOISE_REFERENCE = 1u << 19
+    EXTRA_NOISE_REFERENCE = 1u << 19,
+    EXTRA_NOISE_DOMAIN = 1u << 20
 };
 
 enum MaterialFlags

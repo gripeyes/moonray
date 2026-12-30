@@ -87,6 +87,8 @@ inline float noiseChannel(const device float* settings, const device float* tabl
     return value * op.amount;
 }
 
+#include "NativeNoiseDomain.metal.h"
+
 inline float3 noisePosition(const device float* settings, const device float* table,
                             const device MapInstruction& op, thread const GraphContext& ctx,
                             thread const float3* results)
@@ -96,13 +98,13 @@ inline float3 noisePosition(const device float* settings, const device float* ta
     if (op.lowerInput == NOISE_INPUT ||
         ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && op.lowerInput == NOISE_REFERENCE))
         p = results[op.amountInput];
-    p *= settings[NOISE_FREQUENCY];
+    const float2 domain = noiseDomainControls(settings, op, results);
+    p *= domain.x;
     p = p.x * noiseTableVector(settings + NOISE_BASIS_X) +
         p.y * noiseTableVector(settings + NOISE_BASIS_Y) +
         p.z * noiseTableVector(settings + NOISE_BASIS_Z) +
         noiseTableVector(settings + NOISE_TRANSLATE);
-    const float distortion = settings[NOISE_DISTORTION];
-    if (distortion != 0.f) p += noiseLattice(table, p) * distortion;
+    if (domain.y != 0.f) p += noiseLattice(table, p) * domain.y;
 
     return p;
 }
