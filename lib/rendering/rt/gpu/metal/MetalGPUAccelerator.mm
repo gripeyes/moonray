@@ -1,6 +1,8 @@
 // Copyright 2023-2024 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include "NativeMediaPolicy.h"
+
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
@@ -1503,7 +1505,7 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     const bool supportedGroups = supportedSharedGroups &&
         instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
     mSupportsRegular = supportedGroups && supportsRegularGroup(mRootGroup, false);
-    mSupportsNative = mSupportsRegular || (supportedGroups && supportsRegularGroup(mRootGroup, true));
+    mSupportsNative = mSupportsRegular || (supportedGroups && supportsRegularGroup(mRootGroup, kNativeMediaQualified));
     if (!mSupportsRegular) {
         scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry and instance metadata.");
     }
@@ -1725,6 +1727,7 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
             if (custom->mVolume) {
+                if (!kNativeMediaQualified) return "volumes";
                 const auto* box = dynamic_cast<const MetalGPUBox*>(custom);
                 if (!box || group != mRootGroup) return "unsupported volume geometry";
                 if (!boxes.empty()) return "multiple volumes";
@@ -1763,6 +1766,7 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             }
             analytic = true;
         }
+        if (!kNativeMediaQualified && !group->mVdbVolumes.empty()) return "volumes";
         for (const auto* vdb : group->mVdbVolumes) {
             if (group != mRootGroup) return "a VDB instance";
             if (!mRootGroup->mTopLevelIAS) return "a VDB without native surface geometry";

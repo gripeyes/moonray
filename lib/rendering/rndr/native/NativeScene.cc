@@ -1,6 +1,8 @@
 // Copyright 2026 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include <moonray/rendering/rt/gpu/metal/NativeMediaPolicy.h>
+
 #include "NativeScene.h"
 #include "NativeFilters.h"
 #include "NativeVdbVolume.h"
@@ -2668,7 +2670,7 @@ NativeScene::addAssignments(const FrameState& fs)
     NativeFilters compiler(*this);
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
-        if (layer.lookupVolumeShader(id)) {
+        if (rt::kNativeMediaQualified && layer.lookupVolumeShader(id)) {
             if (mVolumeAssignment >= 0) refuse("multiple volumes");
             mVolumeAssignment = id;
         }
@@ -2754,6 +2756,7 @@ NativeScene::addAssignments(const FrameState& fs)
                     mCurves.insert(mCurves.end(), {v.x, v.y, v.z});
                 }
             }
+            if (!rt::kNativeMediaQualified && layer.lookupVolumeShader(id)) refuse("volumes");
         }
         mAssignments.push_back(assignment);
     }
