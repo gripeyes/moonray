@@ -1517,12 +1517,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto corrected = mMaterials[source];
-        // The ISPC wrapper converts fractional presence to bool, even
-        // when grading is disabled. Preserve fallback for that mismatch.
-        if (corrected.flags & native::MATERIAL_PRESENCE) {
-            refuse("fractional presence through DwaColorCorrect");
-            return -1;
-        }
         if (corrected.backMaterial || corrected.layers >= 0 || corrected.irisCount ||
             corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
             (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
@@ -1575,12 +1569,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 refuse(type + " with layered or filmed child shading");
                 return -1;
             }
-            // Wrappers supply their own SSS trace set. Their ISPC presence resolver also
-            // converts the child's fractional presence to a boolean.
-            if (m.flags & (native::MATERIAL_WALK | native::MATERIAL_PRESENCE)) {
-                refuse(type + " with subsurface scattering or non-opaque presence");
-                return -1;
-            }
             MaterialReader(*this, child).requireOff("prevent_light_culling", "a selector child preventing light culling");
             return childIndex;
         };
@@ -1599,6 +1587,13 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (front < 0 || back < 0) return -1;
         const auto& a = mMaterials[front];
         const auto& b = mMaterials[back];
+        // Both children must resolve the same subsurface model. A fallback
+        // profile can require different coefficients from the chosen child.
+        if (((a.flags | b.flags) & native::MATERIAL_WALK) &&
+            (!(a.flags & b.flags & native::MATERIAL_WALK) || a.diffusion != b.diffusion)) {
+            refuse("two-sided scattering with different subsurface profiles");
+            return -1;
+        }
         // Scalar DWA uses either child's caustic opt-in for both sides, while ISPC uses the chosen child's.
         if ((a.flags ^ b.flags) & native::MATERIAL_NO_CAUSTICS) {
             refuse("DwaTwoSidedMaterial with mixed caustic settings");
@@ -1613,6 +1608,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         sided.frontMaterial = front + 1;
         sided.backMaterial = back + 1;
         sided.flags = native::MATERIAL_THIN;
+        sided.fiberRoughness = max(a.fiberRoughness, b.fiberRoughness);
         if (frontBeckmann != beckmann(b) ? read.get<rdl2::Int>("fallback_specular_model", 1) == 0 : frontBeckmann) {
             sided.flags |= native::MATERIAL_BECKMANN;
         }
@@ -1972,7 +1968,6 @@ NativeScene::addMaterial(const rdl2::Material* object)
                         m.flags |= native::MATERIAL_WALK_NORMAL_MAP;
                     }
                     read.requireOff("crease_attenuation", "crease attenuation");
-                    read.requireOff("sss_trace_set", "a trace set for subsurface scattering");
                 }
 
                 if (!black("diffuse_transmission_color") && !zero("diffuse_transmission")) {
@@ -2209,6 +2204,8 @@ NativeScene::addAssignments(const FrameState& fs)
     const rdl2::Layer& layer = *fs.mLayer;
     std::map<std::pair<const pbr::LightPtrList*, std::vector<uint32_t>>, native::Assignment> lists;
     std::map<std::pair<const pbr::LightFilterList*, const pbr::Light*>, uint32_t> chains;
+    std::map<const rdl2::TraceSet*, uint32_t> traceSets;
+    std::map<const rdl2::Material*, uint32_t> roots;
     NativeFilters compiler(*this);
     mFilters.assign(1, {});             // the first one is an empty chain
     for (int id = 0; id < layer.getAssignmentCount(); ++id) {
@@ -2252,7 +2249,32 @@ NativeScene::addAssignments(const FrameState& fs)
             assignment.material = -1;
         }
         if (part.first) {
-            assignment.material = addMaterial(layer.lookupMaterial(id));
+            const auto* root = layer.lookupMaterial(id);
+            assignment.material = addMaterial(root);
+            // Selection can alias a child material. Default SSS visibility
+            // still uses root identity, just as IntersectionFilters does.
+            assignment.root = roots.emplace(root, roots.size()).first->second;
+            if (root) {
+                const auto* object = MaterialReader(*this, root).get<rdl2::SceneObject*>("sss_trace_set", nullptr);
+                if (object) {
+                    const auto* set = object->asA<rdl2::TraceSet>();
+                    if (!set) {
+                        refuse("invalid subsurface trace set");
+                    } else {
+                        const auto entry = traceSets.emplace(set, mLightLists.size() + 1);
+                        assignment.traceSet = entry.first->second;
+                        if (entry.second) {
+                            const size_t start = mLightLists.size();
+                            mLightLists.resize(start + (layer.getAssignmentCount() + 31) / 32);
+                            for (int j = 0; j < layer.getAssignmentCount(); ++j) {
+                                const auto gp = layer.lookupGeomAndPart(j);
+                                if (gp.first && set->getAssignmentId(gp.first, gp.second) >= 0)
+                                    mLightLists[start + j / 32] |= 1u << (j % 32);
+                            }
+                        }
+                    }
+                }
+            }
             const auto* displacement = layer.lookupDisplacement(id);
             assignment.displacement.texture = -1;
             if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {

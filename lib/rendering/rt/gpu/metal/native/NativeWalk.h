@@ -95,6 +95,14 @@ inline float3 cosineAround(float3 n, float2 u)
     return basisAround(n).toGlobal(float3(p, sqrt(max(0.f, 1.f - dot(p, p)))));
 }
 
+inline bool walkMember(const device Frame& frame, uint receiver, int candidate)
+{
+    if (candidate < 0) return false;
+    const device Assignment& a = frame.assignments[receiver];
+    if (!a.traceSet) return a.root == frame.assignments[candidate].root;
+    return (frame.lightLists[a.traceSet - 1 + uint(candidate) / 32] & (1u << (uint(candidate) % 32))) != 0;
+}
+
 #include "NativeDiffusion.h"
 
 // Returns true when the path goes on, below the surface or from its way out
@@ -177,8 +185,7 @@ inline bool stepWalk(const device Frame& frame, const device Tile* tiles, const 
                 if (!findSurface(frame, tracer, records, kDiffuseRay, near, walk.footprint, 0.f,
                                  position, direction, max(distance, direct), hit)) break;
                 near = hit.distance + walk.epsilon;
-                const int found = hit.assignment >= 0 ? frame.assignments[hit.assignment].material : -1;
-                if (found != int(walk.material)) continue;
+                if (!walkMember(frame, path.shadowReceiver, hit.assignment)) continue;
                 if (overlaps) {
                     shell += hit.entering == entered ? 1 : -1;
                     if (hit.distance < distance) atDistance = shell;
