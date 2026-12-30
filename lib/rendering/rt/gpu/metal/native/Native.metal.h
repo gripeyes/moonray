@@ -46,6 +46,7 @@ struct Tracer
     typename Intersector::result_type
     trace(metal::raytracing::ray r, uint mask, bool any, thread PerRayData& prd) const
     {
+        prd.pointTime = time;
         Intersector query;
         query.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
         if (any) query.accept_any_intersection(true);
@@ -115,6 +116,20 @@ inline float3 analyticNormal(const device MetalGPUXform& inverse, float3 n)
                      float3(inverse.m[2][0], inverse.m[2][1], inverse.m[2][2]) * n.z);
 }
 
+// Match geom/prim/Util.cc computePrimitiveMotion. The CPU state output
+// uses the outer instance even when the primitive is nested.
+template <typename Found>
+inline float3 primitiveMotion(const device Frame& frame, thread const Found& found, float time,
+                              float3 position, float3 delta)
+{
+    if (found.instance_count <= 1) return delta;
+    const uint outer = found.user_instance_id[0];
+    const InstanceTransform start = instanceAt(frame, outer, time - .01f);
+    const InstanceTransform end = instanceAt(frame, outer, time + .01f);
+    return (transformPoint(end, position + .01f * delta) -
+            transformPoint(start, position - .01f * delta)) / .02f;
+}
+
 template <typename Found>
 inline bool describeAnalytic(const device Frame& frame, thread const Found& found, const device HitGroupData* records,
                              thread const PerRayData& prd, float time, float width, float spread,
@@ -148,6 +163,31 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         ds = box.mL2P.transformVector(p.x != 0.f ? float3(0, box.mHeight, 0) : float3(box.mLength, 0, 0));
         dt = box.mL2P.transformVector(p.z != 0.f ? float3(0, box.mHeight, 0) : float3(0, 0, box.mWidth));
     } else return false;
+    if (frame.motionOutput && frame.geometryMotion && !prd.closestShadow) {
+        float3 position, delta = 0.f;
+        if (record.mSurface == SURFACE_POINTS) {
+            // Points::postIntersect measures the center, using its first two
+            // keys even when more are present for curved motion.
+            const device auto& points = record.u.points;
+            const uint first = found.primitive_id * points.mMotionSamplesCount;
+            position = points.mPoints[first].xyz;
+            if (points.mMotionSamplesCount > 1) {
+                delta = points.mPoints[first + 1].xyz - position;
+                position += time * delta;
+            }
+        } else if (record.mSurface == SURFACE_SPHERE) {
+            position = record.u.sphere.mL2P.transformPoint(p);
+        } else {
+            // Undo the box callback's face projection before applying the
+            // primitive transform. Its UV order is yz, xz, xy respectively.
+            const device auto& box = record.u.box;
+            const float2 uv = hit.st - .5f;
+            const float3 q = p.x != 0.f ? float3(.5f * p.x, uv) :
+                             p.y != 0.f ? float3(uv.x, .5f * p.y, uv.y) : float3(uv, .5f * p.z);
+            position = box.mL2P.transformPoint(q * float3(box.mLength, box.mHeight, box.mWidth));
+        }
+        hit.motion = primitiveMotion(frame, found, time, position, delta);
+    }
     if (record.mIsNormalReversed) hit.ng = -hit.ng;
     hit.n = hit.ng;
     finishHit(frame, found, record, time, width, spread, direction, ds, dt, hit);
@@ -198,16 +238,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
                                            record.mMeshVertices[v]);
             }
         }
-        // Mesh::computeMotion uses only ray.instance0, even for nested instances.
-        if (found.instance_count > 1) {
-            const uint outer = found.user_instance_id[0];
-            const InstanceTransform start = instanceAt(frame, outer, time - .01f);
-            const InstanceTransform end = instanceAt(frame, outer, time + .01f);
-            hit.motion = (transformPoint(end, hit.position + .01f * delta) -
-                          transformPoint(start, hit.position - .01f * delta)) / .02f;
-        } else {
-            hit.motion = delta;
-        }
+        hit.motion = primitiveMotion(frame, found, time, hit.position, delta);
     }
     hit.ng = cross(ab, ac);
     hit.n = normalize(normals[0] * hit.weights.x + normals[1] * uv.x + normals[2] * uv.y);
@@ -300,13 +331,24 @@ inline float unshadowed(const device Frame& frame, const device Tile* tiles, con
                             kMetalShadowRayMask, true, prd).type == intersection_type::none ? 1.f : 0.f;
     }
     float passes = 1.f;
+    prd.closestShadow = true;
     for (uint i = 0; i <= frame.maxPresence; ++i) {
+        // Distances are measured from the original ray origin. Do not
+        // let a nearer hit in the previous segment mask the next one.
+        prd.hasCustomHit = false;
+        prd.ambiguousCustomHit = false;
         const auto found = tracer.trace(metal::raytracing::ray(origin, sample.direction, nearest, farthest),
                                         kMetalShadowRayMask, false, prd);
         if (found.type == intersection_type::none) return passes;
-        if (found.type != intersection_type::triangle || !found.instance_count) return 0.f;
+        if (!found.instance_count) return 0.f;
         Hit hit;
-        describe(frame, found, records, tracer.time, 0.f, 0.f, sample.direction, hit);
+        if ((kFeatures & FEATURE_ANALYTIC) && found.type == intersection_type::bounding_box) {
+            if (!describeAnalytic(frame, found, records, prd, tracer.time, 0.f, 0.f,
+                                  origin, sample.direction, hit)) return 0.f;
+        } else if (found.type == intersection_type::triangle) {
+            describe(frame, found, records, tracer.time, 0.f, 0.f, sample.direction, hit);
+            hit.position = origin + found.distance * sample.direction;
+        } else return 0.f;
         passes *= 1.f - presenceAt(frame, tiles, hit);
         if (passes < 1e-3f) return 0.f;
         nearest = hit.distance * (1.f + 1e-5f) + 1e-6f;

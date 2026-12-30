@@ -1698,8 +1698,8 @@ MetalGPUAccelerator::waitUntilReady() const
 }
 
 std::string
-MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes, bool presence,
-                                           bool motionOutput, bool& analytic) const
+MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
+                                           bool& pointMotion, bool& analytic) const
 {
     if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
@@ -1716,9 +1716,8 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes, bool
         for (const auto* custom : group->mCustomPrimitives) {
             if (custom->mVolume) return "volumes";
             if (!attributes.empty()) return "primitive attributes on analytic surfaces";
-            if (presence) return "presence shadows on analytic surfaces";
-            if (motionOutput && mHasMotionBlur) return "motion vectors on moving analytic surfaces";
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
+                pointMotion |= points->mMotionSamplesCount > 1;
                 if (points->mExplicitFrame) return "authored point coordinates or shading frame";
             } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
                 return "unsupported procedural primitive";

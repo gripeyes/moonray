@@ -229,11 +229,9 @@ public:
         mPoints(context) {}
 
     void getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const override;
-    void hasMotionBlur(uint32_t *flags) const override {
-        if (mMotionSamplesCount > 1) {
-            *flags |= GPU_MOTION_PRIMITIVES;
-        }
-    }
+    // getPrimitiveAabbs encloses all center keys. Unlike moving triangles
+    // this custom primitive needs only ray time, never a motion BLAS.
+    void hasMotionBlur(uint32_t*) const override {}
     int getFuncTableOffset() const override;
     void freeHostMemory() override;
 
