@@ -102,6 +102,8 @@ struct HitGroupData
             float mRayEpsilon;
             const float4 __gpu_device__* mControlPoints;
             const float2 __gpu_device__* mSpanSt;
+            unsigned mBasis;
+            unsigned mRound;
         } curve;
         struct {
             int mMotionSamplesCount;

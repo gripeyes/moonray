@@ -201,6 +201,7 @@ public:
     float mRayEpsilon = 0.f;
     unsigned int mSegmentsPerCurve;
     unsigned int mBasis;  // CURVE_BEZIER, CURVE_BSPLINE, CURVE_LINEAR
+    bool mRound;
 
     // Number of motion samples for motion blur.  1 = no motion blur.
     int mMotionSamplesCount;

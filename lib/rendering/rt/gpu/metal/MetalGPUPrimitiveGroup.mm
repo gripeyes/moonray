@@ -503,6 +503,8 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
             rec.mData.curve.mNumSpans = curve->mIndices.count();
             rec.mData.curve.mRayEpsilon = curve->mRayEpsilon;
             rec.mData.curve.mSpanSt = curve->mSpanSt.ptr();
+            rec.mData.curve.mBasis = curve->mBasis;
+            rec.mData.curve.mRound = curve->mRound;
             rec.mData.curve.mControlPoints = curve->mControlPoints.ptr();
             
             usedResources.push_back(curve->mIndices.deviceptr());

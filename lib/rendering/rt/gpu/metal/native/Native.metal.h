@@ -260,7 +260,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         prd.customDistance != found.distance || leaf >= frame.hitGroupCount) return false;
     const device auto& record = records[leaf];
     if ((kExtraFeatures & EXTRA_CURVES) && record.mSurface == SURFACE_CURVE)
-        return describeRoundLinear(frame, found, record, prd, time, width, spread, origin, direction, hit);
+        return describeCurve(frame, found, record, prd, time, width, spread, origin, direction, hit);
     const float3 p = prd.customNormal;
     float3 ds = 0.f, dt = 0.f;
     hit = {};

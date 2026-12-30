@@ -5,20 +5,22 @@
 
 // Included after the common hit and instance helpers in Native.metal.h.
 template <typename Found>
-inline bool describeRoundLinear(const device Frame& frame, thread const Found& found,
+inline bool describeCurve(const device Frame& frame, thread const Found& found,
                                 const device HitGroupData& record, thread const PerRayData& prd,
                                 float time, float width, float spread, float3 origin, float3 direction,
                                 thread Hit& hit)
 {
     const device auto& curve = record.u.curve;
     const uint index = curve.mIndices[found.primitive_id];
-    const float4 p0 = roundLinearControlPoint(curve, index, time);
-    const float4 p1 = roundLinearControlPoint(curve, index + 1, time);
+    float4 controls[4];
+    curveControlPoints(curve, index, time, controls);
     const float u = prd.customUV.x;
+    const float4 weights = curveWeights(curve.mBasis, u);
+    const float4 point = evaluateCurve(controls, weights);
     const float2 span = curve.mSpanSt[found.primitive_id];
 
-    // LineSegments::postIntersect supplies the ray-facing shading frame even
-    // for round geometry. Move the view vector through the same transposes.
+    // LineSegments uses a ray-facing frame even for round geometry.
+    // CubicSpline uses the geometric normal for round curves.
     float3 facing = -direction;
     for (uint level = 0; level + 1 < found.instance_count; ++level) {
         const InstanceTransform m = instanceAt(frame, found.user_instance_id[level], time);
@@ -28,10 +30,12 @@ inline bool describeRoundLinear(const device Frame& frame, thread const Found& f
                  facing.z * float3(rows[8], rows[9], rows[10]);
     }
     facing = normalize(facing);
-    float3 dpds = p1.xyz - p0.xyz;
-    float3 dpdt = cross(dpds, facing);
+    const bool roundCubic = curve.mRound && curve.mBasis != CURVE_LINEAR;
+    const float3 normalHint = roundCubic ? normalize(prd.customNormal) : facing;
+    float3 dpds = evaluateCurve(controls, curveDerivativeWeights(curve.mBasis, u)).xyz;
+    float3 dpdt = cross(dpds, normalHint);
     if (length_squared(dpdt) < FLOAT_EPSILON) {
-        const Basis frame = basisAround(facing);
+        const Basis frame = basisAround(normalHint);
         dpds = frame.x;
         dpdt = frame.y;
     }
@@ -41,16 +45,17 @@ inline bool describeRoundLinear(const device Frame& frame, thread const Found& f
     hit.time = time;
     hit.edgeDistance2 = kInfinity;
     hit.st = float2(span.x + u * span.y, 0.5f + 0.5f * prd.customUV.y);
-    hit.n = hit.ng = normalize(cross(dpdt, dpds));
-    hit.curveEpsilon = curve.mRayEpsilon > 0.f ? curve.mRayEpsilon : 1.5f * mix(p0.w, p1.w, u);
+    hit.n = hit.ng = roundCubic ? normalHint : normalize(cross(dpdt, dpds));
+    hit.curveEpsilon = curve.mRayEpsilon > 0.f ? curve.mRayEpsilon : 1.5f * point.w;
     if ((kFeatures & FEATURE_OUTPUTS) && frame.motionOutput && frame.geometryMotion && !prd.closestShadow) {
         float3 delta = 0.f;
         if (curve.mMotionSamplesCount > 1) {
-            const uint close = curve.mNumControlPoints + index;
-            delta = mix(curve.mControlPoints[close].xyz - curve.mControlPoints[index].xyz,
-                        curve.mControlPoints[close + 1].xyz - curve.mControlPoints[index + 1].xyz, u);
+            float4 openControls[4], closeControls[4];
+            curveControlPoints(curve, index, 0.f, openControls);
+            curveControlPoints(curve, index, 1.f, closeControls);
+            delta = evaluateCurve(closeControls, weights).xyz - evaluateCurve(openControls, weights).xyz;
         }
-        hit.motion = primitiveMotion(frame, found, time, mix(p0.xyz, p1.xyz, u), delta);
+        hit.motion = primitiveMotion(frame, found, time, point.xyz, delta);
     }
     finishHit(frame, found, record, time, width, spread, direction, dpds, dpdt, hit);
     hit.position = origin + found.distance * direction;

@@ -6,17 +6,12 @@
 // Included by MetalGPUPrograms.metal, after the common custom-hit callbacks.
 #include "../optix/EmbreeRoundlineIntersector.h"
 
-template <typename Curve>
-inline float4 roundLinearControlPoint(const device Curve& curve, uint index, float time)
-{
-    const float4 first = curve.mControlPoints[index];
-    if (curve.mMotionSamplesCount < 2) return first;
-    const float4 second = curve.mControlPoints[curve.mNumControlPoints + index];
-    return first * (1.f - time) + second * time;
-}
+#include "MetalGPUCurveBasis.h"
+#include "MetalGPUFlatCurves.h"
+#include "MetalGPURoundCubic.h"
 
 static BoundingBoxIntersectionResult
-intersectionRoundLinear(const device void* hgData, ray_data PerRayData& prd,
+intersectCustomCurve(const device void* hgData, ray_data PerRayData& prd,
                         uint prim, float3 origin, float3 direction, float tNear, float tFar,
                         array_ref<uint> instances)
 {
@@ -27,17 +22,38 @@ intersectionRoundLinear(const device void* hgData, ray_data PerRayData& prd,
     const device auto& curve = static_cast<const device HitGroupData*>(hgData)[leaf].u.curve;
     const uint control = curve.mIndices[prim];
     const float time = clamp(prd.pointTime, 0.f, 1.f);
-    const float4 v0 = roundLinearControlPoint(curve, control, time);
-    const float4 v1 = roundLinearControlPoint(curve, control + 1, time);
+    if (!curve.mRound) {
+        float4 points[4];
+        curveControlPoints(curve, control, time, points);
+        float2 uv;
+        const bool hit = curve.mBasis == CURVE_LINEAR
+            ? intersectFlatLinear(points[0], points[1], origin, direction, tNear, tFar, uv)
+            : intersectFlatCubic(points, curve.mBasis, curve.mSegmentsPerCurve,
+                                 origin, direction, tNear, tFar, uv);
+        if (!hit) return {false, true, 0.f};
+        const bool closest = prd.regular || prd.closestShadow;
+        if (closest) recordCustomHit(prd, tFar, prim, leaf, float3(0.f), uv);
+        return {true, closest, tFar};
+    }
+    roundline::EmbreeRayHit hit = {origin, direction, tNear, tFar, float3(0.f), 0.f, 0.f};
+    if (curve.mBasis != CURVE_LINEAR) {
+        float4 points[4];
+        curveControlPoints(curve, control, time, points);
+        if (!roundcubic::intersect(points, curve.mBasis, hit)) return {false, true, 0.f};
+        const bool closest = prd.regular || prd.closestShadow;
+        if (closest) recordCustomHit(prd, hit.tfar, prim, leaf, hit.Ng, float2(hit.u, hit.v));
+        return {true, closest, hit.tfar};
+    }
+    const float4 v0 = curveControlPoint(curve, control, time);
+    const float4 v1 = curveControlPoint(curve, control + 1, time);
     // Embree generates neighbor flags from consecutive primitive indices when
     // the geometry doesn't provide a flags buffer.
     const float4 missing(roundline::pos_inf);
     const float4 left = prim > 0 && curve.mIndices[prim - 1] + 1 == control
-                      ? roundLinearControlPoint(curve, control - 1, time) : missing;
+                      ? curveControlPoint(curve, control - 1, time) : missing;
     const float4 right = prim + 1 < curve.mNumSpans && curve.mIndices[prim + 1] == control + 1
-                       ? roundLinearControlPoint(curve, control + 2, time) : missing;
+                       ? curveControlPoint(curve, control + 2, time) : missing;
 
-    roundline::EmbreeRayHit hit = {origin, direction, tNear, tFar, float3(0.f), 0.f, 0.f};
     const roundline::RoundLinearCurveEpilog epilog(&hit);
     roundline::RoundLinearCurveIntersector intersector;
     if (!intersector.intersect(true, hit, v0, v1, left, right, epilog)) return {false, true, 0.f};
@@ -56,7 +72,7 @@ __intersection__roundLinear##suffix(const device void* records [[buffer(0)]],   
                                     float tNear [[min_distance]], float tFar [[max_distance]],          \
                                     array_ref<uint> instances [[user_instance_id]])                     \
 {                                                                                                      \
-    return intersectionRoundLinear(records, prd, primitive, origin, direction, tNear, tFar, instances); \
+    return intersectCustomCurve(records, prd, primitive, origin, direction, tNear, tFar, instances); \
 }
 
 ROUND_LINEAR_INTERSECTION(, )

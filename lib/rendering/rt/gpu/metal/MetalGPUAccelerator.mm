@@ -87,14 +87,14 @@ public:
         const auto* primitive = geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&curves);
         MNRY_ASSERT_REQUIRE(primitive && primitive->getType() == geom::internal::Primitive::CURVES);
         const auto& segments = *static_cast<const geom::internal::Curves*>(primitive);
-        if (curves.getCurvesType() != geom::Curves::Type::LINEAR ||
-            curves.getCurvesSubType() != geom::Curves::SubType::ROUND ||
-            segments.getMotionSamplesCount() > 2) {
+        const bool round = curves.getCurvesSubType() == geom::Curves::SubType::ROUND;
+        const bool flat = curves.getCurvesSubType() == geom::Curves::SubType::RAY_FACING;
+        if ((!round && !flat) || segments.getMotionSamplesCount() > 2) {
             mFailed = true;
-            mWhyFailed = "Metal supports round linear curves with up to two motion keys. Rendering other curves on CPU.";
+            mWhyFailed = "Metal supports flat and round curves with up to two motion keys. Rendering other curves on CPU.";
             return;
         }
-        createCurves(segments, curves.getCurvesType(), curves.getTessellationRate());
+        createCurves(segments, curves.getCurvesType(), curves.getTessellationRate(), round);
     }
 
     virtual void visitPoints(geom::Points& p) override
@@ -266,7 +266,7 @@ private:
 
     void createCurves(const geom::internal::Curves& geomCurves,
                       const geom::Curves::Type curvesType,
-                      const int tessellationRate);
+                      const int tessellationRate, bool round);
 
     void createRoundCurves(const geom::internal::Curves& geomCurves,
                            const geom::Curves::Type curvesType,
@@ -362,7 +362,8 @@ MetalGPUBVHBuilder::createBox(const geom::internal::Box& geomBox)
 void
 MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
                             const geom::Curves::Type curvesType,
-                            const int tessellationRate)
+                            const int tessellationRate,
+                            const bool round)
 {
     geom::internal::Curves::Spans spans;
     geomCurves.getTessellatedSpans(spans);
@@ -397,6 +398,7 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
         return;
     }
 
+    gpuCurve->mRound = round;
     gpuCurve->mMotionSamplesCount = geomCurves.getMotionSamplesCount();
     gpuCurve->mHostIndices.resize(spans.mSpanCount);
     gpuCurve->mNumControlPoints = spans.mVertexCount;
@@ -426,7 +428,11 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
         gpuCurve->mHostIndices[i] = indices[i * 3];
         assignmentIds[i] = geomCurves.getIntersectionAssignmentId(i);
         const unsigned chain = indices[i * 3 + 1], span = indices[i * 3 + 2];
-        const float spanRange = 1.f / (geomCurves.getCurvesVertexCount()[chain] - 1);
+        const int vertices = geomCurves.getCurvesVertexCount()[chain];
+        int spanCount = vertices - 1;
+        if (curvesType == geom::Curves::Type::BEZIER) spanCount = (vertices - 1) / 3;
+        if (curvesType == geom::Curves::Type::BSPLINE) spanCount = vertices - 3;
+        const float spanRange = 1.f / spanCount;
         spanSt[i] = {span * spanRange, spanRange};
     }
 
@@ -466,7 +472,7 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mControlPoints.deviceptr() setLabel:@"GPUCurve: Control Points Buf"];
 
-    gpuCurve->mSegmentsPerCurve = tessellationRate;  // for bezier and bspline, embree default
+    gpuCurve->mSegmentsPerCurve = std::clamp(tessellationRate, 1, 16); // Embree ribbon tessellation range
 }
 
 void
