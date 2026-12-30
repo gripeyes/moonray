@@ -30,7 +30,7 @@ constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
 constant bool kIridescence = kFeatures & FEATURE_IRIDESCENCE;
 constant bool kMapRamp = kFeatures & FEATURE_MAP_RAMP;
-constant bool kToon = (kExtraFeatures & (1u << 11)) != 0;
+constant bool kToon = (kExtraFeatures & EXTRA_TOON) != 0;
 
 // ---- images
 
