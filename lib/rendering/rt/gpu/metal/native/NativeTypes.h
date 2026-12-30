@@ -500,6 +500,7 @@ struct Layer
 
 struct Frame
 {
+    uint walkEntry; // append entry frame and primitive coordinates to spatial walks
     // Camera. The direction is through + right * px + up * py
     NativeVec3 eye;       float lensRadius;
     NativeVec3 through;   float focusDistance;
@@ -636,6 +637,15 @@ struct Walk
     NativeVec3 interiorColor;
     NativeVec3 fiber;
     float density;
+};
+
+// Appended only for scenes combining collision P with surface attributes.
+// Keep the interpolants, never pointers into transient intersection storage.
+struct WalkEntry
+{
+    NativeVec3 ng, dpds, dpdt, wo, weights;
+    uint mesh, corner, overrideCount;
+    uint overrides[16];
 };
 
 struct Pixel
