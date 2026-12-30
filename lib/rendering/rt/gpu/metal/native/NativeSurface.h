@@ -292,6 +292,7 @@ struct Hit
     float3 position, ng, n, dpds, dpdt, wo, motion;
     float2 st, footprint;
     float distance;
+    float time;
     float shadowEpsilon;
     uint overrides[MLI_MAX_LEVELS_COUNT];
     uint overrideCount;
@@ -327,7 +328,13 @@ inline float3 readPrimvar(const device Frame& frame, thread const Hit& hit, uint
         const device float* attribute = frame.attributes + mesh.firstAttribute + offset +
                                         (hit.corner - mesh.firstCorner) * stride;
         for (uint c = 0; c < channels; ++c) {
-            const float3 at(attribute[c], attribute[c + stride], attribute[c + 2 * stride]);
+            float3 at(attribute[c], attribute[c + stride], attribute[c + 2 * stride]);
+            if (mesh.attributeStep) {
+                const device float* end = attribute + mesh.attributeStep;
+                const float3 close(end[c], end[c + stride], end[c + 2 * stride]);
+                // Equal values include the missing-attribute infinity sentinel.
+                at = select(mix(at, close, hit.time), at, at == close);
+            }
             result[c] = at.x == at.y && at.y == at.z ? at.x : dot(at, hit.weights);
         }
     }

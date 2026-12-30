@@ -2838,7 +2838,10 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     mcrt_common::forEachTLS([&](mcrt_common::ThreadLocalState* tls) { states.push_back(tls); });
     std::atomic<uint32_t> nextRun{0};
     std::atomic<bool> stopped{false};
-    std::atomic<bool> animatedAttributes{false};
+    std::atomic<bool> discreteMotion{false};
+    std::vector<std::atomic<bool>> animated(meshes.size());
+    std::vector<float> lastValues(std::any_of(meshes.begin(), meshes.end(), [](const auto& mesh) { return mesh.mKeyStride != 0; })
+                                      ? meshes.size() * floats : 0);
     std::vector<std::atomic<bool>> varies(meshes.size());
     std::vector<float> firstValues(meshes.size() * floats);
     for (size_t i = 0; i < meshes.size(); ++i) {
@@ -2886,6 +2889,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     // What the first corner of each mesh says
     if (floats) {
         for (size_t i = 0; i < meshes.size(); ++i) {
+            animated[i] = false;
             varies[i] = meshes[i].mOldStride != 0;
             if (meshes[i].mOldCorners) continue;
             for (uint32_t t = 0; t < meshes[i].mTriangles && meshes[i].mUserData; ++t) {
@@ -2895,6 +2899,13 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                         readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &firstValues[i * floats + offsets[k]]);
                     }
                 });
+                if (meshes[i].mKeyStride) {
+                    visit(states[0], meshes[i], t, 0, [&](const shading::Intersection& isect, const Vec3f&) {
+                        for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
+                            readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &lastValues[i * floats + offsets[k]]);
+                        }
+                    }, true);
+                }
                 break;
             }
         }
@@ -2926,11 +2937,19 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
                             float open[3];
                             readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, open);
                             if (memcmp(open, values.data() + offsets[k], attributeChannels(mAttributeKeys[k]) * sizeof(float))) {
-                                animatedAttributes.store(true, std::memory_order_relaxed);
+                                if (int(offsets[k]) == mFrame.cryptomatteAttribute ||
+                                    shading::AttributeKey(mAttributeKeys[k]).getType() == rdl2::TYPE_INT) {
+                                    discreteMotion.store(true, std::memory_order_relaxed);
+                                }
+                                animated[r.mesh].store(true, std::memory_order_relaxed);
                             }
                         }
                     }
                     if (!floats || varies[r.mesh].load(std::memory_order_relaxed)) return;
+                    if (mesh.mKeyStride && memcmp(values.data(), &lastValues[r.mesh * floats], floats * sizeof(float))) {
+                        varies[r.mesh].store(true, std::memory_order_relaxed);
+                        return;
+                    }
                     for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
                         readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, &values[offsets[k]]);
                     }
@@ -2942,8 +2961,8 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         }
     })) return false;
 
-    if (animatedAttributes) {
-        refuse("time-varying primvars on deforming geometry");
+    if (discreteMotion) {
+        refuse("time-varying integer attributes or Cryptomatte IDs");
         return false;
     }
     if (!floats) return true;
@@ -2952,7 +2971,9 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         native::Mesh& mesh = mMeshes[meshes[i].mRecord];
         mesh.firstAttribute = uint32_t(size);
         mesh.attributeStride = varies[i] ? floats : 0;
-        size += varies[i] ? 3ull * meshes[i].mTriangles * floats : floats;
+        const size_t keySize = varies[i] ? 3ull * meshes[i].mTriangles * floats : floats;
+        mesh.attributeStep = animated[i] ? uint32_t(keySize) : 0;
+        size += keySize * (animated[i] ? 2 : 1);
     }
     if (size > ~0u) {
         refuse("render outputs of too many different values");
@@ -2961,7 +2982,11 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     mAttributes.resize(size);
     for (size_t i = 0; i < meshes.size(); ++i) {
         if (!varies[i]) {
-            std::copy_n(&firstValues[i * floats], floats, &mAttributes[mMeshes[meshes[i].mRecord].firstAttribute]);
+            const auto& mesh = mMeshes[meshes[i].mRecord];
+            std::copy_n(&firstValues[i * floats], floats, &mAttributes[mesh.firstAttribute]);
+            if (mesh.attributeStep) {
+                std::copy_n(&lastValues[i * floats], floats, &mAttributes[mesh.firstAttribute + mesh.attributeStep]);
+            }
         } else if (meshes[i].mOldCorners) {
             std::copy_n(meshes[i].mOldAttributes, 3ull * meshes[i].mTriangles * floats,
                         &mAttributes[mMeshes[meshes[i].mRecord].firstAttribute]);
@@ -2974,11 +2999,14 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
         for (uint32_t t = r.first; t < r.last; ++t) {
             for (int c = 0; c < 3; ++c, out += floats) {
                 if (mesh.mAssignments[t] < 0) continue;
-                visit(tls, mesh, t, c, [&](const shading::Intersection& isect, const Vec3f&) {
-                    for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
-                        readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, out + offsets[k]);
-                    }
-                });
+                const uint32_t step = mMeshes[mesh.mRecord].attributeStep;
+                for (int key = 0; key <= int(step != 0); ++key) {
+                    visit(tls, mesh, t, c, [&](const shading::Intersection& isect, const Vec3f&) {
+                        for (size_t k = 0; k < mAttributeKeys.size(); ++k) {
+                            readAttribute(mAttributeKeys[k], mAttributeMissing[k], isect, out + key * step + offsets[k]);
+                        }
+                    }, key != 0);
+                }
             }
         }
     });

@@ -207,6 +207,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const uint first = 3 * found.primitive_id;
     const device auto* index = record.mMeshIndices + first;
     const float2 uv = found.triangle_barycentric_coord;
+    hit.time = time;
     hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
     hit.mesh = leaf;
     hit.corner = mesh.firstCorner + first;
