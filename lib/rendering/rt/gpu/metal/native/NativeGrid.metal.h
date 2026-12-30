@@ -33,14 +33,8 @@ inline float sparseInterpolate(float3 v, float t, bool quadratic)
     return t * (t * (.5f * (v.x + v.z) - v.y) + .5f * (v.z - v.x)) + v.y;
 }
 
-inline float sparseSample(const device float* grid, float3 p, uint mode)
+inline float sparseIndexSample(const device float* grid, float3 index, uint mode)
 {
-    float3 index = rowsTimes(grid, p, 1.f);
-    if (grid[12] != 0.f) {
-        index.xy *= grid[12] / (grid[13] * index.z + 1.f);
-        index.z *= grid[14];
-        index += float3(grid[15], grid[16], grid[17]);
-    }
     if (!all(isfinite(index)) || any(abs(index) >= 2147483648.f)) return grid[18];
     if (mode == 0) return sparseVoxel(grid, int3(round(index)));
     const bool quadratic = mode == 2;
@@ -59,6 +53,17 @@ inline float sparseSample(const device float* grid, float3 p, uint mode)
         x[i] = sparseInterpolate(y, t.y, quadratic);
     }
     return sparseInterpolate(x, t.x, quadratic);
+}
+
+inline float sparseSample(const device float* grid, float3 p, uint mode)
+{
+    float3 index = rowsTimes(grid, p, 1.f);
+    if (grid[12] != 0.f) {
+        index.xy *= grid[12] / (grid[13] * index.z + 1.f);
+        index.z *= grid[14];
+        index += float3(grid[15], grid[16], grid[17]);
+    }
+    return sparseIndexSample(grid, index, mode);
 }
 
 // FloatRampControl uses the left knot's interpolation mode. Its final

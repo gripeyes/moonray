@@ -921,6 +921,7 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
 #include "NativeWalk.h"
 #include "NativeOutputCryptomatte.metal.h"
 #include "NativeOutputDeep.metal.h"
+#include "NativeMedia.h"
 
 namespace moonray {
 namespace native {
@@ -946,6 +947,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     const bool camera = depths.x == 0;
     const uint nonMirror = depths.y + depths.z;
     const uint mask = rayMask(path.flags);
+    const bool useMedia = kMedia && !(path.flags & PATH_IGNORE_MEDIA);
 
     Hit hit;
     AutobumpInstance bump;
@@ -1014,6 +1016,22 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
+        float3 segmentT = 1.f;
+        if (useMedia && frame.mediumCount && !(path.flags & PATH_ONLY_LIGHTS)) {
+            float begin = path.tMin, end = found ? hit.distance : farthest;
+            Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
+                             mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
+            bool scattered = (path.flags & PATH_VOLUME) != 0;
+            if (kMediaOverlap) {
+                radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
+                    begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
+            } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end)) {
+                radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0], indirectOrigin,
+                    direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
+            }
+            if (scattered) path.flags |= PATH_VOLUME;
+        }
+
         // Lights on the way. MoonRay lets them overlap without hiding each other.
         const float limit = found && !legacyBounce ? hit.distance : kInfinity;
         const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
@@ -1063,6 +1081,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                 path.flags |= PATH_ALPHA;
             }
             const float3 direct = throughput * s.radiance * weight;
+            if (useMedia) shadow *= camera ? segmentT : shadowMedium(frame, origin, s, path.tMin,
+                Random{path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
+                       mixBits(which + depths.x * 1024u + 0xc004u)}, depths.x);
             const float3 value = clampSample(frame, nonMirror, direct * shadow);
             radiance += value;
             if (kLightPaths && path.lightPath) {
@@ -1076,7 +1097,13 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const uint attempts = max(1u, (frame.lightSamples + frame.splits - 1) / frame.splits);
             addVisibility(frame, layers, frame.visibilityMask, 0.f, float(attempts * frame.lightCount));
         }
+        if (useMedia && camera && (!assignment || assignment->material < 0) && !(path.flags & PATH_ALPHA)) {
+            const float alpha = (1.f - (segmentT.x + segmentT.y + segmentT.z) / 3.f) / frame.splits;
+            pixel.sum[3] += alpha;
+            if ((path.sample / frame.splits) & 1) pixel.odd[3] += alpha;
+        }
         if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
+        if (useMedia) throughput *= segmentT;
         if (kLobeLightSets) inheritLobeLightSet(path);
 
         const device Material& assigned = frame.materials[assignment->material];
@@ -1210,6 +1237,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
         if (visibility) addVisibility(frame, layers, visibility, arrives * filterVisibility, 0.f);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
+        if (useMedia) value *= shadowMedium(frame, hit.position, s, shadowNear, random, depths.x + 1u);
         radiance += value;
         addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, beforeShadow, lightPdf, linked);
     }
@@ -1221,6 +1249,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float3 beforeShadow = value;
             const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, shadowNear, hit.assignment, light);
             if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
+            if (useMedia) value *= shadowMedium(frame, hit.position, kept, shadowNear, random, depths.x + 1u);
             radiance += value;
             addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction,
                             value, beforeShadow, kept.pdf * choice, linked);
@@ -1234,7 +1263,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     if (surface.scatter.pick > 0.f && pick.x < surface.scatter.pick) {
         const uint child = materialAt(frame, assignment->material, hit.entering);
         const device Material& material = frame.materials[child];
-        const Medium medium = makeMedium(frame, material, surface.scatter.color, surface.scatter.distance);
+        const WalkMedium medium = makeMedium(frame, material, surface.scatter.color, surface.scatter.distance);
         const float epsilon = kLegacyWalk && (material.flags & MATERIAL_LEGACY_WALK) ? min(nearest, 1e-5f)
             : min(nearest, max(min(1e-3f, .0001f / maxOf(medium.sigma)), 1e-6f * maxOf(abs(hit.position))));
         throughput *= surface.scatter.weight / (surface.scatter.pick * material.walkExitFlux);
@@ -1375,7 +1404,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.lightChoice = choice;
     path.lightNormal = packedLightN;
     path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
-    path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
+    path.flags = (path.flags & (PATH_ALPHA | PATH_VOLUME | PATH_IGNORE_MEDIA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
                  (lobe.transmits() ? PATH_TRANSMITTED : 0u) |
                  (kind == 1 ? PATH_FROM_DIFFUSE : kind == 2 ? PATH_FROM_GLOSSY : PATH_FROM_MIRROR);
     path.distance += hit.distance;

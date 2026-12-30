@@ -172,6 +172,10 @@ enum Features
 
 enum ExtraFeatures : uint
 {
+    EXTRA_MEDIA = 1u << 0,
+    EXTRA_VDB_MEDIUM = 1u << 2,
+    EXTRA_MEDIA_OVERLAP = 1u << 3,
+    EXTRA_CONVEX_MEDIA = 1u << 4,
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
     EXTRA_OUTPUT_PREVIEW = 1u << 27,
@@ -566,6 +570,21 @@ struct Layer
     uint pad1;
 };
 
+enum { kMaxNativeMedia = 4 };
+
+struct Medium
+{
+    float toLocal[12];
+    NativeVec3 halfSize, extinction, albedo, emission;
+    float g;
+    uint visibility, assignment;
+    int grid, temperatureGrid, extinctionGrid;
+    uint gridInterpolation;
+    NativeVec3 gridCenter;
+    float step, shadowStep;
+    uint planeOffset, planeCount;
+};
+
 struct Frame
 {
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
@@ -629,6 +648,7 @@ struct Frame
     uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
     uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
     uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
+    uint mediumCount, volumeSamples, volumeOverlapMax;
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
@@ -649,6 +669,8 @@ struct Frame
     NATIVE_PTR(PhysicalLayers) physicalLayers;
     NATIVE_PTR(ColorCorrection) corrections;
     NATIVE_PTR(Adjustment) adjustments;
+    NATIVE_PTR(Medium) media;
+    NATIVE_PTR(float) volumeGrids;
 };
 
 // What one dispatch renders
@@ -696,7 +718,9 @@ enum PathFlags
     PATH_WALKING        = 1 << 6,   // below the surface
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
+    PATH_VOLUME         = 1 << 9,   // direct volume scattering depth consumed
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
+    PATH_IGNORE_MEDIA   = 1 << 11,  // replay hard surfaces without media
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
 

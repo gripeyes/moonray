@@ -11,6 +11,7 @@
 #include <map>
 
 namespace moonray {
+namespace geom { namespace internal { class VdbVolume; } }
 namespace rt {
 
 class MetalGPUPrimitiveGroup
@@ -43,7 +44,7 @@ public:
     // build() may be called multiple times if there is instancing as the MetalGPUInstances
     // need to build their primitive groups but the group may be shared across multiple
     // MetalGPUInstances.  We only want to actually build once, so we need a flag.
-    bool mHasVdb = false;
+    std::vector<const geom::internal::VdbVolume*> mVdbVolumes;
     bool mIsBuilt;
 
     // The baseID to use for assigning unique user IDs to the acceleration structs.

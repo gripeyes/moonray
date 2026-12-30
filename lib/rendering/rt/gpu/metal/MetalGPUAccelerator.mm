@@ -1,11 +1,15 @@
 // Copyright 2023-2024 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include "NativeMediaPolicy.h"
+
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include "NativeConvexVolume.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
+#include <cmath>
 #include <unordered_map>
 
 #include <moonray/rendering/geom/PolygonMesh.h>
@@ -30,6 +34,7 @@
 #include <moonray/rendering/geom/prim/Sphere.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 #include <moonray/rendering/rt/AcceleratorUtils.h>
+#include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
 #include <scene_rdl2/render/util/BitUtils.h>
 #include <scene_rdl2/render/util/GetEnv.h>
 
@@ -231,10 +236,9 @@ public:
         const auto pVolume = static_cast<geom::internal::VdbVolume*>(pImpl);
 
         if (!pVolume->isEmpty()) {
-            mParentGroup->mHasVdb = true;
-            // Volumes are only visible for regular rays intersected in Scene::intersectVolumes()
-            // so we don't need to consider them because that calls scalar Embree intersect()
-            // which isn't vectorized.
+            // Native Metal reads the density tree. Regular Metal rays still
+            // leave volumes to Embree's separate volume traversal.
+            mParentGroup->mVdbVolumes.push_back(pVolume);
         }
     }
 
@@ -1448,20 +1452,27 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
     // Each group reached by traversal must have complete Embree hit metadata.
-    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group) {
+    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group, bool allowNativeVolume) {
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
         };
-        if (group->mHasVdb || !group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        if (!allowNativeVolume && !group->mVdbVolumes.empty()) return false;
         for (const auto* prim : group->mCustomPrimitives) {
+            // Native Metal handles root volume boxes with a separate slab test.
+            if (allowNativeVolume && prim->mVolume && dynamic_cast<const MetalGPUBox*>(prim)) continue;
             if (!supportsRegularSurface(prim) ||
                 !(dynamic_cast<const MetalGPUPoints*>(prim) ||
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
                   dynamic_cast<const MetalGPUBox*>(prim))) return false;
         }
-        for (const auto* meshes : {&group->mTriMeshes, &group->mTriMeshesMB}) {
-            if (!std::all_of(meshes->begin(), meshes->end(), supportsRegularSurface)) return false;
+        for (const auto* mesh : group->mTriMeshes) {
+            if (allowNativeVolume && mesh->mVolume &&
+                !(mesh->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE)) continue;
+            if (!supportsRegularSurface(mesh)) return false;
         }
+        if (!std::all_of(group->mTriMeshesMB.begin(), group->mTriMeshesMB.end(),
+                         supportsRegularSurface)) return false;
         for (const auto* inst : group->mInstances) {
             if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
             // Matrix interpolation cannot reproduce MoonRay's quaternion
@@ -1480,9 +1491,9 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         }
         return true;
     };
-    mSupportsRegular = warningMsgs.empty() && supportsRegularGroup(mRootGroup);
+    bool supportedSharedGroups = warningMsgs.empty();
     for (const auto& entry : mSharedGroups) {
-        mSupportsRegular = mSupportsRegular && supportsRegularGroup(entry.second);
+        supportedSharedGroups = supportedSharedGroups && supportsRegularGroup(entry.second, false);
     }
     std::unordered_map<const MetalGPUPrimitiveGroup*, unsigned int> groupDepths;
     const auto instanceDepth = [&](const auto& recurse, const MetalGPUPrimitiveGroup* group) -> unsigned int {
@@ -1497,7 +1508,10 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         groupDepths[group] = depth;
         return depth;
     };
-    mSupportsRegular = mSupportsRegular && instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    const bool supportedGroups = supportedSharedGroups &&
+        instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    mSupportsRegular = supportedGroups && supportsRegularGroup(mRootGroup, false);
+    mSupportsNative = mSupportsRegular || (supportedGroups && supportsRegularGroup(mRootGroup, kNativeMediaQualified));
     if (!mSupportsRegular) {
         scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry and instance metadata.");
     }
@@ -1512,7 +1526,7 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         group->hasMotionBlur(&mHasMotionBlur);
     }
 
-    if (mSupportsRegular) {
+    if (mSupportsNative) {
         mInstanceByUserID.resize(baseID);
         const auto mapInstances = [&](const MetalGPUPrimitiveGroup* group) {
             auto out = mInstanceByUserID.begin() + group->mFirstSceneInstanceID;
@@ -1702,9 +1716,10 @@ MetalGPUAccelerator::waitUntilReady() const
 
 std::string
 MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
-                                           bool& pointMotion, bool& analytic) const
+                                       bool& pointMotion, bool& analytic,
+                                       std::vector<NativeVolumeBox>& boxes) const
 {
-    if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
+    if (!mSupportsNative) return "geometry the GPU cannot trace for the camera";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
     for (int index : attributes) {
         const shading::AttributeKey key(index);
@@ -1717,7 +1732,37 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
     const auto check = [&](const MetalGPUPrimitiveGroup* group) -> std::string {
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
-            if (custom->mVolume) return "volumes";
+            if (custom->mVolume) {
+                if (!kNativeMediaQualified) return "volumes";
+                const auto* box = dynamic_cast<const MetalGPUBox*>(custom);
+                if (!box || group != mRootGroup) return "unsupported volume geometry";
+                if (boxes.size() == native::kMaxNativeMedia) return "too many homogeneous volumes";
+                if ((box->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE) || box->mAssignmentIds.count() != 1) {
+                    return "a volume box with a surface assignment";
+                }
+                if (box->mShadowLinkLights.count() || box->mShadowLinkReceivers.count()) {
+                    return "volume shadow linking";
+                }
+                NativeVolumeBox input = {};
+                input.assignment = box->mAssignmentIds.cpu_ptr()[0];
+                input.visibility = box->mVisibility >> scene_rdl2::rdl2::sNumVisibilityTypes;
+                input.halfSize[0] = box->mLength * 0.5f;
+                input.halfSize[1] = box->mHeight * 0.5f;
+                input.halfSize[2] = box->mWidth * 0.5f;
+                for (float halfSize : input.halfSize) {
+                    if (!std::isfinite(halfSize) || halfSize <= 0.f) return "degenerate volume box extents";
+                }
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        const float value = box->mP2L.m[r][c];
+                        if (!std::isfinite(value)) return "a nonfinite volume box transform";
+                        input.toLocal[4 * r + c] = value;
+                    }
+                }
+                boxes.push_back(input);
+                analytic = true;
+                continue;
+            }
             if (!attributes.empty()) return "primitive attributes on analytic surfaces";
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
                 pointMotion |= points->mMotionSamplesCount > 1;
@@ -1727,7 +1772,29 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
             }
             analytic = true;
         }
-        if (group->mHasVdb) return "volumes";
+        if (kNativeMediaQualified) {
+            for (const auto* mesh : group->mTriMeshes) {
+                if (!mesh->mVolume) continue;
+                if (group != mRootGroup) return "a volume mesh instance";
+                if (boxes.size() == native::kMaxNativeMedia) return "too many homogeneous volumes";
+                NativeVolumeBox input = {};
+                if (const char* reason = packNativeConvexVolume(*mesh, input)) return reason;
+                boxes.push_back(std::move(input));
+            }
+        }
+        if (!kNativeMediaQualified && !group->mVdbVolumes.empty()) return "volumes";
+        for (const auto* vdb : group->mVdbVolumes) {
+            if (group != mRootGroup) return "a VDB instance";
+            if (!mRootGroup->mTopLevelIAS) return "a VDB without native surface geometry";
+            if (!boxes.empty()) return "multiple volumes";
+            const int assignment = vdb->getIntersectionAssignmentId(0);
+            if (!vdb->getShadowLinkings().empty()) return "volume shadow linking";
+            NativeVolumeBox input = {};
+            input.assignment = assignment;
+            input.visibility = vdb->getRdlGeometry()->getVisibilityMask();
+            input.vdb = vdb;
+            boxes.push_back(input);
+        }
         for (const auto* instance : group->mInstances) {
             const auto* attrs = instance->mInstance->getAttributes();
             if (attrs && !attrs->containsOnly(accepted)) {
@@ -1754,6 +1821,7 @@ MetalGPUAccelerator::getNativeMeshes() const
         for (size_t i = 0; i < fixed + group->mTriMeshesMB.size(); ++i) {
             const uint32_t record = group->mAccelStructBaseID + i;
             const MetalGPUTriMesh& mesh = *(i < fixed ? group->mTriMeshes[i] : group->mTriMeshesMB[i - fixed]);
+            if (kNativeMediaQualified && mesh.mVolume) continue;
             meshes.push_back({record, uint32_t(mesh.mIndices.count() / 3), &records[record].mData,
                               mesh.mAssignmentIds.cpu_ptr(), mesh.mIndices.cpu_ptr(),
                               reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr()), mesh.mStructure});
