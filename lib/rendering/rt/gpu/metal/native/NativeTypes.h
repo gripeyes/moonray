@@ -173,7 +173,8 @@ enum Features
 enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
-    EXTRA_PORTAL_LIGHT = 1u << 21
+    EXTRA_PORTAL_LIGHT = 1u << 21,
+    EXTRA_MESH_LIGHT_TREE = 1u << 22
 };
 
 enum MaterialFlags
@@ -397,7 +398,8 @@ enum LightFlags
     LIGHT_PRESENCE_SHADOWS = 1 << 9,
     LIGHT_MOVING = 1 << 10,
     LIGHT_TERMINATOR = 1 << 11,
-    LIGHT_PORTAL = 1 << 12
+    LIGHT_PORTAL = 1 << 12,
+    LIGHT_MESH_TREE = 1 << 13
 };
 
 struct Light

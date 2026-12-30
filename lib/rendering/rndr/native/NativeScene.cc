@@ -3,6 +3,7 @@
 
 #include "NativeScene.h"
 #include "NativePortals.h"
+#include "NativeMeshLights.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -2505,28 +2506,16 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
         if (type == "MeshLight") {
             std::vector<Vec3f> vertices;
             const auto& mesh = static_cast<const pbr::MeshLight&>(light);
-            if (!mesh.getEmitterTriangles(vertices, 128) || light.getDistribution() || light.getIesData()) {
-                refuse("deforming, mapped, empty or large mesh emitter");
-                return;
+            const bool mapped = light.getDistribution() || light.getIesData();
+            const bool small = !mapped && mesh.getEmitterTriangles(vertices, 128);
+            if (!small) {
+                refuse("deforming, mapped, empty or large mesh emitter"); // Phase 1 gate.
+                vertices.clear();
+                if (mapped || !mesh.getEmitterTriangles(vertices, kNativeMeshTriangleLimit)) return;
             }
             l.type = native::LIGHT_MESH;
-            l.meshStart = uint32_t(mCurves.size());
-            // The final column is a cumulative area. Rescale the draw inside
-            // the selected interval, leaving two uniform triangle variates.
-            for (size_t i = 0; i < vertices.size(); i += 3) {
-                const Vec3f a = vertices[i], u = vertices[i + 1] - a, v = vertices[i + 2] - a;
-                const float area = .5f * length(cross(u, v));
-                if (area == 0.f) continue;
-                if (!std::isfinite(area) || !(l.area + area > l.area)) {
-                    refuse("mesh emitter has unrepresentable area intervals");
-                    return;
-                }
-                l.area += area;
-                mCurves.insert(mCurves.end(), {a.x,a.y,a.z, u.x,u.y,u.z, v.x,v.y,v.z, l.area});
-                ++l.meshCount;
-            }
-            if (!l.meshCount || !std::isfinite(l.area)) {
-                refuse("mesh emitter without finite area");
+            if (const char* problem = packNativeMeshEmitter(vertices, !small, l, mCurves)) {
+                refuse(problem);
                 return;
             }
         } else if (type == "RectLight" || type == "PortalLight") {
@@ -3344,8 +3333,10 @@ NativeScene::extraFeatures() const
     uint32_t extra = 0;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
-    for (const auto& light : mLights)
+    for (const auto& light : mLights) {
         if (light.flags & native::LIGHT_PORTAL) extra |= native::EXTRA_PORTAL_LIGHT;
+        if (light.flags & native::LIGHT_MESH_TREE) extra |= native::EXTRA_MESH_LIGHT_TREE;
+    }
     return extra;
 }
 
