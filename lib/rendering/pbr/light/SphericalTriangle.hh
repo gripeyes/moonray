@@ -9,19 +9,32 @@
 #define ST_VEC3 Vec3f
 #define ST_MAKE Vec3f_ctor
 #else
+#ifndef __METAL_VERSION__
 #include <algorithm>
 #include <cmath>
+#endif
 namespace moonray {
 namespace pbr {
+#ifdef __METAL_VERSION__
+#define ST_VEC3 float3
+#define ST_MAKE float3
+#else
 #define ST_VEC3 scene_rdl2::math::Vec3f
 #define ST_MAKE scene_rdl2::math::Vec3f
+#endif
+#endif
+
+#ifdef __METAL_VERSION__
+#define ST_REF thread
+#else
+#define ST_REF
 #endif
 
 // Beyond four edge lengths solid angle and area sampling are nearly the same.
 static inline bool
-sphericalTriangleNear(const ST_VEC3& a, const ST_VEC3& b, const ST_VEC3& c)
+sphericalTriangleNear(ST_REF const ST_VEC3& a, ST_REF const ST_VEC3& b, ST_REF const ST_VEC3& c)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::max;
 #endif
     const ST_VEC3 ab = b - a;
@@ -33,9 +46,9 @@ sphericalTriangleNear(const ST_VEC3& a, const ST_VEC3& b, const ST_VEC3& c)
 // Solid angle of a triangle with corners relative to the shading point (Van
 // Oosterom and Strackee 1983).
 static inline float
-sphericalTriangleAngle(const ST_VEC3& a, const ST_VEC3& b, const ST_VEC3& c)
+sphericalTriangleAngle(ST_REF const ST_VEC3& a, ST_REF const ST_VEC3& b, ST_REF const ST_VEC3& c)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::atan2;
 #endif
@@ -48,10 +61,10 @@ sphericalTriangleAngle(const ST_VEC3& a, const ST_VEC3& b, const ST_VEC3& c)
 
 // Barycentric weights of b and c for the point drawn on the triangle.
 static inline void
-sphericalTriangleSample(const ST_VEC3& a, const ST_VEC3& b, const ST_VEC3& c, float solidAngle,
-                        float u, float v, float& wb, float& wc)
+sphericalTriangleSample(ST_REF const ST_VEC3& a, ST_REF const ST_VEC3& b, ST_REF const ST_VEC3& c, float solidAngle,
+                        float u, float v, ST_REF float& wb, ST_REF float& wc)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::cos;
     using std::max;
@@ -112,6 +125,7 @@ sphericalTriangleSample(const ST_VEC3& a, const ST_VEC3& b, const ST_VEC3& c, fl
 
 #undef ST_VEC3
 #undef ST_MAKE
+#undef ST_REF
 
 #ifndef ISPC
 } // namespace pbr

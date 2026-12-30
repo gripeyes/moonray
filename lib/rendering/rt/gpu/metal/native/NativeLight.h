@@ -8,6 +8,7 @@
 #include "../../../../pbr/light/AreaShaping.hh"
 #include "../../../../pbr/light/IesLookup.hh"
 #include "../../../../pbr/light/SphericalDisk.hh"
+#include "../../../../pbr/light/SphericalTriangle.hh"
 #include "../../../../pbr/light/SphericalRectangle.hh"
 
 namespace moonray {
@@ -213,6 +214,82 @@ inline float closeLightPdf(const device Light& light, float3 toLight, float3 n,
 }
 
 // The unshadowed light arriving at p from direction, if the ray meets the light
+// The same triangle density is used for light draws and BSDF hits.
+// The CPU's Arvo map switches to area sampling for small solid angles.
+inline float meshAngle(float3 a, float3 u, float3 v)
+{
+    if (!pbr::sphericalTriangleNear(a, a + u, a + v)) return 0.f;
+    const float omega = pbr::sphericalTriangleAngle(a, a + u, a + v);
+    return omega > .001f && omega < 6.2f ? omega : 0.f;
+}
+
+inline float3 meshVector(const device float* data)
+{
+    return float3(data[0], data[1], data[2]);
+}
+
+inline LightSample meshEmission(const device Light& light, const device float* table, uint index,
+                                float3 direction, float distance, float3 normal, float omega)
+{
+    const float cosine = -dot(normalize(normal), direction);
+    if (!(cosine >= 1.e-5f && distance > kLightEpsilon)) return {};
+    const device float* row = table + 10 * index;
+    const float area = .5f * length(normal);
+    const float prob = (row[9] - (index ? row[-1] : 0.f)) / light.area;
+    const float pdf = omega > 0.f ? prob / omega : prob * distance * distance / (area * cosine);
+    return {direction, distance, float3(light.radiance), pdf};
+}
+
+inline LightSample sampleMesh(const device Frame& frame, const device Light& light, float3 p, float2 random)
+{
+    const device float* table = frame.curves + light.meshStart;
+    const float pick = random.x * light.area;
+    uint left = 0, right = light.meshCount - 1;
+    while (left < right) {
+        const uint mid = (left + right) >> 1;
+        if (pick < table[mid * 10 + 9]) right = mid;
+        else left = mid + 1;
+    }
+    const device float* row = table + left * 10;
+    const float prior = left ? row[-1] : 0.f;
+    const float t = saturate((pick - prior) / (row[9] - prior));
+    const float3 a = meshVector(row) - p, u = meshVector(row + 3), v = meshVector(row + 6);
+    const float omega = meshAngle(a, u, v);
+    float b, c;
+    if (omega > 0.f) {
+        pbr::sphericalTriangleSample(a, a + u, a + v, omega, t, random.y, b, c);
+    } else {
+        const float r = sqrt(t);
+        b = r * (1.f - random.y);
+        c = r * random.y;
+    }
+    const float3 segment = a + b * u + c * v;
+    const float d = length(segment);
+    if (!(d > kLightEpsilon)) return {};
+    return meshEmission(light, table, left, segment / d, d, cross(u, v), omega);
+}
+
+inline LightSample hitMesh(const device Frame& frame, const device Light& light, float3 p, float3 wi, float limit)
+{
+    const device float* table = frame.curves + light.meshStart;
+    LightSample best = {};
+    for (uint i = 0; i < light.meshCount; ++i) {
+        const device float* row = table + i * 10;
+        const float3 a = meshVector(row) - p, u = meshVector(row + 3), v = meshVector(row + 6);
+        const float3 normal = cross(u, v);
+        const float det = dot(normal, wi);
+        if (det == 0.f) continue;
+        const float t = dot(normal, a) / det;
+        if (!(t > kLightEpsilon && t < limit)) continue;
+        const float3 q = cross(a, wi);
+        const float b = dot(q, v) / det, c = -dot(q, u) / det;
+        if (b < 0.f || c < 0.f || b + c > 1.f) continue;
+        best = meshEmission(light, table, i, wi, t, normal, meshAngle(a, u, v));
+        limit = t;
+    }
+    return best;
+}
+
 inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
                               float3 p, float3 direction, float limit, bool camera, float3 n,
                               float drawnPdf = -1.f)
@@ -226,6 +303,9 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
                                 dot(direction, y), -dot(direction, z));
     }
     switch (light.type) {
+    case LIGHT_MESH:
+        if (kFeatures & FEATURE_MESH_LIGHT) return hitMesh(frame, light, p, direction, limit);
+        return {};
     case LIGHT_RECT:
     case LIGHT_DISK:
     case LIGHT_SPOT: {
@@ -364,6 +444,9 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
     float3 direction;
     float limit = kInfinity;
     switch (light.type) {
+    case LIGHT_MESH:
+        if (kFeatures & FEATURE_MESH_LIGHT) return sampleMesh(frame, light, p, u);
+        return {};
     case LIGHT_RECT:
     case LIGHT_DISK:
     case LIGHT_SPOT: {

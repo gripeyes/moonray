@@ -20,6 +20,7 @@
 #include <moonray/rendering/pbr/integrator/PathIntegrator.h>
 #include <moonray/rendering/pbr/integrator/WalkMedium.h>
 #include <moonray/rendering/pbr/light/Light.h>
+#include <moonray/rendering/pbr/light/MeshLight.h>
 #include <moonray/rendering/pbr/light/SpotLight.h>
 #include <moonray/rendering/pbr/lightfilter/LightFilter.h>
 #include <moonray/rendering/pbr/sampler/PixelFilter.h>
@@ -2247,7 +2248,34 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
         l.x = toNative(x);
         l.y = toNative(-y);
         l.z = toNative(-z);
-        if (type == "RectLight") {
+        if (type == "MeshLight") {
+            std::vector<Vec3f> vertices;
+            const auto& mesh = static_cast<const pbr::MeshLight&>(light);
+            if (!mesh.getEmitterTriangles(vertices, 128) || light.getDistribution() || light.getIesData()) {
+                refuse("deforming, mapped, empty or large mesh emitter");
+                return;
+            }
+            l.type = native::LIGHT_MESH;
+            l.meshStart = uint32_t(mCurves.size());
+            // The final column is a cumulative area. Rescale the draw inside
+            // the selected interval, leaving two uniform triangle variates.
+            for (size_t i = 0; i < vertices.size(); i += 3) {
+                const Vec3f a = vertices[i], u = vertices[i + 1] - a, v = vertices[i + 2] - a;
+                const float area = .5f * length(cross(u, v));
+                if (area == 0.f) continue;
+                if (!std::isfinite(area) || !(l.area + area > l.area)) {
+                    refuse("mesh emitter has unrepresentable area intervals");
+                    return;
+                }
+                l.area += area;
+                mCurves.insert(mCurves.end(), {a.x,a.y,a.z, u.x,u.y,u.z, v.x,v.y,v.z, l.area});
+                ++l.meshCount;
+            }
+            if (!l.meshCount || !std::isfinite(l.area)) {
+                refuse("mesh emitter without finite area");
+                return;
+            }
+        } else if (type == "RectLight") {
             l.type = native::LIGHT_RECT;
             l.halfWidth = .5f * read.get<rdl2::Float>("width", 1.f) * sx;
             l.halfHeight = .5f * read.get<rdl2::Float>("height", 1.f) * sy;
@@ -3066,6 +3094,7 @@ NativeScene::features() const
     }
     if (mFilters.size() > 1) features |= native::FEATURE_LIGHT_EXTRAS;
     for (const native::Light& light : mLights) {
+        if (light.type == native::LIGHT_MESH) features |= native::FEATURE_MESH_LIGHT;
         if (light.ies || light.type == native::LIGHT_SPOT || light.type == native::LIGHT_CYLINDER ||
             (light.flags & (native::LIGHT_SHAPED | native::LIGHT_MOVING | native::LIGHT_SPREAD))) features |= native::FEATURE_LIGHT_EXTRAS;
     }
