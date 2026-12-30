@@ -131,8 +131,8 @@ struct NativeRenderer::Impl
     Buffer mFrame, mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions,
            mLights, mLightLists, mMedia, mVolumeGrids,
         mDistributions, mInstances, mLayers, mTables, mTileTable, mFilters, mCurves,
-        mPhysicalLayers, mCorrections, mAdjustments;
-    Buffer mPaths, mWalks, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
+        mPhysicalLayers, mCorrections, mAdjustments, mToonData, mGlitterData;
+    Buffer mPaths, mWalks, mSignedRays, mLive[2], mCounts, mArguments, mPixels, mLayerValues, mPixelList;
     uint32_t mPixelCapacity = 0, mLayerFloats = 0;
     std::map<std::string, LoadedTile> mTiles;
     std::vector<Held<id<MTLTexture>>> mLightTextures;
@@ -608,7 +608,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
 {
     // Moving things and materials leaves the meshes alone
     if (mGeneration && mGeneration == accelerator.getGeneration() && mBakedAttributes == mScene.mAttributeKeys &&
-        mBakedMissing == mScene.mAttributeMissing) {
+        mBakedMissing == mScene.mAttributeMissing && mScene.mGlitterData.empty()) {
         return true;
     }
     mGeneration = 0;
@@ -678,7 +678,7 @@ NativeRenderer::Impl::bindScene(id<MTLComputeCommandEncoder> encoder) const
     [encoder setBuffer:mTileTable offset:0 atIndex:4];
     const id<MTLResource> resources[] = {
         mMeshes, mCorners, mAttributes, mAssignments, mMaterials, mTextures, mMapInstructions, mLights, mLightLists,
-        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers, mCorrections, mAdjustments, mMedia, mVolumeGrids
+        mDistributions, mInstances, mLayers, mTables, mFilters, mCurves, mPhysicalLayers, mCorrections, mAdjustments, mMedia, mVolumeGrids, mToonData, mGlitterData
     };
     [encoder useResources:resources count:std::size(resources) usage:MTLResourceUsageRead];
     std::vector<id<MTLResource>> tiles;
@@ -773,6 +773,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
             !m.upload(m.mLightLists, m.mScene.mLightLists) || !m.upload(m.mLayers, m.mScene.mLayers) ||
             !m.upload(m.mFilters, m.mScene.mFilters) || !m.upload(m.mCurves, m.mScene.mCurves) ||
             !m.upload(m.mAdjustments, m.mScene.mAdjustments) ||
+            !m.upload(m.mToonData, m.mScene.mToonData) ||
+            !m.upload(m.mGlitterData, m.mScene.mGlitterData) ||
             !m.upload(m.mCorrections, m.mScene.mCorrections) ||
             !m.upload(m.mPhysicalLayers, m.mScene.mPhysicalLayers)) return false;
 
@@ -783,6 +785,9 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         frame.attributes = [m.mAttributes.get() gpuAddress];
         frame.assignments = [m.mAssignments.get() gpuAddress];
         frame.materials = [m.mMaterials.get() gpuAddress];
+        frame.toonData = [m.mToonData.get() gpuAddress];
+        frame.glitterData = [m.mGlitterData.get() gpuAddress];
+        frame.toonCount = m.mScene.mToonData.size();
         frame.textures = [m.mTextures.get() gpuAddress];
         frame.mapInstructions = [m.mMapInstructions.get() gpuAddress];
         frame.lights = [m.mLights.get() gpuAddress];
@@ -809,6 +814,8 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mPaths, paths * sizeof(native::Path));
         const size_t walkBytes = sizeof(native::Walk) + (frame.walkEntry ? sizeof(native::WalkEntry) : 0);
         allocate(m.mWalks, m.mScene.mWalkWaves ? paths * walkBytes : sizeof(native::Walk));
+        const bool signedRays = m.mScene.extraFeatures() & native::EXTRA_GLITTER;
+        allocate(m.mSignedRays, (signedRays ? paths : 1) * sizeof(native::SignedRayDifferentials));
         allocate(m.mLive[0], paths * sizeof(uint32_t));
         allocate(m.mLive[1], paths * sizeof(uint32_t));
         allocate(m.mCounts, 4 * sizeof(uint32_t));
@@ -816,7 +823,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         allocate(m.mPixels, pixels * sizeof(native::Pixel));
         allocate(m.mPixelList, pixels * 2 * sizeof(uint32_t));
         allocate(m.mLayerValues, std::max<size_t>(pixels * frame.layerFloats, 4) * sizeof(float));
-        for (const Buffer* b : { &m.mPaths, &m.mWalks, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
+        for (const Buffer* b : { &m.mPaths, &m.mWalks, &m.mSignedRays, &m.mLive[0], &m.mLive[1], &m.mCounts, &m.mArguments, &m.mPixels,
                                  &m.mPixelList, &m.mLayerValues }) {
             if (!b->get()) return m.fail("not enough GPU memory");
         }
@@ -921,6 +928,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                         [encoder setBuffer:m.mLayerValues offset:0 atIndex:11];
                         [encoder setBuffer:m.mPixelList offset:0 atIndex:12];
                         [encoder setBuffer:m.mWalks offset:0 atIndex:13];
+                        [encoder setBuffer:m.mSignedRays offset:0 atIndex:14];
                         [encoder dispatchThreadgroupsWithIndirectBuffer:m.mArguments
                                                    indirectBufferOffset:0
                                                   threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];

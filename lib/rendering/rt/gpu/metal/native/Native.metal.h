@@ -19,6 +19,8 @@
 namespace moonray {
 namespace native {
 
+#include "NativeUsdNormal.h"
+
 // Ray masks of MoonRay
 constant uint kCameraRay = 1u << 0;
 constant uint kDiffuseRay = 1u << 2;
@@ -27,7 +29,7 @@ constant uint kMirrorRay = 1u << 6;
 
 inline GraphContext graphContext(thread const Hit& hit)
 {
-    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit};
+    return {hit.st, hit.footprint, hit.position, hit.n, hit.ng, hit.dpds, hit.dpdt, hit.wo, &hit, hit.signedDx, hit.signedDy};
 }
 
 struct AutobumpInstance
@@ -191,7 +193,7 @@ inline void finishHit(const device Frame& frame, thread const Found& found, cons
         hit.position = transformPoint(m, hit.position);
         hit.ng = transformNormal(m, hit.ng);
         hit.n = normalize(transformNormal(m, hit.n));
-        if (kFeatures & FEATURE_CURVATURE) {
+        if (kGlitter || (kFeatures & FEATURE_CURVATURE)) {
             hit.dnds = transformNormal(m, hit.dnds);
             hit.dndt = transformNormal(m, hit.dndt);
         }
@@ -280,7 +282,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
         hit.ng = analyticNormal(sphere.mP2L, p);
         ds = sphere.mL2P.transformVector(float3(-p.y, p.x, 0.f) * sphere.mPhiMax);
         dt = sphere.mL2P.transformVector(float3(p.z * normalize(p.xy), -r * sin(theta)) * span);
-        if (kFeatures & FEATURE_CURVATURE) {
+        if (kGlitter || (kFeatures & FEATURE_CURVATURE)) {
             hit.dnds = ds / r;
             hit.dndt = dt / r;
         }
@@ -342,6 +344,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     hit.weights = float3(1.f - uv.x - uv.y, uv.x, uv.y);
     hit.mesh = leaf;
     hit.corner = mesh.firstCorner + first;
+    hit.polygon = true;
 
     const float3 a = meshVertex(record, index[0], time);
     const float3 ab = meshVertex(record, index[1], time) - a, ac = meshVertex(record, index[2], time) - a;
@@ -358,6 +361,10 @@ inline void describe(const device Frame& frame, thread const Found& found, const
         }
     }
     const float2 sa = st[0], sb = st[1] - sa, sc = st[2] - sa;
+    if (kGlitter && frame.glitterRefP >= 0) {
+        hit.stEdge1 = sb;
+        hit.stEdge2 = sc;
+    }
 
     hit.position = a + uv.x * ab + uv.y * ac;
     hit.edgeDistance2 = kInfinity;
@@ -399,7 +406,7 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float area = sb.x * sc.y - sb.y * sc.x;
     float3 dpds = abs(area) > 1e-20f ? (ab * sc.y - ac * sb.y) / area : float3(0.f);
     float3 dpdt = abs(area) > 1e-20f ? (ac * sb.x - ab * sc.x) / area : float3(0.f);
-    if (kFeatures & FEATURE_CURVATURE) {
+    if (kGlitter || (kFeatures & FEATURE_CURVATURE)) {
         const float3 a = normals[1] - normals[0], b = normals[2] - normals[0];
         hit.dnds = abs(area) > 1e-20f ? (a * sc.y - b * sb.y) / area : float3(0.f);
         hit.dndt = abs(area) > 1e-20f ? (b * sb.x - a * sc.x) / area : float3(0.f);
@@ -444,6 +451,9 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
     const uint root = frame.assignments[hit.assignment].material;
     const device Material& material = frame.materials[materialAt(frame, root, hit.entering)];
     if (!kSurfaceExtras || !(material.flags & MATERIAL_PRESENCE)) return 1.f;
+    if (kUsdMappedParameters && material.usdMappedOpacityThreshold) {
+        return usdMappedPresence(frame, tiles, material, graphContext(hit));
+    }
     float presence = saturate(average(evaluate(frame, tiles, material.presence, graphContext(hit))));
     if (kAdjust && material.adjustment) {
         const device Adjustment& a = frame.adjustments[material.adjustment - 1];
@@ -456,9 +466,10 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
 // The normal of the surface with its normal map, or the smooth one.
 // The length tells how much the image pyramid averaged away.
 inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, const device Slot& slot,
-                        thread const Hit& hit, float3 ng, float3 wo, thread float& mapLength, bool unbent = false)
+                        thread const Hit& hit, float3 ng, float3 wo, float dial, thread float& mapLength, bool unbent = false)
 {
     mapLength = 1.f;
+    if (kMappedNormalDials && dial == 0.f) return hit.n;
     if (!(dot(hit.dpds, hit.dpds) > 0.f)) return hit.n;
     const device Texture& texture = frame.textures[slot.texture];
     float3 map = sampleTexture(frame, tiles, slot.texture, hit.st, hit.footprint);
@@ -475,7 +486,7 @@ inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, con
     if (!(map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f)) return hit.n;
     const float3 tangent = normalize(x);
     const float3 mapped = normalize(map.x * tangent + map.y * hit.side * cross(hit.n, tangent) + map.z * hit.n);
-    const float3 bump = normalize(mix(hit.n, mapped, slot.value.x));
+    const float3 bump = normalize(mix(hit.n, mapped, dial));
     return unbent ? bump : adaptNormal(bump, ng, wo);
 }
 
@@ -728,7 +739,7 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
         const float3 wi = sampleLobe(frame, surface, lobe, rng.pair(), trapped, f, pdf);
         if (!(dot(wi, wi) > .5f) || !lobe.matchesSide(dot(wi, surface.ng) <= 0.f)) continue;
         if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
-            value += lobeAlbedo(lobe, surface.wo);
+            value += coatedGlass(lobe) ? coatedGlassAlbedo(surface, lobe) : lobeAlbedo(lobe, surface.wo);
             continue;
         }
         if (!trapped && !lobe.hairSpecular()) f = evalLobe(frame, surface, lobe, wi, pdf);
@@ -776,9 +787,9 @@ inline float2 screenPoint(const device Frame& frame, float3 p, float t)
 
 inline float3 subsurfaceColor(const device Material& material, thread const Scatter& scatter);
 
-// RayDifferential::scaleDifferentials and transfer, followed by
-// Intersection's projected two-by-two solve. Camera rays share a lens sample.
-inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
+// RayDifferential::scaleDifferentials. Camera rays share a lens sample.
+inline void primaryDifferential(const device Frame& frame, thread const Hit& hit, float time, bool vertical,
+                                thread float3& delta, thread float3& aux)
 {
     float3 step = vertical ? float3(frame.up) : float3(frame.right);
     if (frame.animatedProjection)
@@ -789,9 +800,38 @@ inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float 
         forward = cameraRender(frame, cameraRotate(frame, float3(0,0,-1), time));
     }
     const float3 d = -hit.wo;
-    float3 delta = 0.f, aux = d;
+    delta = 0.f;
+    aux = d;
     if (frame.orthographic) delta = frame.primaryDifferential * step;
     else aux = normalize(mix(d, normalize(d + dot(d, forward) * step), frame.primaryDifferential));
+}
+
+#include "NativeSignedDifferentials.h"
+
+inline DifferentialHit transferPathDifferentials(const device Frame& frame, thread Hit& hit,
+                                                 const device SignedRayDifferentials& signedRay,
+                                                 bool camera, float time)
+{
+    SignedRayDifferentials ray;
+    if (camera) {
+        float3 px, py, dx, dy;
+        primaryDifferential(frame, hit, time, false, px, dx);
+        primaryDifferential(frame, hit, time, true, py, dy);
+        ray = {px, py, dx, dy, 1};
+    } else {
+        ray = signedRay;
+    }
+    const DifferentialHit result = transferDifferentials(hit, ray, frame.differentialScale);
+    hit.signedDx = result.stx;
+    hit.signedDy = result.sty;
+    return result;
+}
+
+inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
+{
+    float3 delta, aux;
+    primaryDifferential(frame, hit, time, vertical, delta, aux);
+    const float3 d = -hit.wo;
     const float denom = dot(hit.ng, aux);
     if (denom == 0.f) return 0.f;
     const float3 r = delta - d * hit.distance;
@@ -933,7 +973,7 @@ inline float3 subsurfaceColor(const device Material& material, thread const Scat
 template <typename Trace>
 inline bool stepPath(const device Frame& frame, const device Tile* tiles, const device HitGroupData* records,
                      thread const Trace& tracer, device Path& path, device Walk* walk, device Pixel& pixel,
-                     device float* layers, uint2 coordinates)
+                     device SignedRayDifferentials* signedRay, device float* layers, uint2 coordinates)
 {
     if (kWalk && (path.flags & PATH_WALKING)) return stepWalk(frame, tiles, records, tracer, path, *walk, coordinates);
 
@@ -948,6 +988,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
     Hit hit;
     hit.curveEpsilon = 0.f;
+    DifferentialHit differential{};
     AutobumpInstance bump;
     Surface surface;
     surface.shadowFix = frame.shadowFix;
@@ -991,6 +1032,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
         bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
                                  indirectOrigin, direction, farthest, hit, &bump);
+        if (kGlitter && found) differential = transferPathDifferentials(frame, hit, *signedRay, camera, path.time);
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
         for (uint i = 0; found && frame.maxPresence; ++i) {
@@ -1004,6 +1046,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             found = i < frame.maxPresence && next < farthest &&
                     findSurface(frame, tracer, records, mask, next, path.width, path.spread,
                                 indirectOrigin, direction, farthest, hit, &bump);
+            if (kGlitter && found) differential = transferPathDifferentials(frame, hit, *signedRay, camera, path.time);
         }
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
@@ -1112,19 +1155,29 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         surface.normalLength = 1.f;
         float unused;
         const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
+        const GraphContext ctx = graphContext(hit);
+        const bool mappedNormal = material.mappedNormalDials & MATERIAL_NORMAL_MAP;
+        surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, mappedNormal,
+                                             material.normal.value.x);
         if (material.flags & MATERIAL_NORMAL_MAP) {
-            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength,
-                                  facets);
+            const float dial = normalBlendDial(mappedNormal, surface.inputNormalDial);
+            surface.n = kUsdConstantNormal && material.normal.texture == -1
+                ? usdConstantNormal(hit, material.normal.value)
+                : mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, dial, surface.normalLength, facets);
         }
         if (material.flags & MATERIAL_COAT_NORMAL) {
-            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused, facets);
+            const float dial = mappedNormalBlend(frame, tiles, material.coatNormal, material.coatNormalDial, ctx,
+                                                  material.mappedNormalDials & MATERIAL_COAT_NORMAL);
+            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, dial, unused, facets);
         }
         if (material.flags & MATERIAL_FUZZ_NORMAL) {
-            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, unused);
+            const float dial = mappedNormalBlend(frame, tiles, material.fuzzNormal, material.fuzzNormalDial, ctx,
+                                                  material.mappedNormalDials & MATERIAL_FUZZ_NORMAL);
+            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, dial, unused);
         }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
+        buildSurface(surface, frame, tiles, material, ctx, hit.n, hit.side, hit.entering, path.minRoughness,
                      onlyDiffuse, walks, flags);
 
         if (camera) {
@@ -1288,6 +1341,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         } else path.direction = -cosineAround(hit.n, entrySample);
         path.throughput = throughput;
         if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_BELOW);
+        if (kGlitter) signedRay->valid = 0;
         path.flags = (path.flags & ~uint(PATH_WALK_ENTERED)) | PATH_WALKING |
                      (hit.entering ? PATH_WALK_ENTERED : 0u);
         path.distance += hit.distance;
@@ -1353,7 +1407,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     if (!(dot(next, next) > .5f) || !lobe.matchesSide(dot(next, hit.ng) <= 0.f)) return false;
     if ((kGlass && lobe.kind == LOBE_CLEAR) || (kPigment && lobe.kind == LOBE_POLISHED_MIRROR)) {
         // No other lobe or light sample can find this direction
-        throughput *= lobeAlbedo(lobe, surface.wo) / lobe.pick;
+        throughput *= (coatedGlass(lobe) ? coatedGlassAlbedo(surface, lobe) : lobeAlbedo(lobe, surface.wo)) / lobe.pick;
         pdf = 1e18f;
     } else {
         if (kLobeLightSets && linked) {
@@ -1413,6 +1467,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         throughput /= keep;
     }
 
+    if (kGlitter) scatterDifferentials(frame, hit, lobe, next, differential, *signedRay);
     path.origin = hit.position;
     path.direction = next;
     path.throughput = throughput;
@@ -1563,6 +1618,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
                  device float* layers [[buffer(11)]],                                                   \
                  const device uint2* pixelList [[buffer(12)]],                                          \
                  device moonray::native::Walk* walks [[buffer(13)]],                                    \
+                 device moonray::native::SignedRayDifferentials* signedRays [[buffer(14)]],              \
                  uint index [[thread_position_in_grid]])                                                \
 {                                                                                                       \
     using namespace moonray::native;                                                                    \
@@ -1577,7 +1633,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
     const uint stride = sizeof(Walk) + (kSpatialGraph && frame.walkEntry ? sizeof(WalkEntry) : 0);      \
     device uchar* base = reinterpret_cast<device uchar*>(walks);                                        \
     device Walk* walk = reinterpret_cast<device Walk*>(base + slot * stride);                           \
-    if (stepPath(frame, tiles, records, tracer, path, walk, pixel,                              \
+    if (stepPath(frame, tiles, records, tracer, path, walk, pixel, kGlitter ? signedRays + slot : nullptr, \
                  layers + path.pixel * frame.layerFloats,                                               \
                  uint2(packed & 0xffffu, packed >> 16))) {                                              \
         nextLive[atomic_fetch_add_explicit(counts + filling, 1, memory_order_relaxed)] = slot;          \

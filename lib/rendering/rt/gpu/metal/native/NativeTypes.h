@@ -70,7 +70,8 @@ enum MapOperation : uint
     MAP_TRIPLANAR,
     MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ, MAP_MULTI_CHANNEL,
     MAP_HAIR_LENGTH = 160, MAP_HAIR_COLUMN, MAP_HAIR_GRADE, MAP_HAIR_CLAMP,
-    MAP_HAIR_LAYER_RADIUS, MAP_HAIR_LAYER_WEIGHT
+    MAP_HAIR_LAYER_RADIUS, MAP_HAIR_LAYER_WEIGHT,
+    MAP_TOON_FEATURE = 192, MAP_TOON_COLOR
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -183,7 +184,13 @@ enum ExtraFeatures : uint
     EXTRA_CURVES = 1u << 6,
     EXTRA_HAIR_DIFFUSE = 1u << 7,
     EXTRA_HAIR_CORRECTION = 1u << 8,
-    EXTRA_HAIR_LAYER = 1u << 9
+    EXTRA_HAIR_LAYER = 1u << 9,
+    EXTRA_GLITTER = 1u << 10, // Also gates ToonMap signed differentials.
+    EXTRA_TOON = 1u << 11,
+    EXTRA_COATED_GLASS = 1u << 12,
+    EXTRA_USD_MAPPED_PARAMETERS = 1u << 13,
+    EXTRA_USD_CONSTANT_NORMAL = 1u << 14,
+    EXTRA_MAPPED_NORMAL_DIALS = 1u << 15
 };
 
 enum MaterialFlags
@@ -253,6 +260,15 @@ enum FabricFlags
     FABRIC_INDEPENDENT_WEFT = 1 << 2
 };
 
+struct ToonData
+{
+    uint rampOffset, rampCount, version;
+    uint extendRamp;
+    Slot inputScale, terminatorShift, flatness, falloff;
+};
+
+#include "NativeGlitterData.h"
+
 #include "NativeHairFields.h"
 
 enum HairModel { HAIR_NONE, HAIR_DIFFUSE, HAIR_REFLECTION };
@@ -264,6 +280,8 @@ struct Material
     float hairIor;
     uint hairFresnel;
     HairScatteringSlots hairScattering;
+    uint glitterIndex; // one-based, zero without glitter
+    uint toonIndex; // one-based, zero for conventional diffuse
     uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
@@ -307,6 +325,9 @@ struct Material
     uint flags;
     float abbeNumber;           // primary-ray dispersion, zero disables
     float glassIor;             // for refraction
+    Slot usdIor;                // shared index on a mapped USD Preview surface
+    Slot usdOpacityThreshold;   // authored USD Preview cutout, evaluated before clamping opacity
+    uint usdMappedOpacityThreshold;
     Slot walkColor, walkDensity, fiberDirection;
     float fiberRoughness, fiberExtinction;
     float walkAnisotropy;
@@ -318,7 +339,9 @@ struct Material
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
-    float normalVarianceDial;   // normal strength squared, times the AA dial
+    Slot inputNormalDial, coatNormalDial, fuzzNormalDial;
+    uint mappedNormalDials;     // corresponding MATERIAL_*_NORMAL bits
+    float normalVarianceDial;   // AA dial, premultiplied by constant normal strength squared
     int normalVarianceMoments;  // remaining slope moments, -1 for a direct covariance
     int metalFilm;              // bare optical conductor, -1 is artist reflectivity
     int conductorFilm;          // filmed conductor table or thickness series in Frame::curves
@@ -500,6 +523,7 @@ struct Corner
 
 struct Mesh
 {
+    uint glitterObjectTransform; // one-based offset to render-to-object rows in attributes
     uint bumpStart;            // one-based offset to pre-displacement P,N pairs
     uint bumpStep;             // floats to next shutter key
     uint bumpReference;        // reference mesh vertices live in prototype space
@@ -587,6 +611,10 @@ struct Medium
 
 struct Frame
 {
+    NATIVE_PTR(ToonData) toonData;
+    NATIVE_PTR(GlitterData) glitterData;
+    int glitterRefP, glitterRefN;
+    uint toonCount;
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
     // Camera. The direction is through + right * px + up * py
     NativeVec3 eye;       float lensRadius;
@@ -681,6 +709,12 @@ struct Wave
 
 // Same inherited-set limit as the CPU's Rdl2LightSetList.
 enum { kParentLightSets = 8 };
+
+struct SignedRayDifferentials
+{
+    NativeVec3 px, py, dx, dy;
+    uint valid;
+};
 
 struct Path
 {

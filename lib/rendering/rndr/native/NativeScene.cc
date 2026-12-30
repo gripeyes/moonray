@@ -9,6 +9,7 @@
 #include "NativeDisjointMedia.h"
 
 #include <moonray/common/noise/Perlin.h>
+#include <moonray/common/noise/Worley.h>
 #include <moonray/rendering/rndr/RenderOutputDriver.h>
 #include <moonray/rendering/geom/IntersectionInit.h>
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -137,6 +138,10 @@ private:
     const rdl2::SceneObject* mObject;
     const rdl2::SceneClass& mClass;
 };
+
+#include "NativeToon.h"
+#include "NativeToonMap.h"
+#include "NativeGlitter.h"
 
 namespace {
 
@@ -269,6 +274,8 @@ void mapOperands(native::MapInstruction& op, Visit visit)
         visit(op.amountInput); visit(op.lowerInput); visit(op.upperInput); visit(op.gammaInput);
         break;
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
+    case MAP_TOON_FEATURE: visit(op.lowerInput); visit(op.upperInput); break;
+    case MAP_TOON_COLOR: visit(op.lowerInput); visit(op.amountInput); break;
     case MAP_TRIPLANAR:
         if (op.lowerInput == TRIPLANAR_EXPLICIT) {
             visit(op.colorA);
@@ -433,7 +440,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
-        type != "MultiChannelToFloatMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
+        type != "MultiChannelToFloatMap" && type != "ToonMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
     const auto known = mMapPrograms.find(map);
@@ -506,6 +513,13 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
+        if (type == "ToonMap") {
+            refuse(type); // Phase 1 gate pending CPU comparisons.
+            const MaterialReader read(*this, map);
+            return addNativeToonMap(read, op, [&](const char* name) {
+                return addMapOperand(read, name, depth + 1, program);
+            }, [&](native::MapInstruction instruction) { return appendMapInstruction(program, instruction); });
+        }
         if (isCandidateHairMap(type)) {
             const MaterialReader read(*this, map);
             if (!prepareHairMap(read, type, value, op,
@@ -1799,14 +1813,16 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
     bool caustics = false;
     for (int id : children) {
         const auto& c = mMaterials[id];
-        if (c.adjustment || c.correction || c.backMaterial || c.layers >= 0 || c.metalFilm >= 0 ||
+        if (c.toonIndex || c.adjustment || c.correction || c.backMaterial || c.layers >= 0 || c.metalFilm >= 0 ||
             c.filmTarget || c.iridescenceTarget || c.abbeNumber || c.fabric || used(c.fuzz) || used(c.translucency) ||
             (c.flags & (MATERIAL_WALK | MATERIAL_FACETS | MATERIAL_COAT_DARKEN | MATERIAL_DIRECTIONAL_NORMAL |
                         MATERIAL_PIGMENT | MATERIAL_COAT_RETURNS | MATERIAL_COAT_ROUGHEN)))
             return fail("DWA blend with child-specific shading");
         if (c.ior != m.ior || c.glassIor != m.glassIor || c.coatIor != m.coatIor ||
             c.normalFiltering != m.normalFiltering || !same(c.normal, m.normal) ||
-            !same(c.coatNormal, m.coatNormal) || !same(c.shadingTangent, m.shadingTangent))
+            !same(c.coatNormal, m.coatNormal) || !same(c.shadingTangent, m.shadingTangent) ||
+            c.mappedNormalDials != m.mappedNormalDials || !same(c.inputNormalDial, m.inputNormalDial) ||
+            !same(c.coatNormalDial, m.coatNormalDial))
             return fail("DWA blend with independent normals, tangents or indices");
         constexpr uint varying = MATERIAL_NO_CAUSTICS | MATERIAL_PRESENCE | MATERIAL_DWA_EMISSION;
         if ((c.flags ^ m.flags) & ~varying) return fail("DWA blend with different uniform models");
@@ -1906,7 +1922,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto adjusted = mMaterials[source];
-        if (adjusted.backMaterial || adjusted.adjustment || adjusted.fabric || adjusted.layers >= 0 ||
+        if (adjusted.toonIndex || adjusted.backMaterial || adjusted.adjustment || adjusted.fabric || adjusted.layers >= 0 ||
             adjusted.metalFilm >= 0 || adjusted.dielectricFilm >= 0 || adjusted.conductorFilm >= 0 ||
             (adjusted.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
             refuse("DwaAdjust with sides, nested adjustments, fabric, physical layers, film, SSS or coat darkening");
@@ -1970,7 +1986,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             return -1;
         }
         auto corrected = mMaterials[source];
-        if (corrected.backMaterial || corrected.fabric || corrected.layers >= 0 || corrected.irisCount ||
+        if (corrected.toonIndex || corrected.backMaterial || corrected.fabric || corrected.layers >= 0 || corrected.irisCount ||
             corrected.metalFilm >= 0 || corrected.dielectricFilm >= 0 || corrected.conductorFilm >= 0 ||
             (corrected.flags & (native::MATERIAL_WALK | native::MATERIAL_COAT_DARKEN))) {
             refuse("DwaColorCorrect with sides, fabric, physical layers, film, iridescence ramp, SSS or coat darkening");
@@ -2058,6 +2074,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         const bool frontBeckmann = beckmann(a);
         const uint32_t differing = a.flags ^ b.flags;
         native::Material sided = {};
+        sided.inputNormalDial = sided.coatNormalDial = sided.fuzzNormalDial = MaterialReader::constant(1.f);
         sided.frontMaterial = front + 1;
         sided.backMaterial = back + 1;
         sided.flags = native::MATERIAL_THIN;
@@ -2081,6 +2098,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
     }
 
     const bool dwaBase = type == "DwaBaseMaterial";
+    const bool dwaToon = type == "DwaToonMaterial";
     const bool dwaSkin = type == "DwaSkinMaterial";
     const bool dwaFabric = type == "DwaFabricMaterial";
     const bool dwaVelvet = type == "DwaVelvetMaterial_v2";
@@ -2099,13 +2117,20 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.anisotropy = off;
     m.presence = on;
     m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
-    m.filmThickness = off;
+    m.filmThickness = m.usdOpacityThreshold = m.usdIor = off;
     m.shadingTangent = {{1.f, 0.f, 0.f}, -1};
-    const auto normalMap = [&](native::Slot& slot, const char* name, const char* dialName, uint32_t flag) {
+    m.inputNormalDial = m.coatNormalDial = m.fuzzNormalDial = MaterialReader::constant(1.f);
+    const auto mappedNormalDial = [&](const char* name, float dial, uint32_t flag) {
+        read.requireUnbound(name);
+        if (read.binding(name)) m.mappedNormalDials |= flag;
+        return isZero(dial) ? MaterialReader::constant(dial) : read.scalar(name, dial);
+    };
+    const auto normalMap = [&](native::Slot& slot, native::Slot& dialSlot,
+                               const char* name, const char* dialName, uint32_t flag) {
         const float dial = read.get<rdl2::Float>(dialName, 1.f);
         const auto* map = read.get<rdl2::SceneObject*>(name, nullptr);
         if (!map || dial == 0.f) return;
-        read.requireUnbound(dialName);
+        dialSlot = mappedNormalDial(dialName, dial, flag);
         slot = {{dial, dial, dial}, addTexture(map, true)};
         m.flags |= flag;
     };
@@ -2117,12 +2142,16 @@ NativeScene::addMaterial(const rdl2::Material* object)
         if (!prepareHairReflection(read, m, variables, mMapInstructions)) refuse(type);
     } else if (type == "UsdPreviewSurface") {
         const float threshold = read.get<rdl2::Float>("opacityThreshold", 0.f);
-        if (threshold > 0.f) {
+        m.usdMappedOpacityThreshold = threshold != 0.f && read.binding("opacityThreshold");
+        if (threshold > 0.f || m.usdMappedOpacityThreshold) {
             read.requireUnbound("opacityThreshold");
+            if (m.usdMappedOpacityThreshold) m.usdOpacityThreshold = read.scalar("opacityThreshold", 0.f);
             m.presence = read.scalar("opacity", 1.f);
             m.presenceThreshold = threshold;
             m.flags |= native::MATERIAL_PRESENCE;
-        } else if (read.get<rdl2::Float>("opacity", 1.f) != 1.f || read.binding("opacity")) {
+        }
+        if ((!(threshold > 0.f) || m.usdMappedOpacityThreshold) &&
+            (read.get<rdl2::Float>("opacity", 1.f) != 1.f || read.binding("opacity"))) {
             // MoonRay makes glass of it
             m.transmission = read.scalar("opacity", 1.f);
             m.flags |= native::MATERIAL_OPACITY;
@@ -2134,7 +2163,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_NORMAL_MAP;
         } else {
             const Vec3f normal = read.get<rdl2::Vec3f>("normal", Vec3f(0.f, 0.f, 1.f));
-            if (normal.x != 0.f || normal.y != 0.f) refuse("a constant normal");
+            if (normal.x != 0.f || normal.y != 0.f) {
+                refuse("a constant normal");
+                m.normal.value = {normal.x, normal.y, normal.z};
+                m.flags |= native::MATERIAL_NORMAL_MAP;
+            }
         }
         m.albedo = read.color("diffuseColor", Color(.18f));
         m.metallicColor = m.metallicEdgeColor = m.albedo;
@@ -2147,7 +2180,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
-    } else if (dwaBase || dwaSkin || dwaVelvet || dwaFabric || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive) {
+        if (read.binding("ior")) {
+            m.usdIor = read.scalar("ior", 1.5f);
+            if (m.usdIor.texture == -1) m.ior = m.glassIor = m.coatIor = max(m.usdIor.value.x, sEpsilon);
+        }
+    } else if (dwaBase || dwaSkin || dwaVelvet || dwaFabric || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive || dwaToon) {
         // The CPU DwaBase models supply unit conductor and transmission
         // weights for DwaMetal and DwaRefractive, respectively.
         const bool showSpecular = !dwaEmissive && !dwaVelvet && !dwaFabric && read.get<rdl2::Bool>("show_specular", true);
@@ -2162,11 +2199,29 @@ NativeScene::addMaterial(const rdl2::Material* object)
         // or metal. Suppressing caustics must not resurrect white diffuse.
         const bool allGlass = showTransmission && !read.binding("transmission") &&
                               isOne(read.get<rdl2::Float>("transmission", 0.f));
-        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet || dwaFabric) &&
+        const bool showDiffuse = (dwaBase || dwaSolidDielectric || dwaSkin || dwaVelvet || dwaFabric || dwaToon) &&
                                  !allMetal && !allGlass && read.get<rdl2::Bool>("show_diffuse", true);
         const bool fabricReflectsDiffuse = !dwaFabric ||
             !isZero(read.get<rdl2::Float>("fabric_diffuse_scattering", .2f));
         m.albedo = showDiffuse && fabricReflectsDiffuse ? read.color("albedo", sWhite) : off;
+        if (dwaToon) {
+            refuse(type); // Phase 1 gate pending CPU comparisons.
+            for (const char* attribute : {"prevent_light_culling", "extend_ramp", "show_clearcoat",
+                                         "show_fuzz", "show_glitter", "show_iridescence",
+                                         "transmission", "translucency", "scattering_radius",
+                                         "physical_layers", "microfacet_normals", "input_normal"}) {
+                read.requireOff(attribute, attribute);
+            }
+            const int model = read.get<rdl2::Int>("diffuse_model", 0);
+            native::ToonData toon{};
+            if (showSpecular || metallic != 0.f || read.binding("metallic") || !showDiffuse ||
+                !readToonRamp(read, model, mCurves, toon)) {
+                refuse("DwaToonMaterial needs unbound diffuse ramp controls and disabled specular");
+                return -1;
+            }
+            mToonData.push_back(toon);
+            m.toonIndex = mToonData.size();
+        }
         m.diffuseRoughness = read.scalar("diffuse_roughness", 0.f);
         m.specular = showSpecular ? read.scalar("specular", 1.f) : off;
         m.roughness = read.scalar("roughness", .5f);
@@ -2197,7 +2252,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 m.fuzzDensity = read.scalar("fuzz_density", 1.f);
                 m.fuzzThreadAngle = read.scalar("fuzz_thread_angle", 0.f);
             }
-            normalMap(m.fuzzNormal, "fuzz_normal", "fuzz_normal_dial", native::MATERIAL_FUZZ_NORMAL);
+            normalMap(m.fuzzNormal, m.fuzzNormalDial, "fuzz_normal", "fuzz_normal_dial",
+                      native::MATERIAL_FUZZ_NORMAL);
         }
 
         // Skin supplies its moisture mask as the non-bending outer specular.
@@ -2210,7 +2266,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_LAYERED_COAT;
             if (read.get<rdl2::Int>("moisture_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN_COAT;
             if (read.get<rdl2::Bool>("use_independent_moisture_normal", false)) {
-                normalMap(m.coatNormal, "independent_moisture_normal", "moisture_normal_dial",
+                normalMap(m.coatNormal, m.coatNormalDial, "independent_moisture_normal", "moisture_normal_dial",
                           native::MATERIAL_COAT_NORMAL);
             }
         } else if (coat) {
@@ -2226,11 +2282,15 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if (read.get<rdl2::Bool>("clearcoat_roughening", false)) m.flags |= native::MATERIAL_COAT_ROUGHEN;
             if (read.get<rdl2::Bool>("clearcoat_internal_reflections", false)) m.flags |= native::MATERIAL_COAT_RETURNS;
             if (read.get<rdl2::Bool>("use_independent_clearcoat_normal", false)) {
-                normalMap(m.coatNormal, "independent_clearcoat_normal", "clearcoat_normal_dial",
+                normalMap(m.coatNormal, m.coatNormalDial, "independent_clearcoat_normal", "clearcoat_normal_dial",
                           native::MATERIAL_COAT_NORMAL);
             }
         }
         read.requireOff("show_glitter", "glitter");
+        if (read.get<rdl2::Bool>("show_glitter", false)) {
+            mGlitterData.push_back(readNativeGlitter(read, mCurves, mTextures, mImages));
+            m.glitterIndex = mGlitterData.size();
+        }
         if (dwaFabric && read.get<rdl2::Bool>("show_specular", true)) {
             m.fabric = native::FABRIC_ENABLED;
             if (read.get<rdl2::Bool>("use_UVs_for_thread_direction", true)) m.fabric |= native::FABRIC_UV_TANGENT;
@@ -2459,7 +2519,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.presence = read.scalar("presence", 1.f);
             m.flags |= native::MATERIAL_PRESENCE;
         }
-        normalMap(m.normal, "input_normal", "input_normal_dial", native::MATERIAL_NORMAL_MAP);
+        normalMap(m.normal, m.inputNormalDial, "input_normal", "input_normal_dial",
+                  native::MATERIAL_NORMAL_MAP);
         const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
         const float filterDial = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
         if (filtering == 1 && (m.flags & native::MATERIAL_NORMAL_MAP)) m.normalFiltering = filterDial;
@@ -2470,10 +2531,14 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
                 (dial != 0.f || read.binding("input_normal_dial"))) {
                 read.requireUnbound("input_normal_dial");
+                if (!(m.flags & native::MATERIAL_NORMAL_MAP)) {
+                    m.inputNormalDial = mappedNormalDial("input_normal_dial", dial, native::MATERIAL_NORMAL_MAP);
+                }
                 // LayerExit adds the visible interfaces before DwaBase
                 // installs normal variance. Only the surviving base uses it.
                 m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
-                m.normalVarianceDial = filterDial * dial * dial;
+                m.normalVarianceDial = m.mappedNormalDials & native::MATERIAL_NORMAL_MAP
+                    ? filterDial : filterDial * dial * dial;
                 m.normalVarianceMoments = -1;
                 if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
                     const int first = addNormalVarianceTexture(map);
@@ -3256,6 +3321,13 @@ NativeScene::addLayers(const FrameState& fs)
         }
         key = slot.first->second;
     };
+    mFrame.glitterRefP = mFrame.glitterRefN = -1;
+    if (std::any_of(mGlitterData.begin(), mGlitterData.end(), [](const auto& data) { return data.space == 5; })) {
+        mFrame.glitterRefP = shading::StandardAttributes::sRefP;
+        mFrame.glitterRefN = shading::StandardAttributes::sRefN;
+        resolve(mFrame.glitterRefP, 3);
+        resolve(mFrame.glitterRefN, 3);
+    }
     for (auto& a : mAdjustments) {
         for (auto& i : a.specular) resolve(i);
         for (auto& i : a.roughness) resolve(i);
@@ -3534,6 +3606,24 @@ NativeScene::extraFeatures() const
         if (medium.grid >= 0) extra |= native::EXTRA_VDB_MEDIUM;
         if (medium.planeCount) extra |= native::EXTRA_CONVEX_MEDIA;
     }
+    extra |= mToonData.empty() ? 0u : native::EXTRA_TOON;
+    if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {
+            return op.operation == native::MAP_TOON_FEATURE;
+        })) extra |= native::EXTRA_GLITTER;
+    if (!mGlitterData.empty()) extra |= native::EXTRA_GLITTER;
+    for (const auto& material : mMaterials) {
+        if (!material.backMaterial && (material.usdIor.texture != -1 || material.usdMappedOpacityThreshold)) {
+            extra |= native::EXTRA_USD_MAPPED_PARAMETERS;
+        }
+        if ((material.flags & native::MATERIAL_LAYERED_COAT) &&
+            (material.transmission.texture != -1 || material.transmission.value.x != 0.f)) {
+            extra |= native::EXTRA_COATED_GLASS;
+        }
+        if (material.mappedNormalDials) extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
+        if ((material.flags & native::MATERIAL_NORMAL_MAP) && material.normal.texture == -1) {
+            extra |= native::EXTRA_USD_CONSTANT_NORMAL;
+        }
+    }
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     for (const auto& map : mMapInstructions) {
@@ -3645,9 +3735,17 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     // A primvar may be animated even when the vertex buffer has one key.
     std::vector<bool> keyed(meshes.size());
     uint64_t corners = 0;
+    const bool glitterObject = std::any_of(mGlitterData.begin(), mGlitterData.end(),
+                                           [](const auto& data) { return data.space == 4; });
     for (uint32_t i = 0; i < meshes.size(); ++i) {
         const auto* user = static_cast<const geom::internal::BVHUserData*>(meshes[i].mUserData);
         if (!user) continue;
+        if (glitterObject && user->mPrimitive->getRdlGeometry()) {
+            float rows[12];
+            nativeGlitterObjectRows(*user->mPrimitive->getRdlGeometry(), rows);
+            mMeshes[meshes[i].mRecord].glitterObjectTransform = mAttributes.size() + 1;
+            mAttributes.insert(mAttributes.end(), std::begin(rows), std::end(rows));
+        }
         keyed[i] = meshes[i].mKeyStride != 0;
         if (!keyed[i] && floats && !meshes[i].mOldCorners) {
             const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
