@@ -257,6 +257,10 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_HAIR_LENGTH: visit(op.lowerInput); visit(op.upperInput); visit(op.amountInput); break;
     case MAP_HAIR_COLUMN: visit(op.amountInput); return;
     case MAP_HAIR_CLAMP: visit(op.colorA); return;
+    case MAP_HAIR_LAYER_RADIUS:
+    case MAP_HAIR_LAYER_WEIGHT:
+        visit(op.amountInput); visit(op.lowerInput); visit(op.upperInput);
+        break;
     case MAP_HAIR_GRADE:
         visit(op.amountInput); visit(op.lowerInput); visit(op.upperInput); visit(op.gammaInput);
         break;

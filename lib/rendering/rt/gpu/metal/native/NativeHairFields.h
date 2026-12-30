@@ -13,7 +13,8 @@ enum HairScatteringFlags
     HAIR_INDEPENDENT_TRT = 1u << 4,
     HAIR_INDEPENDENT_TT = 1u << 5,
     HAIR_SCATTER_GLINT = 1u << 6,
-    HAIR_SCATTER_SEPARATE = 1u << 7
+    HAIR_SCATTER_SEPARATE = 1u << 7,
+    HAIR_SCATTER_RESOLVED_RADIUS = 1u << 8
 };
 
 enum HairOrder : uint

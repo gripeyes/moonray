@@ -58,8 +58,10 @@ inline void buildHairDiffuse(thread Surface& surface, const device Frame& frame,
     lobe.roughness = 1.f;
     float subsurface = 0.f;
     if (kWalk && kLegacyWalk && material.diffusion && (material.flags & MATERIAL_LEGACY_WALK)) {
-        const float3 distance = saturate(evaluate(frame, tiles, material.scatterDistance, ctx)) *
-            max(0.f, average(evaluate(frame, tiles, material.walkDensity, ctx)));
+        float3 distance = evaluate(frame, tiles, material.scatterDistance, ctx);
+        if (!(material.hairScattering.flags & HAIR_SCATTER_RESOLVED_RADIUS)) {
+            distance = saturate(distance) * max(0.f, average(evaluate(frame, tiles, material.walkDensity, ctx)));
+        }
         if (any(distance != 0.f)) {
             subsurface = saturate(average(evaluate(frame, tiles, material.hairSubsurface, ctx)));
             if (walks && subsurface > 0.f) {

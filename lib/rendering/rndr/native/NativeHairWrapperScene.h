@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "NativeHairLayerProfile.h"
+
 int
 NativeScene::addHairWrapper(const rdl2::Material* object, bool layer)
 {
@@ -28,10 +30,14 @@ NativeScene::addHairWrapper(const rdl2::Material* object, bool layer)
     Material out = mMaterials[first];
     if (!layer) out.correctionSource = first + 1;
     const Material other = second < 0 ? out : mMaterials[second];
-    if (layer && ((out.flags | other.flags) & MATERIAL_WALK))
-        return fail("subsurface profiles in a hair layer");
     const int space = layer ? read.get<rdl2::Int>("blend_color_space", 0) : 0;
     if (space < 0 || space > 2) return fail("invalid hair blend color space");
+    const Slot mask = layer ? read.scalar("mask", 1.f) : Slot{};
+    const auto appendInstruction = [&](std::vector<MapInstruction>& program, MapInstruction op) {
+        return appendMapInstruction(program, op);
+    };
+    if (layer && !prepareHairLayerProfile(read, out, other, mask, space, mMapInstructions, appendInstruction))
+        return fail("unsupported hair layer subsurface profile");
     if (!(other.flags & MATERIAL_NO_CAUSTICS)) out.flags &= ~MATERIAL_NO_CAUSTICS;
     out.flags |= other.flags & MATERIAL_PRESENCE;
     using Field = Slot Material::*;
@@ -58,7 +64,7 @@ NativeScene::addHairWrapper(const rdl2::Material* object, bool layer)
             blend.thresholdMax = -1.f;
             blend.colorA = base;
             blend.colorB = input(other.*field);
-            blend.amountInput = emit(read.scalar("mask", 1.f));
+            blend.amountInput = emit(mask);
             blend.lowerInput = blend.upperInput = -1;
             if (!presence) blend.flags = space == 1 ? MAP_DWA_HSV : space == 2 ? MAP_DWA_HSL : 0u;
             if (blend.colorB < 0 || blend.amountInput < 0 || append(blend) < 0) return false;

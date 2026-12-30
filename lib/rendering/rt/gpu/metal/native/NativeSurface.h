@@ -587,6 +587,9 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             value *= op.flags & MAP_UNIT_CLAMP ? saturate(corrected) : corrected;
         } else if ((kExtraFeatures & (EXTRA_HAIR_LAYER | EXTRA_HAIR_CORRECTION)) && op.operation == MAP_HAIR_CLAMP) {
             value *= op.flags & MAP_UNIT_CLAMP ? saturate(results[op.colorA]) : max(0.f, results[op.colorA]);
+        } else if ((kExtraFeatures & EXTRA_HAIR_LAYER) &&
+                   (op.operation == MAP_HAIR_LAYER_RADIUS || op.operation == MAP_HAIR_LAYER_WEIGHT)) {
+            value *= evaluateHairLayerProfile(op, results);
         } else if (op.operation == MAP_PRIMVAR) {
             const float3 attr = ctx.hit ? readPrimvar(frame, *ctx.hit, op.colorA, op.colorB) : float3(NAN);
             value *= !isfinite(attr.x) ? results[op.amountInput] : op.colorB == 1 ? float3(attr.x) : attr;
