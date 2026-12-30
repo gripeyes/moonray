@@ -33,7 +33,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstdio>
 #include <cstdlib>
+#include <cstdio>
 #include <pthread.h>
 #include <string_view>
 #include <sys/stat.h>
@@ -923,10 +925,12 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         }
         if (!finish(waiting) || *drop) return false;
         if (profile) {
-            Logger::info("Native Metal pass: pixels=", pixels.size(), " samples=", samples,
-                         " buffers=", buffers, " GPU seconds=", gpuSeconds, " features=", m.mFeatures,
-                         " SIMD width=", [m.mStep.get() threadExecutionWidth],
-                         " threadgroup limit=", [m.mStep.get() maxTotalThreadsPerThreadgroup]);
+            // The host can suppress info logs even when profiling was explicitly requested.
+            std::fprintf(stderr, "Native Metal pass complete: pixels=%zu samples=%u buffers=%u "
+                         "GPU seconds=%.6f features=%u SIMD width=%zu threadgroup limit=%zu\n",
+                         pixels.size(), samples, buffers, gpuSeconds, unsigned(m.mFeatures),
+                         size_t([m.mStep.get() threadExecutionWidth]),
+                         size_t([m.mStep.get() maxTotalThreadsPerThreadgroup]));
         }
     }
 
