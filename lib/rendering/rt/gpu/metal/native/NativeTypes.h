@@ -27,7 +27,7 @@ struct Slot
     int texture;                // image index, -1 for a constant, or -2 minus the program offset
 };
 
-enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 9 };
+enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 10 };
 
 enum MapFlags
 {
@@ -45,6 +45,8 @@ enum MapFlags
     MAP_DWA_HSL = MAP_NOISE_INVERT,
     MAP_TRIPLANAR_HEX = MAP_NOISE_RGB
 };
+
+static_assert(MAP_NOISE_DOMAIN < (1u << kMapDestinationShift));
 
 enum MapOperation : uint
 {
