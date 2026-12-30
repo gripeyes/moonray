@@ -253,6 +253,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_MX_SMOOTHSTEP:
     case MAP_MX_SATURATE:
     case MAP_GAIN_OFFSET: optional(op.amountInput); break;
+    case MAP_SWITCH_DISPLACEMENT:
     case MAP_MX_MIX: case MAP_MX_PLUS: case MAP_MX_MINUS: case MAP_MX_DIFFERENCE:
     case MAP_MX_OVERLAY: case MAP_MX_SCREEN: case MAP_MX_BURN: case MAP_MX_DODGE:
         visit(op.amountInput);
@@ -341,7 +342,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
     const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) == 2;
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
-                              type == "CombineDisplacement";
+                              type == "CombineDisplacement" || type == "SwitchDisplacement";
     if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "BlendMap" && type != "OpMap" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
@@ -416,7 +417,39 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     op.input = {toNative(value), -1};
     if (map && !isBlack(value)) {
         const std::string& type = map->getSceneClass().getName();
-        if (type == "NormalDisplacement") {
+        if (type == "SwitchDisplacement") {
+            MaterialReader d(*this, map);
+            const auto child = [&](int slot) {
+                const std::string name = "displacement" + std::to_string(slot);
+                return d.get<rdl2::SceneObject*>(name.c_str(), nullptr);
+            };
+            if (!d.binding("choice")) {
+                const float choice = d.get<rdl2::Float>("choice", 0.f);
+                if (!(choice >= 0.f && choice < 4294967296.f)) {
+                    refuse("invalid displacement selection");
+                    return -1;
+                }
+                const auto* selected = child(uint32_t(choice) % 64);
+                return addMapInstruction(selected, selected ? value : sBlack, depth + 1, program);
+            }
+            // Mesh autobump calls scalar displace. Keep the selector live
+            // while evaluating only connected inputs of a varying switch.
+            op.operation = native::MAP_SWITCH_DISPLACEMENT;
+            op.input.value = toNative(sWhite);
+            op.amountInput = addMapOperand(d, "choice", depth + 1, program);
+            if (op.amountInput < 0) return -1;
+            int result = addMapInstruction(nullptr, sBlack, depth + 1, program);
+            for (int i = 0; i < 64 && result >= 0; ++i) {
+                const auto* input = child(i);
+                if (!input) continue;
+                op.lowerInput = i;
+                op.colorA = addMapInstruction(input, value, depth + 1, program);
+                if (op.colorA < 0) return -1;
+                op.colorB = result;
+                result = appendMapInstruction(program, op);
+            }
+            return result;
+        } else if (type == "NormalDisplacement") {
             MaterialReader d(*this, map);
             op.operation = native::MAP_NORMAL_DISPLACEMENT;
             op.colorA = addMapOperand(d, "height", depth + 1, program);
@@ -2223,12 +2256,8 @@ NativeScene::addAssignments(const FrameState& fs)
             const auto* displacement = layer.lookupDisplacement(id);
             assignment.displacement.texture = -1;
             if (displacement && displacement->get(rdl2::Displacement::sAutobump)) {
-                if (displacement->getSceneClass().getName() == "SwitchDisplacement") {
-                    refuse("autobump with SwitchDisplacement");
-                } else {
-                    assignment.displacement = mapSlot(displacement, sWhite);
-                    if (assignment.displacement.texture >= -1) refuse("unsupported autobump graph");
-                }
+                assignment.displacement = mapSlot(displacement, sWhite);
+                if (assignment.displacement.texture >= -1) refuse("unsupported autobump graph");
             }
             if (assignment.displacement.texture < -1 ||
                 (assignment.material >= 0 && mMaterials[assignment.material].fiberRoughness > 0.f)) {

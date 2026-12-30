@@ -474,6 +474,10 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
                 const float3 x = cross(y, ctx.normal);
                 value *= x * v.x + y * (op.lowerInput ? v.y : v.z) + ctx.normal * (op.lowerInput ? v.z : v.y);
             }
+        } else if ((kFeatures & FEATURE_AUTOBUMP) && op.operation == MAP_SWITCH_DISPLACEMENT) {
+            const float choice = results[op.amountInput].x;
+            const uint slot = choice >= 0.f && choice < 4294967296.f ? uint(choice) % 64u : 64u;
+            value *= results[slot == uint(op.lowerInput) ? op.colorA : op.colorB];
         } else if ((kFeatures & FEATURE_AUTOBUMP) && op.operation == MAP_COMBINE_DISPLACEMENT) {
             const float3 a = results[op.colorA], b = results[op.colorB];
             if (op.lowerInput == 0) value *= a + b;
