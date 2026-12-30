@@ -27,3 +27,7 @@ RenderOutput("/roughness"){
     ["result"] = 7, ["material_aov"] = "RD.roughness", ["channel_format"] = 0,
     ["file_name"] = "native-diffuse-roughness.exr", ["channel_name"] = "diffuse_roughness"
 }
+RenderOutput("/beauty"){
+    ["result"] = "beauty", ["channel_format"] = 0,
+    ["file_name"] = "native-diffuse-roughness.exr", ["channel_name"] = "beauty"
+}
