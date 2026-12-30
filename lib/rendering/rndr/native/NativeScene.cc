@@ -1753,7 +1753,8 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
             return fail("DWA blend with child-specific shading");
         if (c.ior != m.ior || c.glassIor != m.glassIor || c.coatIor != m.coatIor ||
             c.normalFiltering != m.normalFiltering || !same(c.normal, m.normal) ||
-            !same(c.coatNormal, m.coatNormal) || !same(c.shadingTangent, m.shadingTangent))
+            !same(c.coatNormal, m.coatNormal) || !same(c.shadingTangent, m.shadingTangent) ||
+            !same(c.inputNormalDial, m.inputNormalDial) || !same(c.coatNormalDial, m.coatNormalDial))
             return fail("DWA blend with independent normals, tangents or indices");
         constexpr uint varying = MATERIAL_NO_CAUSTICS | MATERIAL_PRESENCE | MATERIAL_DWA_EMISSION;
         if ((c.flags ^ m.flags) & ~varying) return fail("DWA blend with different uniform models");
@@ -2020,6 +2021,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         const bool frontBeckmann = beckmann(a);
         const uint32_t differing = a.flags ^ b.flags;
         native::Material sided = {};
+        sided.inputNormalDial = sided.coatNormalDial = sided.fuzzNormalDial = MaterialReader::constant(1.f);
         sided.frontMaterial = front + 1;
         sided.backMaterial = back + 1;
         sided.flags = native::MATERIAL_THIN;
@@ -2064,11 +2066,17 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
     m.filmThickness = off;
     m.shadingTangent = {{1.f, 0.f, 0.f}, -1};
-    const auto normalMap = [&](native::Slot& slot, const char* name, const char* dialName, uint32_t flag) {
+    m.inputNormalDial = m.coatNormalDial = m.fuzzNormalDial = MaterialReader::constant(1.f);
+    const auto mappedNormalDial = [&](const char* name, float dial) {
+        read.requireUnbound(name);
+        return read.scalar(name, dial);
+    };
+    const auto normalMap = [&](native::Slot& slot, native::Slot& dialSlot,
+                               const char* name, const char* dialName, uint32_t flag) {
         const float dial = read.get<rdl2::Float>(dialName, 1.f);
         const auto* map = read.get<rdl2::SceneObject*>(name, nullptr);
         if (!map || dial == 0.f) return;
-        read.requireUnbound(dialName);
+        dialSlot = mappedNormalDial(dialName, dial);
         slot = {{dial, dial, dial}, addTexture(map, true)};
         m.flags |= flag;
     };
@@ -2173,7 +2181,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
                 m.fuzzDensity = read.scalar("fuzz_density", 1.f);
                 m.fuzzThreadAngle = read.scalar("fuzz_thread_angle", 0.f);
             }
-            normalMap(m.fuzzNormal, "fuzz_normal", "fuzz_normal_dial", native::MATERIAL_FUZZ_NORMAL);
+            normalMap(m.fuzzNormal, m.fuzzNormalDial, "fuzz_normal", "fuzz_normal_dial",
+                      native::MATERIAL_FUZZ_NORMAL);
         }
 
         // Skin supplies its moisture mask as the non-bending outer specular.
@@ -2186,7 +2195,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.flags |= native::MATERIAL_LAYERED_COAT;
             if (read.get<rdl2::Int>("moisture_model", 1) != 1) m.flags |= native::MATERIAL_BECKMANN_COAT;
             if (read.get<rdl2::Bool>("use_independent_moisture_normal", false)) {
-                normalMap(m.coatNormal, "independent_moisture_normal", "moisture_normal_dial",
+                normalMap(m.coatNormal, m.coatNormalDial, "independent_moisture_normal", "moisture_normal_dial",
                           native::MATERIAL_COAT_NORMAL);
             }
         } else if (coat) {
@@ -2202,7 +2211,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if (read.get<rdl2::Bool>("clearcoat_roughening", false)) m.flags |= native::MATERIAL_COAT_ROUGHEN;
             if (read.get<rdl2::Bool>("clearcoat_internal_reflections", false)) m.flags |= native::MATERIAL_COAT_RETURNS;
             if (read.get<rdl2::Bool>("use_independent_clearcoat_normal", false)) {
-                normalMap(m.coatNormal, "independent_clearcoat_normal", "clearcoat_normal_dial",
+                normalMap(m.coatNormal, m.coatNormalDial, "independent_clearcoat_normal", "clearcoat_normal_dial",
                           native::MATERIAL_COAT_NORMAL);
             }
         }
@@ -2435,7 +2444,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
             m.presence = read.scalar("presence", 1.f);
             m.flags |= native::MATERIAL_PRESENCE;
         }
-        normalMap(m.normal, "input_normal", "input_normal_dial", native::MATERIAL_NORMAL_MAP);
+        normalMap(m.normal, m.inputNormalDial, "input_normal", "input_normal_dial",
+                  native::MATERIAL_NORMAL_MAP);
         const int filtering = read.get<rdl2::Int>("normal_AA_strategy", 0);
         const float filterDial = max(read.get<rdl2::Float>("normal_AA_dial", 1.f), 0.f);
         if (filtering == 1 && (m.flags & native::MATERIAL_NORMAL_MAP)) m.normalFiltering = filterDial;
@@ -2446,10 +2456,11 @@ NativeScene::addMaterial(const rdl2::Material* object)
             if ((map || variance.x != 0.f || variance.y != 0.f || variance.z != 0.f) &&
                 (dial != 0.f || read.binding("input_normal_dial"))) {
                 read.requireUnbound("input_normal_dial");
+                if (!(m.flags & native::MATERIAL_NORMAL_MAP)) m.inputNormalDial = read.scalar("input_normal_dial", dial);
                 // LayerExit adds the visible interfaces before DwaBase
                 // installs normal variance. Only the surviving base uses it.
                 m.flags |= native::MATERIAL_DIRECTIONAL_NORMAL;
-                m.normalVarianceDial = filterDial * dial * dial;
+                m.normalVarianceDial = m.inputNormalDial.texture == -1 ? filterDial * dial * dial : filterDial;
                 m.normalVarianceMoments = -1;
                 if (map && map->getSceneClass().getName() == "NormalVarianceMap") {
                     const int first = addNormalVarianceTexture(map);
@@ -3356,6 +3367,13 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = mToonData.empty() ? 0u : native::EXTRA_TOON;
+    for (const auto& material : mMaterials) {
+        if (material.inputNormalDial.texture != -1 || material.coatNormalDial.texture != -1 ||
+            material.fuzzNormalDial.texture != -1) {
+            extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
+            break;
+        }
+    }
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     return extra;

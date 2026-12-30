@@ -659,6 +659,8 @@ inline float3 evaluate(const device Frame& frame, const device Tile* tiles,
     return slot.texture < 0 ? value : value * sampleTexture(frame, tiles, slot.texture, ctx.st, ctx.footprint);
 }
 
+#include "NativeNormalDials.h"
+
 // ---- Fresnel
 
 inline float3 conductorFresnel(float c, float3 eta, float3 k)
@@ -998,6 +1000,7 @@ struct Surface
     float3 coatN, fuzzN;    // may have maps of their own
     float3 tangent;         // of s, not normalized
     float normalLength;     // of the filtered normal map, below 1 where bumps were lost
+    float inputNormalDial;  // evaluated once for bump mapping and normal AA
     float3 emission;
     uint shadowFix;
     uint count;
@@ -2018,10 +2021,12 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
 }
 
 inline float3 slopeCovariance(const device Frame& frame, const device Tile* tiles,
-                              const device Material& material, thread const GraphContext& ctx, float side)
+                              const device Material& material, thread const GraphContext& ctx, float side,
+                              float inputDial)
 {
+    const float scale = normalVarianceScale(material, inputDial);
     if (material.normalVarianceMoments < 0) {
-        return evaluate(frame, tiles, material.normalVariance, ctx) * material.normalVarianceDial;
+        return evaluate(frame, tiles, material.normalVariance, ctx) * scale;
     }
     const device Texture& texture = frame.textures[material.normalVariance.texture];
     if (!(texture.flags & TEXTURE_WRAP) && (any(ctx.st < 0.f) || any(ctx.st > 1.f))) return 0.f;
@@ -2033,7 +2038,7 @@ inline float3 slopeCovariance(const device Frame& frame, const device Tile* tile
     const float2 flip = select(float2(1.f), float2(-1.f), float2(texture.scaleX, texture.scaleY) < 0.f);
     const float2 s = flip * float2(texture.rotationCos, texture.rotationSin);
     const float2 t = flip * float2(-texture.rotationSin, texture.rotationCos);
-    return material.normalVarianceDial * float3(dot(s * s, v) + 2.f * s.x * s.y * c,
+    return scale * float3(dot(s * s, v) + 2.f * s.x * s.y * c,
                                                  dot(t * t, v) + 2.f * t.x * t.y * c,
                                                  side * (dot(s * t, v) + (s.x * t.y + s.y * t.x) * c));
 }
@@ -2211,7 +2216,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float lostBumps = 0.f;
     if (material.normalFiltering > 0.f && surface.normalLength != 1.f) {
         // Toksvig: the bumps the image pyramid lost become roughness
-        const float remains = clamp(mix(1.f, surface.normalLength, material.normal.value.x), .01f, 1.f);
+        const float remains = clamp(mix(1.f, surface.normalLength, surface.inputNormalDial), .01f, 1.f);
         lostBumps = (1.f - remains) / remains;
         roughness = mix(roughness, sqrt(lostBumps + roughness * roughness), material.normalFiltering);
         secondRoughness = mix(secondRoughness, sqrt(lostBumps + secondRoughness * secondRoughness), material.normalFiltering);
@@ -2441,7 +2446,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     }
     float through = max(0.f, fabricThrough);
     const float3 variance = kSurfaceExtras && (material.flags & MATERIAL_DIRECTIONAL_NORMAL)
-        ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side) : float3(0.f);
+        ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side, surface.inputNormalDial) : float3(0.f);
     const bool filteredBase = any(variance != float3(0.f));
     const float metal = specular * metallic;
     if (metal > kLightEpsilon) {

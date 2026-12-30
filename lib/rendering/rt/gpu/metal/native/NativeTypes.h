@@ -173,7 +173,8 @@ enum Features
 enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
-    EXTRA_TOON = 1u << 11
+    EXTRA_TOON = 1u << 11,
+    EXTRA_MAPPED_NORMAL_DIALS = 1u << 15
 };
 
 enum MaterialFlags
@@ -307,7 +308,8 @@ struct Material
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
-    float normalVarianceDial;   // normal strength squared, times the AA dial
+    Slot inputNormalDial, coatNormalDial, fuzzNormalDial;
+    float normalVarianceDial;   // AA dial, premultiplied by constant normal strength squared
     int normalVarianceMoments;  // remaining slope moments, -1 for a direct covariance
     int metalFilm;              // bare optical conductor, -1 is artist reflectivity
     int conductorFilm;          // filmed conductor table or thickness series in Frame::curves

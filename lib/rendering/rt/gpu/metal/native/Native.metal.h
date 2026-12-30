@@ -449,9 +449,10 @@ inline float presenceAt(const device Frame& frame, const device Tile* tiles, thr
 // The normal of the surface with its normal map, or the smooth one.
 // The length tells how much the image pyramid averaged away.
 inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, const device Slot& slot,
-                        thread const Hit& hit, float3 ng, float3 wo, thread float& mapLength, bool unbent = false)
+                        thread const Hit& hit, float3 ng, float3 wo, float dial, thread float& mapLength, bool unbent = false)
 {
     mapLength = 1.f;
+    if (kMappedNormalDials && dial == 0.f) return hit.n;
     if (!(dot(hit.dpds, hit.dpds) > 0.f)) return hit.n;
     const device Texture& texture = frame.textures[slot.texture];
     float3 map = sampleTexture(frame, tiles, slot.texture, hit.st, hit.footprint);
@@ -468,7 +469,7 @@ inline float3 mapNormal(const device Frame& frame, const device Tile* tiles, con
     if (!(map.z >= 0.f && dot(map, map) > 0.f && dot(x, x) > 0.f)) return hit.n;
     const float3 tangent = normalize(x);
     const float3 mapped = normalize(map.x * tangent + map.y * hit.side * cross(hit.n, tangent) + map.z * hit.n);
-    const float3 bump = normalize(mix(hit.n, mapped, slot.value.x));
+    const float3 bump = normalize(mix(hit.n, mapped, dial));
     return unbent ? bump : adaptNormal(bump, ng, wo);
 }
 
@@ -1074,19 +1075,24 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         surface.normalLength = 1.f;
         float unused;
         const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
+        const GraphContext ctx = graphContext(hit);
+        surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, material.normal.value.x);
         if (material.flags & MATERIAL_NORMAL_MAP) {
-            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, surface.normalLength,
-                                  facets);
+            const float dial = normalBlendDial(material.inputNormalDial, surface.inputNormalDial);
+            surface.n = mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, dial,
+                                  surface.normalLength, facets);
         }
         if (material.flags & MATERIAL_COAT_NORMAL) {
-            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, unused, facets);
+            const float dial = mappedNormalBlend(frame, tiles, material.coatNormal, material.coatNormalDial, ctx);
+            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, dial, unused, facets);
         }
         if (material.flags & MATERIAL_FUZZ_NORMAL) {
-            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, unused);
+            const float dial = mappedNormalBlend(frame, tiles, material.fuzzNormal, material.fuzzNormalDial, ctx);
+            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, dial, unused);
         }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, graphContext(hit), hit.n, hit.side, hit.entering, path.minRoughness,
+        buildSurface(surface, frame, tiles, material, ctx, hit.n, hit.side, hit.entering, path.minRoughness,
                      onlyDiffuse, walks, flags);
 
         if (camera) {
