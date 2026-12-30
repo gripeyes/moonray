@@ -607,7 +607,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
 {
     // Moving things and materials leaves the meshes alone
     if (mGeneration && mGeneration == accelerator.getGeneration() && mBakedAttributes == mScene.mAttributeKeys &&
-        mBakedMissing == mScene.mAttributeMissing) {
+        mBakedMissing == mScene.mAttributeMissing && mScene.mGlitterData.empty()) {
         return true;
     }
     mGeneration = 0;

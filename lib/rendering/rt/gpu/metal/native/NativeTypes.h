@@ -503,6 +503,7 @@ struct Corner
 
 struct Mesh
 {
+    uint glitterObjectTransform; // one-based offset to render-to-object rows in attributes
     uint bumpStart;            // one-based offset to pre-displacement P,N pairs
     uint bumpStep;             // floats to next shutter key
     uint bumpReference;        // reference mesh vertices live in prototype space
@@ -576,6 +577,7 @@ struct Frame
 {
     NATIVE_PTR(ToonData) toonData;
     NATIVE_PTR(GlitterData) glitterData;
+    int glitterRefP, glitterRefN;
     uint toonCount;
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
     // Camera. The direction is through + right * px + up * py

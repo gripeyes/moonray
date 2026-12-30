@@ -381,6 +381,7 @@ struct Hit
     float3 dnds, dndt;
     float2 st, footprint;
     float2 signedDx = 0.f, signedDy = 0.f;
+    float2 stEdge1 = 0.f, stEdge2 = 0.f;
     bool polygon = false;
     float distance;
     float time;
@@ -683,6 +684,7 @@ inline float3 conductorFresnel(float c, float3 eta, float3 k)
 }
 
 #include "NativeGlitter.h"
+#include "NativeGlitterFootprint.h"
 #include "NativeGlitterLobes.h"
 #include "NativeGlitterBsdf.h"
 

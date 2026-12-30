@@ -354,6 +354,10 @@ inline void describe(const device Frame& frame, thread const Found& found, const
         }
     }
     const float2 sa = st[0], sb = st[1] - sa, sc = st[2] - sa;
+    if (kGlitter && frame.glitterRefP >= 0) {
+        hit.stEdge1 = sb;
+        hit.stEdge2 = sc;
+    }
 
     hit.position = a + uv.x * ab + uv.y * ac;
     hit.edgeDistance2 = kInfinity;

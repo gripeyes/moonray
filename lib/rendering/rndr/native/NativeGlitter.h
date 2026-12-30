@@ -3,6 +3,17 @@
 
 #pragma once
 
+static void nativeGlitterObjectRows(const rdl2::Geometry& geometry, float* rows)
+{
+    const auto& transform = geometry.getRender2Object();
+    const auto& linear = transform.l;
+    const auto& t = transform.p;
+    const float matrix[] = {linear.vx.x, linear.vy.x, linear.vz.x, t.x,
+                            linear.vx.y, linear.vy.y, linear.vz.y, t.y,
+                            linear.vx.z, linear.vy.z, linear.vz.z, t.z};
+    std::copy(std::begin(matrix), std::end(matrix), rows);
+}
+
 static native::GlitterData
 readNativeGlitter(const MaterialReader& read, std::vector<float>& tables,
                   std::vector<native::Texture>& textures, std::vector<NativeImage>& images)

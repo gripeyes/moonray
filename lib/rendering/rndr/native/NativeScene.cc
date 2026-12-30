@@ -3128,6 +3128,13 @@ NativeScene::addLayers(const FrameState& fs)
         }
         key = slot.first->second;
     };
+    mFrame.glitterRefP = mFrame.glitterRefN = -1;
+    if (std::any_of(mGlitterData.begin(), mGlitterData.end(), [](const auto& data) { return data.space == 5; })) {
+        mFrame.glitterRefP = shading::StandardAttributes::sRefP;
+        mFrame.glitterRefN = shading::StandardAttributes::sRefN;
+        resolve(mFrame.glitterRefP, 3);
+        resolve(mFrame.glitterRefN, 3);
+    }
     for (auto& a : mAdjustments) {
         for (auto& i : a.specular) resolve(i);
         for (auto& i : a.roughness) resolve(i);
@@ -3520,9 +3527,17 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     // A primvar may be animated even when the vertex buffer has one key.
     std::vector<bool> keyed(meshes.size());
     uint64_t corners = 0;
+    const bool glitterObject = std::any_of(mGlitterData.begin(), mGlitterData.end(),
+                                           [](const auto& data) { return data.space == 4; });
     for (uint32_t i = 0; i < meshes.size(); ++i) {
         const auto* user = static_cast<const geom::internal::BVHUserData*>(meshes[i].mUserData);
         if (!user) continue;
+        if (glitterObject && user->mPrimitive->getRdlGeometry()) {
+            float rows[12];
+            nativeGlitterObjectRows(*user->mPrimitive->getRdlGeometry(), rows);
+            mMeshes[meshes[i].mRecord].glitterObjectTransform = mAttributes.size() + 1;
+            mAttributes.insert(mAttributes.end(), std::begin(rows), std::end(rows));
+        }
         keyed[i] = meshes[i].mKeyStride != 0;
         if (!keyed[i] && floats && !meshes[i].mOldCorners) {
             const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
