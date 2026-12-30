@@ -176,6 +176,10 @@ native::MapOperation materialXOperation(const std::string& type)
     if (name == "constant") return MAP_MX_CONSTANT;
     if (name == "contrast") return MAP_MX_CONTRAST;
     if (name == "smoothstep") return MAP_MX_SMOOTHSTEP;
+    if (name == "range" || name == "remap") return MAP_MX_REMAP;
+    if (name == "ifequal") return MAP_MX_IFEQUAL;
+    if (name == "ifgreater") return MAP_MX_IFGREATER;
+    if (name == "ifgreatereq") return MAP_MX_IFGREATEREQ;
     if (name == "luminance") return MAP_MX_LUMA;
     if (name == "saturate") return MAP_MX_SATURATE;
     if (name == "mix") return MAP_MX_MIX;
@@ -258,6 +262,14 @@ void mapOperands(native::MapInstruction& op, Visit visit)
         optional(op.upperInput);
         optional(op.amountInput);
         break;
+    case MAP_MX_REMAP:
+        visit(op.gammaInput);
+        visit(op.amountInput);
+        [[fallthrough]];
+    case MAP_MX_IFEQUAL: case MAP_MX_IFGREATER: case MAP_MX_IFGREATEREQ:
+        visit(op.lowerInput);
+        visit(op.upperInput);
+        break;
     case MAP_MX_RAMP4: case MAP_MX_CHECKER:
         visit(op.upperInput);
         [[fallthrough]];
@@ -337,7 +349,7 @@ bool scheduleMap(std::vector<native::MapInstruction>& program)
     const auto emit = [&](auto& self, int i) -> void {
         if (index[i] >= 0) return;
         MapInstruction op = program[i];
-        std::array<int, 5> inputs{};
+        std::array<int, 6> inputs{};
         int n = 0;
         mapOperands(op, [&](int src) { inputs[n++] = src; });
         std::sort(inputs.begin(), inputs.begin() + n, [&](int a, int b) { return depth[a] > depth[b]; });
@@ -881,7 +893,21 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 op.operation = operation;
                 const char* second = nullptr;
                 const char* third = nullptr;
-                if (composite) {
+                if (operation == MAP_MX_REMAP) {
+                    second = "inlow";
+                    third = "inhigh";
+                    op.lowerInput = addMapOperand(read, "outlow", depth + 1, program);
+                    op.upperInput = addMapOperand(read, "outhigh", depth + 1, program);
+                    op.gammaInput = addMapOperand(read, "gamma", depth + 1, program);
+                    if (op.lowerInput < 0 || op.upperInput < 0 || op.gammaInput < 0) return -1;
+                    if (read.get<rdl2::Bool>("doclamp", false)) op.flags |= MAP_MIX_CLAMP;
+                } else if (operation == MAP_MX_IFEQUAL || operation == MAP_MX_IFGREATER ||
+                           operation == MAP_MX_IFGREATEREQ) {
+                    second = "in2";
+                    op.lowerInput = addMapOperand(read, "value1", depth + 1, program);
+                    op.upperInput = addMapOperand(read, "value2", depth + 1, program);
+                    if (op.lowerInput < 0 || op.upperInput < 0) return -1;
+                } else if (composite) {
                     second = "fg";
                     third = "mix";
                     op.lowerInput = type.find("_vector") == std::string::npos;
