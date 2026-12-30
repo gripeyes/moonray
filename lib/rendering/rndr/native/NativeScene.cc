@@ -604,6 +604,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             const int coordinates = read.get<rdl2::Int>("texture_coordinates", 0);
             const int shadingSpace = read.get<rdl2::Int>("space", RAMP_RENDER);
             const int space = coordinates == 1 ? RAMP_EXPLICIT : shadingSpace;
+            const bool reference = coordinates == 0 && space == RAMP_REFERENCE &&
+                                   nativeMapTrial("MOONRAY_NATIVE_TRIAL_RAMP_REFERENCE");
             const int wrap = read.get<rdl2::Int>("wrap_type", 0);
             const int colorSpace = read.get<rdl2::Int>("color_space", 0);
             if (colorSpace != ispc::COLOR_RAMP_CONTROL_SPACE_RGB &&
@@ -612,7 +614,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             if (shape < RAMP_V || shape > RAMP_INPUT || wrap < 0 || wrap > 1) {
                 return unsupported("an invalid shape or wrap type");
             }
-            if (shape != RAMP_INPUT && coordinates != 1 &&
+            if (shape != RAMP_INPUT && coordinates != 1 && !reference &&
                 (coordinates != 0 || (shadingSpace != RAMP_RENDER && shadingSpace != RAMP_TEXTURE))) {
                 return unsupported("unsupported coordinates");
             }
@@ -667,6 +669,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                     op.amountInput = addMapInstruction(binding, sWhite, depth + 1, program);
                     if (op.amountInput < 0) return -1;
                 }
+            } else if (reference) {
+                op.lowerInput = RAMP_EXPLICIT;
+                op.amountInput = addRampReferencePosition(program);
+                if (op.amountInput < 0) return -1;
             } else if (space == RAMP_EXPLICIT) {
                 const auto* coords = read.binding("input_texture_coordinates");
                 const auto v = read.get<rdl2::Vec3f>("input_texture_coordinates", Vec3f(0.f));
@@ -1028,6 +1034,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     return appendMapInstruction(program, op);
 }
 
+#include "NativeRampReference.inl"
 #include "NativeNoiseRemap.inl"
 #include "NativeMaterialXChannel.inl"
 
