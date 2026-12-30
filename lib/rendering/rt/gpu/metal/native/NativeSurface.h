@@ -496,6 +496,8 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             case 4: value *= ctx.geometric; break;
             case 5: value *= ctx.dpds; break;
             case 6: value *= ctx.dpdt; break;
+            case 7: value *= ctx.hit ? ctx.hit->dnds : float3(0.f); break;
+            case 8: value *= ctx.hit ? ctx.hit->dndt : float3(0.f); break;
             case 20: value *= ctx.wo; break;
             }
         } else if (op.operation == MAP_PROJECTED_IMAGE) {

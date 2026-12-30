@@ -661,7 +661,7 @@ struct Walk
 // Keep the interpolants, never pointers into transient intersection storage.
 struct WalkEntry
 {
-    NativeVec3 ng, dpds, dpdt, wo, weights;
+    NativeVec3 ng, dpds, dpdt, wo, weights, dnds, dndt;
     uint mesh, corner, overrideCount;
     uint overrides[16];
 };

@@ -103,7 +103,7 @@ struct Tracer
         prd.pointTime = time;
         Intersector query;
         query.assume_geometry_type(geometry_type::curve | geometry_type::triangle | geometry_type::bounding_box);
-        if (any) query.accept_any_intersection(true);
+        if (any && !moving) query.accept_any_intersection(true);
         else query.force_opacity(forced_opacity::non_opaque);
         if constexpr (moving) return query.intersect(r, accel, mask, time, table, prd);
         else return query.intersect(r, accel, mask, table, prd);
@@ -1181,6 +1181,10 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                 static_assert(MLI_MAX_LEVELS_COUNT <= 16, "WalkEntry override capacity");
                 device WalkEntry& entry = *reinterpret_cast<device WalkEntry*>(walk + 1);
                 entry.ng = hit.ng;
+                if (kFeatures & FEATURE_CURVATURE) {
+                    entry.dnds = hit.dnds;
+                    entry.dndt = hit.dndt;
+                }
                 entry.dpds = hit.dpds;
                 entry.dpdt = hit.dpdt;
                 entry.wo = hit.wo;

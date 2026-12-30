@@ -134,6 +134,17 @@ private:
 
 namespace {
 
+int
+attributeChannels(int index)
+{
+    switch (shading::AttributeKey(index).getType()) {
+    case rdl2::TYPE_INT:
+    case rdl2::TYPE_FLOAT: return 1;
+    case rdl2::TYPE_VEC2F: return 2;
+    default: return 3;
+    }
+}
+
 bool isColorCorrection(const std::string& type)
 {
     return type == "ColorCorrectMap" || type == "ColorCorrectGammaMap" ||
@@ -340,7 +351,7 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     MaterialReader read(*this, map);
     if (type == "ConstantScalarMap") return {toNative(value * read.get<rdl2::Float>("scalar_value", 1.f)), -1};
     if (type == "ConstantColorMap") return {toNative(value * read.get<rdl2::Rgb>("color_value", sWhite)), -1};
-    const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) == 2;
+    const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) != 0;
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
@@ -485,23 +496,35 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 return addMapInstruction(read.binding("color"), value * read.get<rdl2::Rgb>("color", sWhite),
                                          depth + 1, program);
             }
-            if (field == 0) {
+            if (field == 0 || (field >= 12 && field <= 19)) {
+                using Standard = shading::StandardAttributes;
                 const auto name = read.get<rdl2::String>("primitive_attribute_name", "Cd");
                 const int typeIndex = read.get<rdl2::Int>("primitive_attribute_type", 3);
                 op.operation = native::MAP_PRIMVAR;
-                switch (typeIndex) {
-                case 0: op.colorA = shading::TypedAttributeKey<float>(name).getIndex(); break;
-                case 1: op.colorA = shading::TypedAttributeKey<Vec2f>(name).getIndex(); break;
-                case 2: op.colorA = shading::TypedAttributeKey<Vec3f>(name).getIndex(); break;
-                case 3: op.colorA = shading::TypedAttributeKey<Color>(name).getIndex(); break;
-                case 4: op.colorA = shading::TypedAttributeKey<int>(name).getIndex(); break;
-                default: refuse("unsupported primitive attribute type"); return -1;
+                switch (field) {
+                case 12: op.colorA = shading::TypedAttributeKey<Vec3f>("surface_P").getIndex(); break;
+                case 13: op.colorA = shading::TypedAttributeKey<Vec3f>("surface_N").getIndex(); break;
+                case 14: op.colorA = Standard::sSurfaceST.getIndex(); break;
+                case 15: op.colorA = Standard::sClosestSurfaceST.getIndex(); break;
+                case 16: op.colorA = Standard::sId.getIndex(); break;
+                case 17: op.colorA = Standard::sVelocity.getIndex(); break;
+                case 18: op.colorA = Standard::sAcceleration.getIndex(); break;
+                case 19: op.colorA = Standard::sMotion.getIndex(); break;
+                default:
+                    switch (typeIndex) {
+                    case 0: op.colorA = shading::TypedAttributeKey<float>(name).getIndex(); break;
+                    case 1: op.colorA = shading::TypedAttributeKey<Vec2f>(name).getIndex(); break;
+                    case 2: op.colorA = shading::TypedAttributeKey<Vec3f>(name).getIndex(); break;
+                    case 3: op.colorA = shading::TypedAttributeKey<Color>(name).getIndex(); break;
+                    case 4: op.colorA = shading::TypedAttributeKey<int>(name).getIndex(); break;
+                    default: refuse("unsupported primitive attribute type"); return -1;
+                    }
                 }
-                op.colorB = typeIndex == 1 ? 2 : typeIndex == 2 || typeIndex == 3 ? 3 : 1;
+                op.colorB = attributeChannels(op.colorA);
                 op.amountInput = addMapOperand(read, "default_value", depth + 1, program);
                 if (op.amountInput < 0) return -1;
             } else {
-                if ((field < 1 || field > 6) && field != 20) {
+                if ((field < 1 || field > 8) && field != 20) {
                     refuse("an unsupported AttributeMap field");
                     return -1;
                 }
@@ -887,7 +910,21 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             }
         } else if (type == "ImageMap") {
             MaterialReader read(*this, map);
-            if (read.get<rdl2::Int>("texture_coordinates", 0) == 2) {
+            const int source = read.get<rdl2::Int>("texture_coordinates", 0);
+            if (source == 1 || source == 3) {
+                // Both surface UV modes use point footprints like explicit coordinates.
+                native::MapInstruction uv = {};
+                uv.operation = native::MAP_PRIMVAR;
+                uv.input = {toNative(sWhite), -1};
+                uv.colorA = source == 1 ? shading::StandardAttributes::sSurfaceST.getIndex()
+                                        : shading::StandardAttributes::sClosestSurfaceST.getIndex();
+                uv.colorB = 2;
+                uv.amountInput = addMapInstruction(nullptr, sBlack, depth + 1, program);
+                if (uv.amountInput < 0) return -1;
+                op.operation = native::MAP_PROJECTED_IMAGE;
+                op.amountInput = appendMapInstruction(program, uv);
+                if (op.amountInput < 0) return -1;
+            } else if (source == 2) {
                 const auto* coords = read.binding("input_texture_coordinates");
                 const auto v = read.get<rdl2::Vec3f>("input_texture_coordinates", Vec3f(0.f));
                 op.operation = native::MAP_PROJECTED_IMAGE;
@@ -1022,7 +1059,7 @@ NativeScene::addTexture(const rdl2::SceneObject* map, bool normal)
     MaterialReader read(*this, map);
     for (const char* name : { "mip_bias", "offset", "scale" }) read.requireUnbound(name);
     const int coordinates = read.get<rdl2::Int>("texture_coordinates", 0);
-    if (coordinates && (normal || coordinates != 2)) refuse("unsupported image coordinate source");
+    if (coordinates && (normal || coordinates < 1 || coordinates > 3)) refuse("unsupported image coordinate source");
     const bool saturation = read.get<rdl2::Bool>("saturation_enabled", false);
     const bool contrast = read.get<rdl2::Bool>("contrast_enabled", false);
     const bool temperature = read.get<rdl2::Bool>("TMI_control_enabled", false);
@@ -2829,17 +2866,6 @@ readAttribute(int index, float missing, const shading::Intersection& isect, floa
     }
 }
 
-int
-attributeChannels(int index)
-{
-    switch (shading::AttributeKey(index).getType()) {
-    case rdl2::TYPE_INT:
-    case rdl2::TYPE_FLOAT: return 1;
-    case rdl2::TYPE_VEC2F: return 2;
-    default: return 3;
-    }
-}
-
 } // anonymous namespace
 
 uint32_t
@@ -2860,6 +2886,10 @@ NativeScene::features() const
     if (!mAdjustments.empty()) features |= native::FEATURE_ADJUST;
     if (!mCorrections.empty()) features |= native::FEATURE_COLOR_CORRECTION;
     if (!mMapInstructions.empty()) features |= native::FEATURE_MAP_PROGRAMS;
+    for (const auto& op : mMapInstructions) {
+        if (op.operation == native::MAP_STATE && (op.amountInput == 7 || op.amountInput == 8))
+            features |= native::FEATURE_CURVATURE;
+    }
     if (std::any_of(mMapInstructions.begin(), mMapInstructions.end(), [](const auto& op) {
             return op.operation == native::MAP_NOISE;
         })) features |= native::FEATURE_MAP_NOISE;
