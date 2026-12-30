@@ -4,6 +4,7 @@
 #pragma once
 
 #include <moonray/rendering/geom/prim/MotionTransform.h>
+#include <moonray/rendering/shading/AttributeKey.h>
 
 #include <cmath>
 #include <cstdlib>
@@ -29,6 +30,17 @@ inline bool positiveDiagonalTransform(const scene_rdl2::math::Xform3f& transform
     return true;
 }
 #endif
+
+inline bool qualifyInstanceObjectKey(shading::AttributeKey key)
+{
+#if defined(MOONRAY_NATIVE_PHASE2_TRIALS)
+    return key.getIndex() == shading::StandardAttributes::sInstanceObjectTransform.getIndex() &&
+           nativeGeometryTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT");
+#else
+    (void)key;
+    return false;
+#endif
+}
 
 inline bool qualifyInstanceScale(const geom::internal::MotionTransform& motion,
                                  const scene_rdl2::math::Xform3f& start,

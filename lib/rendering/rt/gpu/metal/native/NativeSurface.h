@@ -443,6 +443,7 @@ struct GraphContext {
 #include "NativeMapTriplanar.h"
 #include "NativeRampColor.metal.h"
 #include "NativeMaterialXChannel.metal.h"
+#include "NativeInstanceMap.metal.h"
 
 inline float3 rampColor(const device float* point)
 {
@@ -629,6 +630,8 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             if ((kExtraFeatures & EXTRA_RAMP_COLOR) && op.upperInput)
                 color = decodeRampColor(color, op.upperInput);
             value *= color;
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_INSTANCE_OBJECT) {
+            value *= evaluateInstanceObjectMap(frame, ctx.hit, op, results[op.amountInput]);
         } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) &&
                    op.operation >= MAP_MX_COMBINE3 && op.operation <= MAP_MX_RGB_TO_HSV) {
             value *= evaluateMaterialXChannel(op, results);

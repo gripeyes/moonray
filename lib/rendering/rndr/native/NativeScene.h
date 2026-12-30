@@ -19,6 +19,7 @@
 #include <vector>
 
 namespace moonray {
+namespace geom::internal { class Primitive; }
 namespace pbr { class Light; class ImageDistribution; }
 namespace rndr {
 
@@ -63,6 +64,7 @@ class NativeScene
 {
 public:
     uint32_t extraFeatures() const;
+    const std::vector<int>& instanceAttributeKeys() const;
     uint32_t features() const;              // native::Features of all materials
     /// Materials, lights, camera, layers and settings. Quick, done every frame.
     /// False when mObstacles has something in it.
@@ -99,6 +101,11 @@ public:
     std::vector<float> mAttributes;
 
 private:
+    std::vector<int> mInstanceObjectAttributeKeys;
+    int addInstanceObjectMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
+                             unsigned depth, std::vector<native::MapInstruction>& program);
+    void resolveInstanceMapAttributes(uint32_t offset);
+    bool validateInstanceMapMesh(const geom::internal::Primitive* primitive);
     int addMetal(const scene_rdl2::rdl2::Material* material);
     int addBlend(const scene_rdl2::rdl2::Material* object, bool layer);
     int addMaterial(const scene_rdl2::rdl2::Material* material);

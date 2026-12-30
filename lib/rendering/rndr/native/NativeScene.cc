@@ -263,6 +263,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
             visit(op.colorB);
         }
         return;
+    case MAP_INSTANCE_OBJECT:
     case MAP_PRIMVAR:
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
@@ -395,7 +396,8 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) != 0;
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
-    if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    const bool instanceObject = type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT");
+    if (!projected && !displacement && !instanceObject && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "MultiChannelToFloatMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
@@ -1010,6 +1012,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 }
                 if (invert) std::swap(op.colorA, op.colorB);
             }
+        } else if (type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT")) {
+            return addInstanceObjectMap(map, op, depth, program);
         } else if (type == "ProjectTriplanarMap_v2") {
             return addTriplanarMap(map, op, depth, program);
         } else if (type == "ImageMap") {
@@ -1053,6 +1057,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 #include "NativeNoiseRemap.inl"
 #include "NativeNoiseDomain.inl"
 #include "NativeMaterialXChannel.inl"
+#include "NativeInstanceMap.inl"
 
 int
 NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
@@ -3127,6 +3132,7 @@ NativeScene::addLayers(const FrameState& fs)
         for (auto& i : a.presence) resolve(i);
         for (int j = 0; j < 4; ++j) resolve(a.color[j], j == 3 ? 3 : 1);
     }
+    resolveInstanceMapAttributes(attributeFloats);
     mFrame.motionOutput = motion;
     if (motion) {
         if (mFrame.shutterDuration == 0.f) refuse("motion vectors with a zero shutter interval");
@@ -3403,7 +3409,8 @@ NativeScene::extraFeatures() const
             if (op.lowerInput == native::NOISE_REFERENCE) extra |= native::EXTRA_NOISE_REFERENCE;
             if (op.flags & native::MAP_NOISE_DOMAIN) extra |= native::EXTRA_NOISE_DOMAIN;
         }
-        if (isMaterialXChannelOperation(op.operation)) extra |= native::EXTRA_MX_CHANNEL;
+        if (isMaterialXChannelOperation(op.operation) || op.operation == native::MAP_INSTANCE_OBJECT)
+            extra |= native::EXTRA_MX_CHANNEL;
     }
     return extra;
 }
@@ -3509,6 +3516,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
     for (uint32_t i = 0; i < meshes.size(); ++i) {
         const auto* user = static_cast<const geom::internal::BVHUserData*>(meshes[i].mUserData);
         if (!user) continue;
+        if (!validateInstanceMapMesh(user->mPrimitive)) return false;
         keyed[i] = meshes[i].mKeyStride != 0;
         if (!keyed[i] && floats && !meshes[i].mOldCorners) {
             const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);

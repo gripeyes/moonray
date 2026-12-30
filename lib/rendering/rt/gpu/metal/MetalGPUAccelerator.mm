@@ -1658,7 +1658,7 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 values.resize(start + 2 * count, 0.f);
                 if (!attrs->isSupported(key)) continue;
                 const auto append = [&](const auto& v) {
-                    static_assert(sizeof(v) <= 3 * sizeof(float));
+                    static_assert(sizeof(v) <= 16 * sizeof(float));
                     std::memcpy(&values[start + count], &v, sizeof(v));
                     values[start] = 1.f;
                 };
@@ -1669,6 +1669,10 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 case TYPE_VEC2F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec2f>(key))); break;
                 case TYPE_VEC3F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec3f>(key))); break;
                 case TYPE_RGB: append(attrs->getAttribute(shading::TypedAttributeKey<Rgb>(key))); break;
+                case TYPE_MAT4F:
+                    if (native::qualifyInstanceObjectKey(key))
+                        append(attrs->getAttribute(shading::StandardAttributes::sInstanceObjectTransform));
+                    break;
                 default: break;
                 }
             }
@@ -1712,7 +1716,8 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         const shading::AttributeKey key(index);
         using namespace scene_rdl2::rdl2;
         if (key.getType() != TYPE_INT && key.getType() != TYPE_FLOAT && key.getType() != TYPE_VEC2F &&
-            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB) return "unsupported attribute type";
+            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB &&
+            !native::qualifyInstanceObjectKey(key)) return "unsupported attribute type";
         if (std::none_of(accepted.begin(), accepted.end(), [index](const auto& k) { return k.getIndex() == index; }))
             accepted.push_back(key);
     }
