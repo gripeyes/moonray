@@ -495,14 +495,25 @@ MetalGPUPrimitiveGroup::getSBTRecords(std::vector<HitGroupRecord>& hitgroupRecs,
         // Fill in the primitive type-specific properties
         MetalGPUCurve* curve = dynamic_cast<MetalGPUCurve*>(prim);
         if (curve) {
+            rec.mData.mSurface = SURFACE_CURVE;
             rec.mData.curve.mMotionSamplesCount = curve->mMotionSamplesCount;
             rec.mData.curve.mSegmentsPerCurve = curve->mSegmentsPerCurve;
             rec.mData.curve.mIndices = curve->mIndices.ptr();
             rec.mData.curve.mNumControlPoints = curve->mNumControlPoints;
+            rec.mData.curve.mNumSpans = curve->mIndices.count();
+            rec.mData.curve.mRayEpsilon = curve->mRayEpsilon;
+            rec.mData.curve.mSpanSt = curve->mSpanSt.ptr();
+            rec.mData.curve.mBasis = curve->mBasis;
+            rec.mData.curve.mRound = curve->mRound;
+            rec.mData.curve.mScatterSamples = curve->mScatterSamples;
+            rec.mData.curve.mScatterBasis = curve->mScatterBasis;
+            rec.mData.curve.mScatterTag = curve->mScatterTag.ptr();
             rec.mData.curve.mControlPoints = curve->mControlPoints.ptr();
             
             usedResources.push_back(curve->mIndices.deviceptr());
             usedResources.push_back(curve->mControlPoints.deviceptr());
+            usedResources.push_back(curve->mSpanSt.deviceptr());
+            if (curve->mScatterSamples) usedResources.push_back(curve->mScatterTag.deviceptr());
 
         }
         MetalGPUPoints* points = dynamic_cast<MetalGPUPoints*>(prim);

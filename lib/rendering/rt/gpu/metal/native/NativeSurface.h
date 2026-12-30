@@ -30,6 +30,8 @@ constant bool kMapPrograms = kFeatures & FEATURE_MAP_PROGRAMS;
 constant bool kMapNoise = kFeatures & FEATURE_MAP_NOISE;
 constant bool kIridescence = kFeatures & FEATURE_IRIDESCENCE;
 constant bool kMapRamp = kFeatures & FEATURE_MAP_RAMP;
+constant bool kGlitter = (kExtraFeatures & EXTRA_GLITTER) != 0;
+constant bool kToon = (kExtraFeatures & EXTRA_TOON) != 0;
 
 // ---- images
 
@@ -378,10 +380,16 @@ struct Hit
     float3 position, ng, n, dpds, dpdt, wo, motion;
     float3 dnds, dndt;
     float2 st, footprint;
+    float2 signedDx = 0.f, signedDy = 0.f;
+    float2 stEdge1 = 0.f, stEdge2 = 0.f;
+    bool polygon = false;
     float distance;
     float time;
     float edgeDistance2;
     float shadowEpsilon;
+    float curveEpsilon;
+    float curveScatterTag;
+    bool curveHit;
     uint overrides[MLI_MAX_LEVELS_COUNT];
     uint overrideCount;
     uint mesh;
@@ -410,6 +418,8 @@ inline float3 readPrimvar(const device Frame& frame, thread const Hit& hit, uint
     const device float* value = instanceValue(frame, hit, offset, channels);
     if (value) {
         for (uint c = 0; c < channels; ++c) result[c] = value[c];
+    } else if ((kExtraFeatures & EXTRA_CURVES) && hit.curveHit) {
+        result.x = hit.curveScatterTag;
     } else {
         const device Mesh& mesh = frame.meshes[hit.mesh];
         const uint stride = mesh.attributeStride;
@@ -435,10 +445,21 @@ struct GraphContext {
     float2 st, footprint;
     float3 position, normal, geometric, dpds, dpdt, wo;
     thread const Hit* hit;
+    float2 signedDx, signedDy;
 };
 
+#include "NativeHairMaps.metal.h"
+#include "NativeHairWrappers.metal.h"
+#include "NativeToonMap.h"
 #include "NativeMapNoise.h"
+#include "NativeNoiseRemap.metal.h"
+#include "NativeNoiseReference.metal.h"
+#include "NativeNoiseTransform.metal.h"
 #include "NativeMapTriplanar.h"
+#include "NativeRampColor.metal.h"
+#include "NativeMaterialXChannel.metal.h"
+#include "NativeInstanceMap.metal.h"
+#include "NativeChannelMaps.metal.h"
 
 inline float3 rampColor(const device float* point)
 {
@@ -572,6 +593,17 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             if (op.lowerInput == 0) value *= a + b;
             else if (op.lowerInput == 1) value *= length_squared(a) > length_squared(b) ? a : b;
             else value *= length_squared(a) < length_squared(b) ? a : b;
+        } else if ((kExtraFeatures & EXTRA_HAIR_MAPS) &&
+                   (op.operation == MAP_HAIR_LENGTH || op.operation == MAP_HAIR_COLUMN)) {
+            value *= evaluateHairMap(op, ctx.st.x, results);
+        } else if ((kExtraFeatures & EXTRA_HAIR_CORRECTION) && op.operation == MAP_HAIR_GRADE) {
+            const float3 corrected = evaluateHairCorrection(op, results);
+            value *= op.flags & MAP_UNIT_CLAMP ? saturate(corrected) : corrected;
+        } else if ((kExtraFeatures & (EXTRA_HAIR_LAYER | EXTRA_HAIR_CORRECTION)) && op.operation == MAP_HAIR_CLAMP) {
+            value *= op.flags & MAP_UNIT_CLAMP ? saturate(results[op.colorA]) : max(0.f, results[op.colorA]);
+        } else if ((kExtraFeatures & EXTRA_HAIR_LAYER) &&
+                   (op.operation == MAP_HAIR_LAYER_RADIUS || op.operation == MAP_HAIR_LAYER_WEIGHT)) {
+            value *= evaluateHairLayerProfile(op, results);
         } else if (op.operation == MAP_PRIMVAR) {
             const float3 attr = ctx.hit ? readPrimvar(frame, *ctx.hit, op.colorA, op.colorB) : float3(NAN);
             value *= !isfinite(attr.x) ? results[op.amountInput] : op.colorB == 1 ? float3(attr.x) : attr;
@@ -612,10 +644,35 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
             const float2 cell = fract(uv * float2(op.thresholdMin, op.thresholdMax) * .5f);
             value *= results[(cell.x < .5f) == (cell.y < .5f) ? op.colorA : op.colorB];
+        } else if (kMapNoise && (kExtraFeatures & EXTRA_NOISE_DOMAIN) && op.operation == MAP_NOISE_TRANSFORM) {
+            value *= evaluateNoiseTransform(op, ctx, results);
         } else if (kMapNoise && op.operation == MAP_NOISE) {
-            value *= evaluateMapNoise(frame, op, ctx, results);
+            const bool reference = op.lowerInput == NOISE_REFERENCE || op.lowerInput == NOISE_TRANSFORMED_REFERENCE;
+            if ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && reference && noiseReferenceMissing(results[op.amountInput])) {
+                value *= noiseReferenceFallback(frame, op);
+            } else {
+                value *= (kExtraFeatures & EXTRA_NOISE_REMAP) && op.upperInput >= 0
+                        ? evaluateRemappedNoise(frame, op, ctx, results) : evaluateMapNoise(frame, op, ctx, results);
+            }
+        } else if (kGlitter && op.operation == MAP_TOON_FEATURE) {
+            value *= toonMapFeature(op, ctx, results);
+        } else if (kGlitter && op.operation == MAP_TOON_COLOR) {
+            const float feature = results[op.amountInput].x;
+            value *= results[feature == 1.f ? op.colorA : feature == 2.f ? op.colorB : op.lowerInput];
         } else if (kMapRamp && op.operation == MAP_RAMP) {
-            value *= evaluateMapRamp(frame, op, ctx, results);
+            float3 color = evaluateMapRamp(frame, op, ctx, results);
+            if ((kExtraFeatures & EXTRA_RAMP_COLOR) && op.upperInput)
+                color = decodeRampColor(color, op.upperInput);
+            value *= color;
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_CHANNEL_COLOR) {
+            value *= evaluateChannelColor(op, results);
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_MONO_COLOR) {
+            value *= evaluateMonoColor(results[op.colorA], op.lowerInput);
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_INSTANCE_OBJECT) {
+            value *= evaluateInstanceObjectMap(frame, ctx.hit, op, results[op.amountInput]);
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) &&
+                   op.operation >= MAP_MX_COMBINE3 && op.operation <= MAP_MX_RGB_TO_HSV) {
+            value *= evaluateMaterialXChannel(op, results);
         } else if (op.operation == MAP_BLEND) {
             const float lo = op.lowerInput < 0 ? op.thresholdMin : results[op.lowerInput].x;
             const float hi = op.upperInput < 0 ? op.thresholdMax : results[op.upperInput].x;
@@ -658,6 +715,8 @@ inline float3 evaluate(const device Frame& frame, const device Tile* tiles,
     return slot.texture < 0 ? value : value * sampleTexture(frame, tiles, slot.texture, ctx.st, ctx.footprint);
 }
 
+#include "NativeNormalDials.h"
+
 // ---- Fresnel
 
 inline float3 conductorFresnel(float c, float3 eta, float3 k)
@@ -668,6 +727,11 @@ inline float3 conductorFresnel(float c, float3 eta, float3 k)
     const float3 e = 2.f * eta * c;
     return .5f * ((t - e + 1.f) / (t + e + 1.f) + (factor - e + c2) / (factor + e + c2));
 }
+
+#include "NativeGlitter.h"
+#include "NativeGlitterFootprint.h"
+#include "NativeGlitterLobes.h"
+#include "NativeGlitterBsdf.h"
 
 // ratio is incident / transmitted
 inline float dielectricFresnel(float c, float ratio)
@@ -858,9 +922,10 @@ enum LobeKind : uint
 {
     LOBE_CONDUCTOR, LOBE_DIELECTRIC, LOBE_VELVET, LOBE_SHEEN,
     LOBE_GLASS, LOBE_CLEAR,             // rough and straight transmission
-    LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR,
-    LOBE_LAMBERT, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
-    LOBE_LAYERS                         // what comes out of the physical layers
+    LOBE_FLAKES, LOBE_THREADS, LOBE_FABRIC, LOBE_RETURN, LOBE_POLISHED_MIRROR, LOBE_HAIR_R,
+    LOBE_LAMBERT, LOBE_TOON_DIFFUSE, LOBE_OREN, LOBE_PIGMENT, LOBE_EON, LOBE_POROUS, LOBE_TRANSLUCENT,
+    LOBE_LAYERS,                        // what comes out of the physical layers
+    LOBE_HAIR_DIFFUSE
 };
 
 enum LobeFlags : uint
@@ -870,7 +935,8 @@ enum LobeFlags : uint
     LOBE_COUPLED    = 1 << 1,           // shares its energy with a glass lobe
     LOBE_COATED     = 1 << 2,
     LOBE_BRUSHED    = 1 << 3,           // Beckmann with two widths
-    LOBE_DIRECTIONAL = 1 << 4          // two widths from filtered slope covariance
+    LOBE_DIRECTIONAL = 1 << 4,         // two widths from filtered slope covariance
+    LOBE_HAIR_ORDER_SHIFT = 16
 };
 
 inline float2 brushingDirection(float2 v)
@@ -901,12 +967,19 @@ struct Lobe
     const device float* film;   // measured or filmed reflection, or null
     float filmBlend;           // interpolation to the next thickness slice
     uint lightSet;
+    uint toonIndex;
 
     bool diffuse() const thread { return kind >= LOBE_LAMBERT; }
     bool transmits() const thread
     {
-        return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) || (kTranslucent && kind == LOBE_TRANSLUCENT);
+        return (kGlass && (kind == LOBE_GLASS || kind == LOBE_CLEAR)) ||
+               (kTranslucent && kind == LOBE_TRANSLUCENT) || hairOrder() == HAIR_ORDER_TT;
     }
+    bool hairDiffuse() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_DIFFUSE; }
+    bool hairSpecular() const thread { return (kExtraFeatures & EXTRA_HAIR_DIFFUSE) && kind == LOBE_HAIR_R; }
+    HairOrder hairOrder() const thread { return hairSpecular() ? HairOrder((flags >> LOBE_HAIR_ORDER_SHIFT) & 7u) : HAIR_ORDER_MIXTURE; }
+    bool spherical() const thread { return hairDiffuse() || hairSpecular(); }
+    bool matchesSide(bool below) const thread { return spherical() || transmits() == below; }
     uint event() const thread
     {
         return (transmits() ? LIGHT_PATH_BELOW : 0) +
@@ -989,13 +1062,17 @@ inline float3 irisTint(const device Frame& frame, thread const Iridescence& iris
     return mix(float3(1.f), color, iris.amount * saturate(mix(iris.grazing, iris.normal, c)));
 }
 
+#include "NativeHairScatteringData.metal.h"
+
 struct Surface
 {
+    HairScattering hairScattering;
     Iridescence iris;
     float3 position, ng, n, wo;
     float3 coatN, fuzzN;    // may have maps of their own
     float3 tangent;         // of s, not normalized
     float normalLength;     // of the filtered normal map, below 1 where bumps were lost
+    float inputNormalDial;  // evaluated once for bump mapping and normal AA
     float3 emission;
     uint shadowFix;
     uint count;
@@ -1052,6 +1129,8 @@ inline float shadowTerminator(uint mode, float3 ng, float3 n, float3 wi)
     default: return 1.f;
     }
 }
+
+#include "NativeToon.h"
 
 // Bends a normal so that the mirror direction stays above the surface
 inline float3 adaptNormal(float3 n, float3 ng, float3 wo)
@@ -1219,10 +1298,16 @@ inline float3 evalFabric(thread const Lobe& lobe, float3 wo, float3 wi, thread f
     return lobe.color * lobe.weight * lobe.under * (fitted * ci);
 }
 
+#include "NativeHairDiffuse.metal.h"
+#include "NativeHairReflection.metal.h"
+
 inline float3 evalBare(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
+    if (lobe.hairDiffuse()) return evalHairDiffuse(lobe, wo, wi, pdf);
+    if (lobe.hairSpecular()) return evalHairReflection(lobe, surface.hairScattering, wo, wi, pdf);
+    if (kToon && lobe.kind == LOBE_TOON_DIFFUSE) return evalToonDiffuse(frame, surface, lobe, wo, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
@@ -1464,6 +1549,8 @@ inline float3 evalWithFacets(const device Frame& frame, thread const Surface& su
     return evalBare(frame, surface, lobe, wo, wi, pdf);
 }
 
+#include "NativeCoatedGlass.h"
+
 inline float3 evalLobe(const device Frame& frame, thread const Surface& surface, thread const Lobe& lobe,
                        float3 wi, thread float& pdf)
 {
@@ -1476,6 +1563,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
         return f * coat.through * coatAbsorption(coat, max(dot(coat.normal, surface.wo), 0.f),
                                                  max(dot(coat.normal, wi), 0.f));
     }
+    if (coatedGlass(lobe)) return evalCoatedGlass(frame, surface, lobe, wi, pdf);
     float3 inside;
     float ci, bent;
     if (coat.cosine <= 0.f || !refracted(coat.normal, wi, coat.ratio, inside, ci, bent) || ci <= kLightEpsilon) {
@@ -1501,6 +1589,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
 
 inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
+    if (lobe.hairDiffuse()) return sampleHairDiffuse(lobe.normal, wo, u);
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
     if (structured(lobe)) {
@@ -1530,7 +1619,8 @@ inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
         return dot(n, wi) > 1e-6f ? wi : float3(0.f);
     }
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return reflect(-wo, n);
-    if (lobe.kind == LOBE_LAMBERT || lobe.kind == LOBE_OREN || lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
+    if (lobe.kind == LOBE_LAMBERT || (kToon && lobe.kind == LOBE_TOON_DIFFUSE) || lobe.kind == LOBE_OREN ||
+        lobe.kind == LOBE_PIGMENT || lobe.kind == LOBE_VELVET || lobe.kind == LOBE_TRANSLUCENT) {
         const float2 p = toDisk(u);
         const float z = sqrt(max(0.f, 1.f - dot(p, p)));
         return basis.toGlobal(float3(p, lobe.kind == LOBE_TRANSLUCENT ? -z : z));
@@ -1696,6 +1786,10 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
                          thread bool& trapped, thread float3& f, thread float& pdf)
 {
     trapped = false;
+    if (lobe.hairSpecular()) {
+        // The CPU hair sampler retains its outgoing-only absorption and lobe-selection weights.
+        return sampleHairReflection(lobe, surface.hairScattering, surface.wo, u, f, pdf);
+    }
     if (kLayered && lobe.kind == LOBE_LAYERS) {
         const Basis basis = basisAround(lobe.normal);
         const shading::LtVec d = shading::ltSample(surface.layers, layerLocal(basis, surface.wo), u.x, u.y);
@@ -1704,6 +1798,7 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
     thread const Coat& coat = surface.coat;
     if (!kCoat || !(lobe.flags & LOBE_COATED) || coat.ratio == 1.f)
         return sampleWithFacets(surface, lobe, surface.wo, u);
+    if (coatedGlass(lobe)) return coat.cosine > 0.f ? sampleWithFacets(surface, lobe, coat.wo, u) : float3(0.f);
     const bool returns = hasReturns(coat, lobe);
     if (returns) {
         if (coat.cosine <= 0.f) return 0.f;
@@ -1734,9 +1829,12 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
 
 inline float3 lobeAlbedo(thread const Lobe& lobe, float3 wo)
 {
+    if (lobe.spherical()) return lobe.diffuse() ?
+        lobe.weight * (hairDiffuseCosine(lobe.normal, wo) * (kInvPi * kInvPi)) : lobe.weight;
     const float c = saturate(dot(lobe.normal, wo));
     switch (lobe.kind) {
     case LOBE_LAMBERT:
+    case LOBE_TOON_DIFFUSE:
     case LOBE_OREN:
     case LOBE_EON:
     case LOBE_POROUS:
@@ -2011,10 +2109,12 @@ inline float3 addPhysicalLayers(thread Surface& surface, const device Frame& fra
 }
 
 inline float3 slopeCovariance(const device Frame& frame, const device Tile* tiles,
-                              const device Material& material, thread const GraphContext& ctx, float side)
+                              const device Material& material, thread const GraphContext& ctx, float side,
+                              float inputDial)
 {
+    const float scale = normalVarianceScale(material, inputDial);
     if (material.normalVarianceMoments < 0) {
-        return evaluate(frame, tiles, material.normalVariance, ctx) * material.normalVarianceDial;
+        return evaluate(frame, tiles, material.normalVariance, ctx) * scale;
     }
     const device Texture& texture = frame.textures[material.normalVariance.texture];
     if (!(texture.flags & TEXTURE_WRAP) && (any(ctx.st < 0.f) || any(ctx.st > 1.f))) return 0.f;
@@ -2026,7 +2126,7 @@ inline float3 slopeCovariance(const device Frame& frame, const device Tile* tile
     const float2 flip = select(float2(1.f), float2(-1.f), float2(texture.scaleX, texture.scaleY) < 0.f);
     const float2 s = flip * float2(texture.rotationCos, texture.rotationSin);
     const float2 t = flip * float2(-texture.rotationSin, texture.rotationCos);
-    return material.normalVarianceDial * float3(dot(s * s, v) + 2.f * s.x * s.y * c,
+    return scale * float3(dot(s * s, v) + 2.f * s.x * s.y * c,
                                                  dot(t * t, v) + 2.f * t.x * t.y * c,
                                                  side * (dot(s * t, v) + (s.x * t.y + s.y * t.x) * c));
 }
@@ -2105,6 +2205,8 @@ inline void adjustColors(const device Frame& frame, thread const Hit& hit, const
     c.diffuseTransmission = saturate(gradeValue(c.diffuseTransmission, amount, h, s, g));
 }
 
+#include "NativeUsdParameters.h"
+
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
                          thread const GraphContext& ctx, float3 smooth, float side, bool entering, float minRoughness,
@@ -2114,6 +2216,14 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     surface.emission = evaluate(frame, tiles, material.emission, ctx);
     if (material.flags & MATERIAL_DWA_EMISSION) surface.emission = max(float3(0.f), surface.emission);
     surface.scatter = {};
+    if ((kExtraFeatures & EXTRA_HAIR_DIFFUSE) && material.hairModel == HAIR_DIFFUSE) {
+        buildHairDiffuse(surface, frame, tiles, material, ctx, walks);
+        return;
+    }
+    if ((kExtraFeatures & EXTRA_HAIR_DIFFUSE) && material.hairModel == HAIR_REFLECTION) {
+        buildHairReflection(surface, frame, tiles, material, ctx, diffuseOnly, minRoughness);
+        return;
+    }
 #define VALUE(name) evaluate(frame, tiles, material.name, ctx)
 #define AMOUNT(name) saturate(average(VALUE(name)))
 
@@ -2171,6 +2281,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
     }
 
+    const SurfaceIndices indices = usdSurfaceIndices(frame, tiles, material, ctx);
     const float specular = diffuseOnly ? 0.f : (adjust ? adjustedSpecular.x : AMOUNT(specular));
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     const float nm = kSurfaceExtras && entering && !diffuseOnly &&
@@ -2181,7 +2292,9 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     const device float* dielectricFilm = nm > 0.f && material.dielectricFilm >= 0
         ? filmSlice(frame.curves + material.dielectricFilm, mappedFilm, nm, dielectricBlend) : nullptr;
     float transmission = diffuseOnly || !kGlass ? 0.f : AMOUNT(transmission);
-    if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) transmission = 1.f - transmission;
+    if (kGlass && (material.flags & MATERIAL_OPACITY) && !diffuseOnly) {
+        transmission = usdUsesCutout(frame, tiles, material, ctx) ? 0.f : 1.f - transmission;
+    }
     // Use the same response for the base lobe and the refraction
     // correction inside each covered column, including zero-thickness gaps.
     float conductorBlend = 0.f;
@@ -2204,7 +2317,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     float lostBumps = 0.f;
     if (material.normalFiltering > 0.f && surface.normalLength != 1.f) {
         // Toksvig: the bumps the image pyramid lost become roughness
-        const float remains = clamp(mix(1.f, surface.normalLength, material.normal.value.x), .01f, 1.f);
+        const float remains = clamp(mix(1.f, surface.normalLength, surface.inputNormalDial), .01f, 1.f);
         lostBumps = (1.f - remains) / remains;
         roughness = mix(roughness, sqrt(lostBumps + roughness * roughness), material.normalFiltering);
         secondRoughness = mix(secondRoughness, sqrt(lostBumps + secondRoughness * secondRoughness), material.normalFiltering);
@@ -2336,7 +2449,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     // variances, before applying the path's roughness floor.
     float internal = 0.f;
     if (kCoat && entering && coat > 0.f && (flags & MATERIAL_COAT_DARKEN)) {
-        const float eta = material.coatIor;
+        const float eta = indices.coat;
         internal = max(0.f, 1.f - (1.f - square((eta - 1.f) / (eta + 1.f))) / square(eta));
     }
     bool polished = false;
@@ -2345,17 +2458,17 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         AMOUNT(diffuseRoughness) == 0.f && AMOUNT(translucency) == 0.f &&
         !(flags & MATERIAL_WALK) && !(material.filmTarget == 2 && dielectricFilm)) {
         const float3 n = surface.coatN;
-        polished = shading::supportsPigmentCoat(material.coatIor, dot(n, surface.wo),
+        polished = shading::supportsPigmentCoat(indices.coat, dot(n, surface.wo),
                      max((adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)), minRoughness), length_squared(n - surface.n),
                      length_squared(n - adaptNormal(n, surface.ng, surface.wo)));
     }
     if (polished) {
         // The pigment accounts for both crossings. No ordinary attenuator.
-        if (material.coatIor > 1.f) {
+        if (indices.coat > 1.f) {
             Lobe delta = {};
             delta.kind = LOBE_POLISHED_MIRROR;
             delta.normal = surface.coatN;
-            delta.ratio = 1.f / material.coatIor;
+            delta.ratio = 1.f / indices.coat;
             delta.weight = coat;
             delta.under = 1.f;
             surface.lobes[surface.count++] = delta;
@@ -2363,7 +2476,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     } else if (kCoat && coat > 0.f) {
         if (entering && (flags & MATERIAL_COAT_ROUGHEN)) {
             const float mu = saturate(dot(smooth, surface.wo));
-            const float t = sqrt(max(square(material.coatIor) - 1.f + square(mu), kMapEpsilon));
+            const float t = sqrt(max(square(indices.coat) - 1.f + square(mu), kMapEpsilon));
             const float width = (adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)) * sqrt(min(.5f * abs(1.f - mu / t), 1.f));
             const float spread = 2.f * square(square(width));
             roughness = mix(roughness, sqrt(sqrt(min(1.f, square(square(roughness)) + spread))), coat);
@@ -2373,7 +2486,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         lobe.kind = LOBE_DIELECTRIC;
         lobe.film = material.filmTarget == 2 ? dielectricFilm : nullptr;
         lobe.filmBlend = dielectricBlend;
-        lobe.ratio = outside ? 1.f / material.coatIor : material.coatIor;
+        lobe.ratio = outside ? 1.f / indices.coat : indices.coat;
         lobe.average = dielectricAverage(1.f / lobe.ratio);
         lobe.flags = flags & MATERIAL_BECKMANN_COAT ? LOBE_BECKMANN : 0;
         if (layered) {
@@ -2384,7 +2497,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             top.thickness = max(0.f, average(VALUE(coatThickness)));
             top.color = saturate(VALUE(coatColor));
             const bool absorbs = top.thickness > 0.f && any(top.color != 1.f);
-            const bool bends = (flags & MATERIAL_BENDING_COAT) && !thin && material.coatIor != 1.f;
+            const bool bends = (flags & MATERIAL_BENDING_COAT) && !thin && indices.coat != 1.f;
             if (((flags & MATERIAL_BENDING_COAT) && !thin) || absorbs) lobe.average = 0.f;
             if (!absorbs) top.thickness = 0.f;
             const float topCosine = max(0.f, dot(top.normal, surface.wo));
@@ -2434,7 +2547,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     }
     float through = max(0.f, fabricThrough);
     const float3 variance = kSurfaceExtras && (material.flags & MATERIAL_DIRECTIONAL_NORMAL)
-        ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side) : float3(0.f);
+        ? slopeCovariance(frame, tiles, material, ctx, entering ? side : -side, surface.inputNormalDial) : float3(0.f);
     const bool filteredBase = any(variance != float3(0.f));
     const float metal = specular * metallic;
     if (metal > kLightEpsilon) {
@@ -2466,8 +2579,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         float3 filmUnder = 1.f;
         if (max(specular, transmission) > kLightEpsilon) {
             // From the inside both use the index of refraction, as light is lost otherwise
-            const float reflecting = entering ? 1.f / material.ior : thin ? 1.f / material.glassIor : material.glassIor;
-            const float bending = outside ? 1.f / material.glassIor : material.glassIor;
+            const float reflecting = entering ? 1.f / indices.primary : thin ? 1.f / indices.glass : indices.glass;
+            const float bending = outside ? 1.f / indices.glass : indices.glass;
             const bool ownRoughness = material.flags & MATERIAL_OWN_GLASS_ROUGHNESS;
             for (int i = 0; i < 2; ++i) {
                 const float share = i ? second : 1.f - second;
@@ -2522,7 +2635,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 }
                 if (reflected > kLightEpsilon && transmitted < 1.f) {
                     const bool directional = eon && transmitted == 0.f && !(lobe.flags & LOBE_BECKMANN) &&
-                                             material.ior == material.glassIor;
+                                             indices.primary == indices.glass;
                     if (kSurfaceExtras && lobe.film) {
                         const float spread = saturate(1.f - pow(1.f - glassBlur * glassBlur, 3.f));
                         filmUnder *= filmTransmission(lobe, bent, reflected, spread);
@@ -2562,9 +2675,11 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             lobe.kind = eon ? LOBE_EON : diffuseWidth > 0.f ? LOBE_OREN : LOBE_LAMBERT;
             lobe.color = albedo * stays;
             lobe.roughness = lobe.kind == LOBE_LAMBERT ? 1.f : diffuseWidth;
-            if (polished) {
+            if (kToon && material.toonIndex) {
+                setupToonDiffuse(frame, tiles, ctx, material, smooth, lobe);
+            } else if (polished) {
                 lobe.kind = LOBE_PIGMENT;
-                lobe.ratio = material.coatIor;
+                lobe.ratio = indices.coat;
                 lobe.reflected = coat;
                 const float thickness = max(0.f, average(VALUE(coatThickness)));
                 const float3 tint = saturate(VALUE(coatColor));
@@ -2627,9 +2742,12 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
         l.pick = 0.f;
         if (maxOf(l.under) <= 0.f) continue;
-        if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TRANSLUCENT && dot(l.normal, surface.wo) <= 0.f) continue;
+        if (l.kind != LOBE_LAMBERT && l.kind != LOBE_TOON_DIFFUSE && l.kind != LOBE_TRANSLUCENT &&
+            dot(l.normal, surface.wo) <= 0.f) continue;
         float3 strength;
-        if (kCoat && (l.flags & LOBE_COATED)) {
+        if (coatedGlass(l)) {
+            strength = coatedGlassAlbedo(surface, l);
+        } else if (kCoat && (l.flags & LOBE_COATED)) {
             strength = lobeAlbedo(l, surface.coat.ratio == 1.f ? surface.wo : surface.coat.wo) * surface.coat.through;
         } else {
             strength = lobeAlbedo(l, surface.wo);
@@ -2663,7 +2781,7 @@ inline bool splitSurface(const device Frame& frame, thread const Surface& surfac
     uint seen = 0;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (lobe.pick <= 0.f || lobe.transmits() != below || !(visibility & lobe.mask())) continue;
+        if (lobe.pick <= 0.f || !lobe.matchesSide(below) || !(visibility & lobe.mask())) continue;
         float p;
         const uint event = lobe.event();
         seen |= 1u << event;
@@ -2680,7 +2798,7 @@ inline float3 evalSurface(const device Frame& frame, thread const Surface& surfa
     const bool below = dot(wi, surface.ng) <= 0.f;
     for (uint i = 0; i < surface.count; ++i) {
         thread const Lobe& lobe = surface.lobes[i];
-        if (lobe.pick <= 0.f || lobe.transmits() != below) continue;
+        if (lobe.pick <= 0.f || !lobe.matchesSide(below)) continue;
         float p;
         const float3 value = evalLobe(frame, surface, lobe, wi, p);
         pdf += lobe.pick * p;

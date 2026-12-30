@@ -39,6 +39,10 @@ public:
 
     virtual BBox3f computeAABB() const override;
 
+    // Static primitive, so each motion step has the same bounds. Emissive volumes
+    // size their sampling grid from this.
+    virtual BBox3f computeAABBAtTimeStep(int /*timeStep*/) const override { return computeAABB(); }
+
     virtual size_t getMemory () const override
     {
         return sizeof(Sphere) - sizeof(NamedPrimitive) + NamedPrimitive::getMemory();

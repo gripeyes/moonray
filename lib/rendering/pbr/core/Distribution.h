@@ -256,6 +256,9 @@ public:
     /// At this point a optional mapping can also be applied.
     void tabulateCdf(const Mapping mapping = PLANAR);
 
+    const GuideDistribution1D& marginalCdf() const { return *mMarginal; }
+    const GuideDistribution1D& conditionalCdf(size_type row) const { return *mConditional[row]; }
+
     float pdfNearest(const float u, const float v) const;
     float pdfBilinear(const float u, const float v) const;
 
@@ -361,6 +364,7 @@ public:
 
     int getWidth()  const { return mWidth;  }
     int getHeight() const { return mHeight; }
+    const Distribution2D& baseDistribution() const { return *mDistribution[0]; }
 
     /// Return the pdf of sampling the given (u, v) value
     /// Note: the mapping only affects the weight of the distribution

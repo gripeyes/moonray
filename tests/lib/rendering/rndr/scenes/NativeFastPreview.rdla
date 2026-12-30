@@ -1,0 +1,46 @@
+SceneVariables {
+    ["image_width"] = 96,
+    ["image_height"] = 72,
+    ["pixel_samples"] = 4,
+    ["sampling_mode"] = 0,
+    ["sample_clamping_value"] = 0,
+    ["scene_scale"] = 1,
+    ["bsdf_samples"] = 1,
+    ["light_samples"] = 1,
+    ["max_diffuse_depth"] = 1,
+    ["lights_visible_in_camera"] = false,
+}
+PerspectiveCamera("/camera") {
+    ["node_xform"] = translate(0, 0, 5),
+    ["focal"] = 30,
+}
+local lights = LightSet("/lights") {}
+local card = RdlMeshGeometry("/card") {
+    ["vertex_list_0"] = {Vec3(-1.7, -1.2, -1.5), Vec3(1.7, -1.2, -1.5), Vec3(1.7, 1.2, -1.5), Vec3(-1.7, 1.2, -1.5)},
+    ["face_vertex_count"] = {4},
+    ["vertices_by_index"] = {0, 1, 2, 3},
+    ["uv_list"] = {Vec2(0, 0), Vec2(1, 0), Vec2(1, 1), Vec2(0, 1)},
+    ["is_subd"] = false,
+}
+local cardMaterial = DwaEmissiveMaterial("/cardMaterial") {
+    ["emission"] = Rgb(1, 1, 1),
+}
+GeometrySet("/geometry") {card}
+Layer("/layer") {{card, "", cardMaterial, lights}}
+
+RenderOutput("/beauty") {
+    ["result"] = "beauty",
+    ["channel_name"] = "beauty",
+    ["file_name"] = "native-fast-preview.exr",
+}
+RenderOutput("/alpha") {
+    ["result"] = "alpha",
+    ["channel_name"] = "alpha",
+    ["file_name"] = "native-fast-preview.exr",
+}
+RenderOutput("/state") {
+    ["result"] = "state variable",
+    ["state_variable"] = "Ng",
+    ["channel_name"] = "normal",
+    ["file_name"] = "native-fast-preview.exr",
+}

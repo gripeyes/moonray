@@ -1,0 +1,44 @@
+SceneVariables {
+    ["image_width"] = 160, ["image_height"] = 72,
+    ["pixel_samples"] = 64, ["sampling_mode"] = 0,
+    ["enable_motion_blur"] = true, ["motion_steps"] = {-.25,.25}
+}
+PerspectiveCamera("/camera") {
+    ["node_xform"] = translate(0,0,6), ["focal"] = 24,
+    ["mb_shutter_open"] = -.25, ["mb_shutter_close"] = .25
+}
+LightSet("/lights") {}
+CheckerboardMap("/checker") {
+    ["color_A"] = Rgb(.04,.3,.85), ["color_B"] = Rgb(.8,.4,.06),
+    ["num_u_tiles"] = 4, ["num_v_tiles"] = 4
+}
+DwaBaseMaterial("/material") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0), ["show_emission"] = true,
+    ["emission_color"] = bind(CheckerboardMap("/checker"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/prototype") {
+    ["node_xform"] = translate(100,0,0),
+    ["vertex_list_0"] = {Vec3(-.6,-.6,0),Vec3(.6,-.6,0),Vec3(.6,.6,0),Vec3(-.6,.6,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+RdlInstancerGeometry("/static") {
+    ["node_xform"] = translate(-1.6,0,0),
+    ["references"] = {RdlMeshGeometry("/prototype")}, ["positions"] = {Vec3(0,0,0)}
+}
+RdlInstancerGeometry("/scale-motion") {
+    ["node_xform"] = blur(
+        Mat4(.55,0,0,0, 0,1.3,0,0, 0,0,1,0, 1.15,-.1,0,1),
+        Mat4(1.7,0,0,0, 0,.65,0,0, 0,0,1,0, 1.65,.2,0,1)),
+    ["references"] = {RdlMeshGeometry("/prototype")}, ["positions"] = {Vec3(0,0,0)}
+}
+GeometrySet("/geometry") {
+    RdlMeshGeometry("/prototype"), RdlInstancerGeometry("/static"),
+    RdlInstancerGeometry("/scale-motion")
+}
+Layer("/layer") {
+    {RdlMeshGeometry("/prototype"),"",DwaBaseMaterial("/material"),LightSet("/lights"),undef(),undef()},
+    {RdlInstancerGeometry("/static"),"",DwaBaseMaterial("/material"),LightSet("/lights"),undef(),undef()},
+    {RdlInstancerGeometry("/scale-motion"),"",DwaBaseMaterial("/material"),LightSet("/lights"),undef(),undef()},
+}

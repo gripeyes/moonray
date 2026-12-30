@@ -152,6 +152,9 @@ public:
 
     // Flat groups of three positions in shutter-open render space.
     bool getEmitterTriangles(std::vector<scene_rdl2::math::Vec3f>& points, size_t limit) const;
+    bool getEmitterVertexData(std::vector<scene_rdl2::math::Vec3f>& open,
+                              std::vector<scene_rdl2::math::Vec3f>& close, size_t limit,
+                              std::vector<scene_rdl2::math::Vec2f>* st) const;
 
 private:
     void initAttributeKeys(const scene_rdl2::rdl2::SceneClass &sc);

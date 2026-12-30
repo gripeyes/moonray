@@ -1,0 +1,83 @@
+SceneVariables {
+    ["image_width"] = 192, ["image_height"] = 60,
+    ["pixel_samples"] = 16, ["sampling_mode"] = 0
+}
+PerspectiveCamera("/cam") { ["node_xform"] = translate(0,0,6), ["focal"] = 24 }
+LightSet("/lights") {}
+UserData("/reference") {
+    ["vec3f_key"] = "ref_P",
+    ["vec3f_values_0"] = {Vec3(1,.4,2),Vec3(0,.1,2),Vec3(0,.7,2),Vec3(1,.8,2)}
+}
+RampMap("/r0") {
+    ["space"] = 5, ["ramp_type"] = 1,
+    ["positions"] = {0,1}, ["colors"] = {Rgb(.1,.2,.9),Rgb(1,.3,.1)},
+    ["interpolations"] = {1,1}
+}
+RampMap("/r1") {
+    ["space"] = 5, ["ramp_type"] = 1,
+    ["positions"] = {0,1}, ["colors"] = {Rgb(.1,.2,.9),Rgb(1,.3,.1)},
+    ["interpolations"] = {1,1}
+}
+RampMap("/r2") {
+    ["space"] = 5, ["ramp_type"] = 3,
+    ["positions"] = {0,1}, ["colors"] = {Rgb(.1,.2,.9),Rgb(1,.3,.1)},
+    ["interpolations"] = {1,1}
+}
+RampMap("/r3") {
+    ["space"] = 6, ["ramp_type"] = 1,
+    ["positions"] = {0,1}, ["colors"] = {Rgb(.1,.2,.9),Rgb(1,.3,.1)},
+    ["interpolations"] = {1,1}
+}
+
+DwaBaseMaterial("/m0") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(RampMap("/r0"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g0") {
+    ["primitive_attributes"] = {UserData("/reference")},
+    ["vertex_list_0"] = {Vec3(-3.1,-.8,0),Vec3(-1.7,-.8,0),Vec3(-1.7,.8,0),Vec3(-3.1,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+
+DwaBaseMaterial("/m1") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(RampMap("/r1"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g1") {
+    ["vertex_list_0"] = {Vec3(-1.5,-.8,0),Vec3(-0.1,-.8,0),Vec3(-0.1,.8,0),Vec3(-1.5,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+
+DwaBaseMaterial("/m2") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(RampMap("/r2"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g2") {
+    ["primitive_attributes"] = {UserData("/reference")},
+    ["vertex_list_0"] = {Vec3(0.1,-.8,0),Vec3(1.5,-.8,0),Vec3(1.5,.8,0),Vec3(0.1,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+
+DwaBaseMaterial("/m3") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0),
+    ["show_emission"] = true, ["emission_color"] = bind(RampMap("/r3"),Rgb(1,1,1))
+}
+RdlMeshGeometry("/g3") {
+    ["vertex_list_0"] = {Vec3(1.7,-.8,0),Vec3(3.1,-.8,0),Vec3(3.1,.8,0),Vec3(1.7,.8,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)},
+    ["is_subd"] = false
+}
+GeometrySet("/geometry") { RdlMeshGeometry("/g0"),RdlMeshGeometry("/g1"),RdlMeshGeometry("/g2"),RdlMeshGeometry("/g3") }
+Layer("/layer") {
+    {RdlMeshGeometry("/g0"),"",DwaBaseMaterial("/m0"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/g1"),"",DwaBaseMaterial("/m1"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/g2"),"",DwaBaseMaterial("/m2"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/g3"),"",DwaBaseMaterial("/m3"),LightSet("/lights"),undef(),undef()},
+}

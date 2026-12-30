@@ -1,0 +1,52 @@
+SceneVariables {
+    ["image_width"] = 192, ["image_height"] = 84,
+    ["pixel_samples"] = 16, ["sampling_mode"] = 0
+}
+PerspectiveCamera("/camera") { ["node_xform"] = translate(0,0,6), ["focal"] = 24 }
+LightSet("/lights") {}
+CheckerboardMap("/checker") {
+    ["color_A"] = Rgb(.3,.15,.8), ["color_B"] = Rgb(.76,.6,.05),
+    ["num_u_tiles"] = 2, ["num_v_tiles"] = 3
+}
+local modes = {0,1,2,3,4,5,6,7}
+for i,mode in ipairs(modes) do
+    RgbToFloatMap("/luma"..i) {
+        ["input"] = bind(CheckerboardMap("/checker"),Rgb(1,1,1)), ["mode"] = mode
+    }
+end
+local materials = {}
+for i=1,3 do
+    FloatToRgbMap("/pack"..i) {
+        ["R"] = bind(RgbToFloatMap("/luma"..(3*i-2)),.5),
+        ["G"] = bind(RgbToFloatMap("/luma"..(3*i-1)),.5),
+        ["B"] = bind(RgbToFloatMap("/luma"..math.min(3*i,8)),.5)
+    }
+    materials[i] = DwaBaseMaterial("/material"..i) {
+        ["specular"] = 0, ["albedo"] = Rgb(0,0,0), ["show_emission"] = true,
+        ["emission_color"] = bind(FloatToRgbMap("/pack"..i),Rgb(1,1,1))
+    }
+end
+ND_combine2_vector2("/pair") {
+    ["in1"] = bind(CheckerboardMap("/checker"),.4), ["in2"] = .57
+}
+materials[4] = DwaBaseMaterial("/material4") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0), ["show_emission"] = true,
+    ["emission_color"] = bind(ND_combine2_vector2("/pair"),Rgb(1,1,1))
+}
+local meshes = {}
+for i=1,4 do
+    local x = 1.48*(i-2.5)
+    meshes[i] = RdlMeshGeometry("/panel"..i) {
+        ["vertex_list_0"] = {Vec3(x-.65,-.74,0),Vec3(x+.65,-.74,0),
+                            Vec3(x+.65,.74,0),Vec3(x-.65,.74,0)},
+        ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+        ["uv_list"] = {Vec2(0,0),Vec2(1,0),Vec2(1,1),Vec2(0,1)}, ["is_subd"] = false
+    }
+end
+GeometrySet("/geometry") { meshes[1], meshes[2], meshes[3], meshes[4] }
+Layer("/layer") {
+    {meshes[1],"",materials[1],LightSet("/lights"),undef(),undef()},
+    {meshes[2],"",materials[2],LightSet("/lights"),undef(),undef()},
+    {meshes[3],"",materials[3],LightSet("/lights"),undef(),undef()},
+    {meshes[4],"",materials[4],LightSet("/lights"),undef(),undef()},
+}

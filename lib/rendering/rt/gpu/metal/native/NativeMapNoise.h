@@ -58,21 +58,27 @@ inline float noiseGain(float value, float gain)
     return 1.f - .5f * noiseBias(2.f - 2.f * value, 1.f - gain);
 }
 
-inline float noiseChannel(const device float* settings, const device float* table,
-                          const device MapInstruction& op, float3 p)
+inline float noiseRawChannel(float level, const device float* table, float3 p, float2 fractal)
 {
-    const float level = settings[NOISE_LEVEL];
     const int octaves = int(ceil(max(0.f, level)));
     float scale = 1.f;
     float noise = 0.f;
     for (int i = 0; i < octaves; ++i) {
         if (i + 1 == octaves) scale *= 1.f - (float(octaves) - level);
         noise += noiseLattice(table, p) * scale;
-        p *= settings[NOISE_LACUNARITY];
-        scale *= settings[NOISE_PERSISTENCE];
+        p *= fractal.x;
+        scale *= fractal.y;
     }
 
-    float value = noiseGain(noiseBias((noise + 1.f) * .5f, settings[NOISE_BIAS]), settings[NOISE_GAIN]);
+    return (noise + 1.f) * .5f;
+}
+
+inline float noiseChannel(const device float* settings, const device float* table,
+                          const device MapInstruction& op, float3 p)
+{
+    const float2 fractal = float2(settings[NOISE_LACUNARITY], settings[NOISE_PERSISTENCE]);
+    const float raw = noiseRawChannel(settings[NOISE_LEVEL], table, p, fractal);
+    float value = noiseGain(noiseBias(raw, settings[NOISE_BIAS]), settings[NOISE_GAIN]);
     if (op.flags & MAP_NOISE_INVERT) value = 1.f - value;
     if (op.flags & MAP_NOISE_SMOOTH) {
         const float t = saturate((value - op.thresholdMin) / (op.thresholdMax - op.thresholdMin));
@@ -81,22 +87,39 @@ inline float noiseChannel(const device float* settings, const device float* tabl
     return value * op.amount;
 }
 
+#include "NativeNoiseDomain.metal.h"
+
+inline float3 noisePosition(const device float* settings, const device float* table,
+                            const device MapInstruction& op, thread const GraphContext& ctx,
+                            thread const float3* results)
+{
+    float3 p = ctx.position;
+    if (op.lowerInput == NOISE_TEXTURE) p = float3(ctx.st, 0.f);
+    if (op.lowerInput == NOISE_INPUT ||
+        ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && op.lowerInput == NOISE_REFERENCE))
+        p = results[op.amountInput];
+    const float2 domain = noiseDomainControls(settings, op, results);
+    if ((kExtraFeatures & EXTRA_NOISE_DOMAIN) &&
+        (op.lowerInput == NOISE_TRANSFORMED || op.lowerInput == NOISE_TRANSFORMED_REFERENCE)) {
+        p = results[op.amountInput];
+    } else {
+        p *= domain.x;
+        p = p.x * noiseTableVector(settings + NOISE_BASIS_X) +
+            p.y * noiseTableVector(settings + NOISE_BASIS_Y) +
+            p.z * noiseTableVector(settings + NOISE_BASIS_Z) +
+            noiseTableVector(settings + NOISE_TRANSLATE);
+    }
+    if (domain.y != 0.f) p += noiseLattice(table, p) * domain.y;
+
+    return p;
+}
+
 inline float3 evaluateMapNoise(const device Frame& frame, const device MapInstruction& op,
                                thread const GraphContext& ctx, thread const float3* results)
 {
     const device float* settings = frame.curves + op.input.texture;
     const device float* table = settings + NOISE_FIRST_TABLE;
-    float3 p = ctx.position;
-    if (op.lowerInput == NOISE_TEXTURE) p = float3(ctx.st, 0.f);
-    if (op.lowerInput == NOISE_INPUT) p = results[op.amountInput];
-    p *= settings[NOISE_FREQUENCY];
-    p = p.x * noiseTableVector(settings + NOISE_BASIS_X) +
-        p.y * noiseTableVector(settings + NOISE_BASIS_Y) +
-        p.z * noiseTableVector(settings + NOISE_BASIS_Z) +
-        noiseTableVector(settings + NOISE_TRANSLATE);
-    const float distortion = settings[NOISE_DISTORTION];
-    if (distortion != 0.f) p += noiseLattice(table, p) * distortion;
-
+    const float3 p = noisePosition(settings, table, op, ctx, results);
     const float r = noiseChannel(settings, table, op, p);
     if (op.flags & MAP_NOISE_RGB) {
         constexpr int tableFloats = kNoiseTableSize * kNoiseEntry;

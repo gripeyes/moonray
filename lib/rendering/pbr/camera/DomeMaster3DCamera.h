@@ -25,6 +25,21 @@ public:
     /// Constructor
     explicit DomeMaster3DCamera(const scene_rdl2::rdl2::Camera* rdlCamera);
 
+    void getProjectionParameters(float* params, bool& zenith, bool& flipX, bool& flipY, bool& stereo) const
+    {
+        params[0] = .5f * mFOVHorizontalAngleRadians;
+        params[1] = .5f * mFOVVerticalAngleRadians;
+        params[2] = mImageResolutionWidthReciprocal;
+        params[3] = mImageResolutionHeightReciprocal;
+        params[4] = mInterocularOffset;
+        params[5] = mParallaxDistance;
+        zenith = mZenithMode;
+        flipX = mFlipRayX;
+        flipY = mFlipRayY;
+        stereo = mStereoView != StereoView::CENTER;
+    }
+    bool hasInterocularDistanceMap() const { return mTextureHandle != nullptr; }
+
 private:
     void initAttributeKeys(const scene_rdl2::rdl2::SceneClass& sceneClass);
 

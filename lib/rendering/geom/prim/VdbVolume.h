@@ -485,6 +485,47 @@ public:
     }
 
 
+    /// Affine scalar density without velocity advection or moving basis vectors.
+    const openvdb::FloatGrid* getNativeDensityGrid(scene_rdl2::math::Vec3f& translation) const
+    {
+        if (mTopologyIntersectors.empty() || !mLinearTransform[0] || !mLinearTransform[1] ||
+            (mVdbVelocity && mVdbVelocity->hasVelocityGrid())) return nullptr;
+        translation = scene_rdl2::math::Vec3f(0.f);
+        if (mIsMotionBlurOn) {
+            const auto& start = mPrimToRender[0];
+            const auto& end = mPrimToRender[1];
+            if (start.vx != end.vx || start.vy != end.vy || start.vz != end.vz || start.vw.w != end.vw.w) {
+                return nullptr;
+            }
+            translation = scene_rdl2::math::Vec3f(end.vw.x - start.vw.x,
+                                                   end.vw.y - start.vw.y,
+                                                   end.vw.z - start.vw.z);
+        }
+        return mTopologyGrid.get();
+    }
+
+    const openvdb::VectorGrid* getBakedExtinctionGrid() const
+    {
+        return mBakedDensitySampler.mIsValid ? mBakedDensityGrid.get() : nullptr;
+    }
+    const scene_rdl2::math::Color& getUniformExtinction() const { return mDensityColor; }
+    const openvdb::VectorGrid* getEmissionGrid() const { return mEmissionGrid.get(); }
+    const scene_rdl2::math::Mat4f& getDensityRenderToIndex() const
+    {
+        return mLinearTransform[0]->mRenderToIndex;
+    }
+
+    const openvdb::CoordBBox& getDensityIndexBounds() const
+    {
+        return mTopologyIntersectors.front().bbox();
+    }
+
+    openvdb::CoordBBox getActiveVoxelBounds() const { return mTopologyGrid->evalActiveVoxelBoundingBox(); }
+
+    const auto& getDensityTopology() const { return mTopologyIntersectors.front().tree(); }
+
+    Interpolation getDensityInterpolation() const { return mInterpolationMode; }
+
     // This transformation is only used for baking the volume shader into a grid.
     // We only return the first time sample because currently volume shaders do not
     // blur with the geometry. Blurring VolumeShaders is a TODO if requested.

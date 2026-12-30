@@ -6,11 +6,14 @@
 /// so it goes around the tile queue and the thread pool.
 
 #include "RenderDriver.h"
+#include "native/NativeOutputDeep.h"
 
 #include "AdaptiveRenderTilesTable.h"
 #include "RenderContext.h"
 #include "ResumeHistoryMetaData.h"
 #include "native/NativeRenderer.h"
+#include "native/NativeOutputSampleMapPass.h"
+#include "native/NativeOutputCheckpoint.h"
 
 #include <scene_rdl2/render/logging/logging.h>
 
@@ -59,10 +62,18 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
     fs.mRenderContext->getResumeHistoryMetaData()->setMCRTStintStartTime();
 
     Film& film = *driver->mFilm;
+    const bool deep = film.getDeepBuffer() != nullptr;
+    if (deep) configureNativeDeep(*film.getDeepBuffer(), fs.mMaxSamplesPerPixel);
     const auto& tiles = *driver->getTiles();
+    const auto& displayFilters = driver->getDisplayFilterDriver();
+    const auto updateDisplayFilters = [&] {
+        if (!displayFilters.hasDisplayFilters()) return;
+        displayFilters.requestAllTilesUpdate();
+        if (fs.mRenderMode == RenderMode::PROGRESSIVE || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST)
+            fs.mRenderContext->runDisplayFiltersBatch();
+    };
     const bool adaptive = fs.mSamplingMode == SamplingMode::ADAPTIVE;
-    const unsigned uniform = adaptive ? fs.mMinSamplesPerPixel : fs.mMaxSamplesPerPixel;
-    const unsigned most = fs.mMaxSamplesPerPixel;
+    unsigned most = fs.mMaxSamplesPerPixel;
 
     // One render thread's state for each parallel worker
     std::vector<mcrt_common::ThreadLocalState*> states;
@@ -75,12 +86,36 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
     };
 
     std::vector<NativeRenderer::Pixel> pixels;
-    std::vector<unsigned> counts(size_t(fs.mWidth) * fs.mHeight, 0);
+    std::vector<unsigned> counts(adaptive ? size_t(fs.mWidth) * fs.mHeight : 0, 0);
     for (const auto& tile : tiles) {
         for (unsigned y = tile.mMinY; y < tile.mMaxY; ++y) {
             for (unsigned x = tile.mMinX; x < tile.mMaxX; ++x) pixels.push_back({x, y, 0});
         }
     }
+
+    const auto sampleLimit = [&fs](const NativeRenderer::Pixel& pixel) {
+        return computeTotalNumSamples(fs, 0, pixel.x, pixel.y);
+    };
+    if (fs.mPixelSampleMap) {
+        most = 0;
+        for (const auto& pixel : pixels) most = std::max(most, sampleLimit(pixel));
+    }
+    const unsigned uniform = adaptive ? fs.mMinSamplesPerPixel : most;
+
+    const auto render = [&](const std::vector<NativeRenderer::Pixel>& batch, unsigned samples, size_t& rendered) {
+        if (fs.mPixelSampleMap) {
+            const auto submit = [&](const auto& group, unsigned groupSamples, unsigned total) {
+                return native.renderPass(fs, film, group, groupSamples, cancelled, total);
+            };
+            return renderNativeSampleMapPass(batch, samples, sampleLimit, submit, rendered);
+        }
+        const bool good = native.hasDeepVolume()
+            ? native.renderDeepVolume(fs, film, batch, samples, primary, cancelled)
+            : native.renderPass(fs, film, batch, samples, cancelled);
+        if (!good) return false;
+        rendered += batch.size() * samples;
+        return true;
+    };
 
     const auto countProgress = [driver](size_t rendered) {
         // The progress bar counts in passes of the tile queue
@@ -124,26 +159,31 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
             const double fitting = limit / (secondsPerSample * pixels.size());
             samples = std::min(samples, unsigned(std::min(std::max(fitting, 1.), 4096.)));
         }
-        samples = std::min(samples, (done < uniform ? uniform : most) - done);
+        samples = native.hasDeepVolume() ? uniform :
+                  deep ? 1u : std::min(samples, (done < uniform ? uniform : most) - done);
 
         const double before = scene_rdl2::util::getSeconds();
         const bool first = done == 0;
         bool good = true;
+        size_t rendered = 0;
         if (first && !coarse.empty()) {
             for (size_t i = 0; good && i < coarse.size(); ++i) {
                 if (coarse[i].empty()) continue;
-                good = native.renderPass(fs, film, coarse[i], 1, cancelled);
+                size_t batchRendered = 0;
+                good = render(coarse[i], 1, batchRendered);
+                rendered += batchRendered;
                 if (good && i + 1 < coarse.size()) {
+                    if (i > 0) updateDisplayFilters();
                     driver->setReadyForDisplay();
                     if (driver->mStopAtFrameReadyForDisplay) return NativeResult::CANCELED;
                     primary->mCurrentPassIdx = 1;       // can be cancelled from here on
                 }
-                if (good) countProgress(coarse[i].size());
+                countProgress(batchRendered);
             }
             std::vector<std::vector<NativeRenderer::Pixel>>().swap(coarse);
         } else {
-            good = native.renderPass(fs, film, pixels, samples, cancelled);
-            if (good) countProgress(pixels.size() * samples);
+            good = render(pixels, samples, rendered);
+            countProgress(rendered);
         }
         if (!good) {
             if (native.hasFailed()) {
@@ -154,12 +194,13 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
             }
             return NativeResult::CANCELED;
         }
-        secondsPerSample = (scene_rdl2::util::getSeconds() - before) / (double(samples) * pixels.size());
+        secondsPerSample = (scene_rdl2::util::getSeconds() - before) / double(rendered);
 
         done += samples;
         for (auto& pixel : pixels) {
             pixel.samples += samples;
-            counts[size_t(pixel.y) * fs.mWidth + pixel.x] = pixel.samples;
+            if (fs.mPixelSampleMap) pixel.samples = std::min(pixel.samples, sampleLimit(pixel));
+            if (adaptive) counts[size_t(pixel.y) * fs.mWidth + pixel.x] = pixel.samples;
         }
 
         if (first) {
@@ -173,6 +214,9 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
                 });
             }
             driver->setCoarsePassesComplete();
+        }
+        updateDisplayFilters();
+        if (first) {
             driver->setReadyForDisplay();
             if (driver->mStopAtFrameReadyForDisplay) return NativeResult::CANCELED;
             primary->mCurrentPassIdx = 1;

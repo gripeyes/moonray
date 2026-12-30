@@ -1,11 +1,17 @@
 // Copyright 2023-2024 DreamWorks Animation LLC
 // SPDX-License-Identifier: Apache-2.0
 
+#include "NativeMediaPolicy.h"
+
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
+#include "NativeConvexVolume.h"
+#include "native/NativeGeometryTrials.h"
+#include "native/NativePointCoordinates.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
+#include <cmath>
 #include <unordered_map>
 
 #include <moonray/rendering/geom/PolygonMesh.h>
@@ -30,6 +36,7 @@
 #include <moonray/rendering/geom/prim/Sphere.h>
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 #include <moonray/rendering/rt/AcceleratorUtils.h>
+#include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
 #include <scene_rdl2/render/util/BitUtils.h>
 #include <scene_rdl2/render/util/GetEnv.h>
 
@@ -42,6 +49,10 @@ namespace rt {
 
 
 // Optix will call this callback for information / error messages.
+// Phase 2 needs a CPU comparison of primary and shadow hits before admission.
+constexpr bool kTestNativeCurves = false;
+constexpr bool kTestCurveScatterTag = false;
+
 static void optixMessageCallback(unsigned int level,
                                  const char *tag,
                                  const char *message,
@@ -50,6 +61,8 @@ static void optixMessageCallback(unsigned int level,
     scene_rdl2::logging::Logger::info("GPU: ", message);
 }
 
+
+#include "MetalGPUCurveAttributes.h"
 
 class MetalGPUBVHBuilder : public geom::PrimitiveVisitor
 {
@@ -71,14 +84,27 @@ public:
         mParentGroup(parentGroup),
         mSharedGroups(groups) {}
 
-    virtual void visitCurves(geom::Curves&) override
+    virtual void visitCurves(geom::Curves& curves) override
     {
-        // Native ribbons and round segments disagree with Embree even for
-        // static linear strands. Reject the whole BVH, including instances.
-        if (!mFailed) {
+        if (mFailed) return;
+
+        if (!kTestNativeCurves) {
             mFailed = true;
             mWhyFailed = "Metal curve shadows differ from Embree. Rendering curves on CPU.";
+            return;
         }
+
+        const auto* primitive = geom::internal::PrimitivePrivateAccess::getPrimitiveImpl(&curves);
+        MNRY_ASSERT_REQUIRE(primitive && primitive->getType() == geom::internal::Primitive::CURVES);
+        const auto& segments = *static_cast<const geom::internal::Curves*>(primitive);
+        const bool round = curves.getCurvesSubType() == geom::Curves::SubType::ROUND;
+        const bool flat = curves.getCurvesSubType() == geom::Curves::SubType::RAY_FACING;
+        if ((!round && !flat) || segments.getMotionSamplesCount() > 2) {
+            mFailed = true;
+            mWhyFailed = "Metal supports flat and round curves with up to two motion keys. Rendering other curves on CPU.";
+            return;
+        }
+        createCurves(segments, curves.getCurvesType(), curves.getTessellationRate(), round);
     }
 
     virtual void visitPoints(geom::Points& p) override
@@ -231,10 +257,9 @@ public:
         const auto pVolume = static_cast<geom::internal::VdbVolume*>(pImpl);
 
         if (!pVolume->isEmpty()) {
-            mParentGroup->mHasVdb = true;
-            // Volumes are only visible for regular rays intersected in Scene::intersectVolumes()
-            // so we don't need to consider them because that calls scalar Embree intersect()
-            // which isn't vectorized.
+            // Native Metal reads the density tree. Regular Metal rays still
+            // leave volumes to Embree's separate volume traversal.
+            mParentGroup->mVdbVolumes.push_back(pVolume);
         }
     }
 
@@ -250,7 +275,7 @@ private:
 
     void createCurves(const geom::internal::Curves& geomCurves,
                       const geom::Curves::Type curvesType,
-                      const int tessellationRate);
+                      const int tessellationRate, bool round);
 
     void createRoundCurves(const geom::internal::Curves& geomCurves,
                            const geom::Curves::Type curvesType,
@@ -346,7 +371,8 @@ MetalGPUBVHBuilder::createBox(const geom::internal::Box& geomBox)
 void
 MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
                             const geom::Curves::Type curvesType,
-                            const int tessellationRate)
+                            const int tessellationRate,
+                            const bool round)
 {
     geom::internal::Curves::Spans spans;
     geomCurves.getTessellatedSpans(spans);
@@ -354,6 +380,14 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     MetalGPUCurve* gpuCurve = new MetalGPUCurve(mContext);
     mParentGroup->mCustomPrimitives.push_back(gpuCurve);
 
+    gpuCurve->mVisibility = resolveVisibilityMask(geomCurves);
+    gpuCurve->mGeomID = geomCurves.mEmbreeGeomID;
+    gpuCurve->mUserData = reinterpret_cast<intptr_t>(geomCurves.mEmbreeUserData);
+    gpuCurve->mVolume = geomCurves.hasVolumeAssignment(mLayer);
+    gpuCurve->mExplicitFrame = geomCurves.hasAttribute(shading::StandardAttributes::sExplicitShading) ||
+                               geomCurves.hasAttribute(shading::StandardAttributes::sSt) ||
+                               geomCurves.hasAttribute(shading::StandardAttributes::sUv);
+    gpuCurve->mRayEpsilon = mGeometry->getRayEpsilon();
     gpuCurve->mInputFlags = 0;
     gpuCurve->mIsSingleSided = false;
     gpuCurve->mIsNormalReversed = false;
@@ -373,6 +407,7 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
         return;
     }
 
+    gpuCurve->mRound = round;
     gpuCurve->mMotionSamplesCount = geomCurves.getMotionSamplesCount();
     gpuCurve->mHostIndices.resize(spans.mSpanCount);
     gpuCurve->mNumControlPoints = spans.mVertexCount;
@@ -394,12 +429,20 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
 
     const unsigned int* indices = reinterpret_cast<const unsigned int*>(spans.mIndexBufferDesc.mData);
     std::vector<int> assignmentIds(spans.mSpanCount);
+    std::vector<float2> spanSt(spans.mSpanCount);
 
     for (size_t i = 0; i < spans.mSpanCount; i++) {
         // We only want every third element of the index buffer to get the vertex index.
         // See: geom/prim/Curves.h struct IndexData
         gpuCurve->mHostIndices[i] = indices[i * 3];
         assignmentIds[i] = geomCurves.getIntersectionAssignmentId(i);
+        const unsigned chain = indices[i * 3 + 1], span = indices[i * 3 + 2];
+        const int vertices = geomCurves.getCurvesVertexCount()[chain];
+        int spanCount = vertices - 1;
+        if (curvesType == geom::Curves::Type::BEZIER) spanCount = (vertices - 1) / 3;
+        if (curvesType == geom::Curves::Type::BSPLINE) spanCount = vertices - 3;
+        const float spanRange = 1.f / spanCount;
+        spanSt[i] = {span * spanRange, spanRange};
     }
 
     const geom::Curves::VertexBuffer& verts = geomCurves.getVertexBuffer();
@@ -426,6 +469,16 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mIndices.deviceptr() setLabel:@"GPUCurve: Indices Buf"];
 
+    if (kTestCurveScatterTag && !uploadCurveScatterTag(geomCurves, *gpuCurve, indices)) {
+        mFailed = true;
+        mWhyFailed = "There was a problem uploading the curve scatter tags to the GPU";
+        return;
+    }
+    if (gpuCurve->mSpanSt.allocAndUpload(spanSt) != cudaSuccess) {
+        mFailed = true;
+        mWhyFailed = "There was a problem uploading the curve span coordinates to the GPU";
+        return;
+    }
     if (gpuCurve->mControlPoints.allocAndUpload(gpuCurve->mHostControlPoints)) {
         mFailed = true;
         mWhyFailed = "There was a problem uploading the curve control points to the GPU";
@@ -433,7 +486,7 @@ MetalGPUBVHBuilder::createCurves(const geom::internal::Curves& geomCurves,
     }
     [gpuCurve->mControlPoints.deviceptr() setLabel:@"GPUCurve: Control Points Buf"];
 
-    gpuCurve->mSegmentsPerCurve = tessellationRate;  // for bezier and bspline, embree default
+    gpuCurve->mSegmentsPerCurve = std::clamp(tessellationRate, 1, 16); // Embree ribbon tessellation range
 }
 
 void
@@ -1448,29 +1501,45 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     }
 
     // Each group reached by traversal must have complete Embree hit metadata.
-    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group) {
+    const auto hasRoundLinear = [](const MetalGPUPrimitiveGroup* group) {
+        return std::any_of(group->mCustomPrimitives.begin(), group->mCustomPrimitives.end(),
+                           [](const auto* primitive) { return dynamic_cast<const MetalGPUCurve*>(primitive); });
+    };
+    mHasRoundLinear = hasRoundLinear(mRootGroup);
+    for (const auto& entry : mSharedGroups) mHasRoundLinear |= hasRoundLinear(entry.second);
+
+    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group, bool allowNativeVolume) {
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
         };
-        if (group->mHasVdb || !group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
+        if (!allowNativeVolume && !group->mVdbVolumes.empty()) return false;
         for (const auto* prim : group->mCustomPrimitives) {
+            // Native Metal handles root volume boxes with a separate slab test.
+            if (allowNativeVolume && prim->mVolume && dynamic_cast<const MetalGPUBox*>(prim)) continue;
             if (!supportsRegularSurface(prim) ||
                 !(dynamic_cast<const MetalGPUPoints*>(prim) ||
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
-                  dynamic_cast<const MetalGPUBox*>(prim))) return false;
+                  dynamic_cast<const MetalGPUBox*>(prim) ||
+                  dynamic_cast<const MetalGPUCurve*>(prim))) return false;
         }
-        for (const auto* meshes : {&group->mTriMeshes, &group->mTriMeshesMB}) {
-            if (!std::all_of(meshes->begin(), meshes->end(), supportsRegularSurface)) return false;
+        for (const auto* mesh : group->mTriMeshes) {
+            if (allowNativeVolume && mesh->mVolume &&
+                !(mesh->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE)) continue;
+            if (!supportsRegularSurface(mesh)) return false;
         }
+        if (!std::all_of(group->mTriMeshesMB.begin(), group->mTriMeshesMB.end(),
+                         supportsRegularSurface)) return false;
         for (const auto* inst : group->mInstances) {
             if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
             // Matrix interpolation cannot reproduce MoonRay's quaternion
             // interpolation at arbitrary shutter times. Even a small angle
-            // error can change silhouette hits. Admit translation only.
+            // error can change silhouette hits. The ordinary path admits translation only.
             const auto& transform = inst->mInstance->getLocal2Parent();
             if (transform.isMotion()) {
                 const auto start = transform.eval(0.f);
                 const auto end = transform.eval(1.f);
+                if (native::qualifyInstanceScale(transform, start, end)) continue;
                 for (int r = 0; r < 3; ++r) {
                     for (int c = 0; c < 3; ++c) {
                         if (start.l[r][c] != end.l[r][c]) return false;
@@ -1480,9 +1549,9 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         }
         return true;
     };
-    mSupportsRegular = warningMsgs.empty() && supportsRegularGroup(mRootGroup);
+    bool supportedSharedGroups = warningMsgs.empty();
     for (const auto& entry : mSharedGroups) {
-        mSupportsRegular = mSupportsRegular && supportsRegularGroup(entry.second);
+        supportedSharedGroups = supportedSharedGroups && supportsRegularGroup(entry.second, false);
     }
     std::unordered_map<const MetalGPUPrimitiveGroup*, unsigned int> groupDepths;
     const auto instanceDepth = [&](const auto& recurse, const MetalGPUPrimitiveGroup* group) -> unsigned int {
@@ -1497,7 +1566,10 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         groupDepths[group] = depth;
         return depth;
     };
-    mSupportsRegular = mSupportsRegular && instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    const bool supportedGroups = supportedSharedGroups &&
+        instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
+    mSupportsRegular = supportedGroups && supportsRegularGroup(mRootGroup, false);
+    mSupportsNative = mSupportsRegular || (supportedGroups && supportsRegularGroup(mRootGroup, kNativeMediaQualified));
     if (!mSupportsRegular) {
         scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry and instance metadata.");
     }
@@ -1512,7 +1584,7 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
         group->hasMotionBlur(&mHasMotionBlur);
     }
 
-    if (mSupportsRegular) {
+    if (mSupportsNative) {
         mInstanceByUserID.resize(baseID);
         const auto mapInstances = [&](const MetalGPUPrimitiveGroup* group) {
             auto out = mInstanceByUserID.begin() + group->mFirstSceneInstanceID;
@@ -1548,7 +1620,10 @@ NSArray*
 MetalGPUAccelerator::linkedFunctions(std::string* errorMsg) const
 {
     NSMutableArray* linkedFunctions = [NSMutableArray array];
-    for (const char* name : { "triangle", "box", "points", "sphere" }) {
+    const char* const names[] = { "triangle", "box", "points", "sphere", "roundLinear" };
+    const size_t count = mHasRoundLinear ? 5 : 4;
+    for (size_t i = 0; i < count; ++i) {
+        const char* name = names[i];
         const std::string fullName = "__intersection__" + std::string(name) + sProgramVariants[mHasMotionBlur];
         MTLFunctionDescriptor *desc = [MTLIntersectionFunctionDescriptor functionDescriptor];
         desc.name = @(fullName.c_str());
@@ -1656,7 +1731,7 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 values.resize(start + 2 * count, 0.f);
                 if (!attrs->isSupported(key)) continue;
                 const auto append = [&](const auto& v) {
-                    static_assert(sizeof(v) <= 3 * sizeof(float));
+                    static_assert(sizeof(v) <= 16 * sizeof(float));
                     std::memcpy(&values[start + count], &v, sizeof(v));
                     values[start] = 1.f;
                 };
@@ -1667,6 +1742,10 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 case TYPE_VEC2F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec2f>(key))); break;
                 case TYPE_VEC3F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec3f>(key))); break;
                 case TYPE_RGB: append(attrs->getAttribute(shading::TypedAttributeKey<Rgb>(key))); break;
+                case TYPE_MAT4F:
+                    if (native::qualifyInstanceObjectKey(key))
+                        append(attrs->getAttribute(shading::StandardAttributes::sInstanceObjectTransform));
+                    break;
                 default: break;
                 }
             }
@@ -1702,32 +1781,111 @@ MetalGPUAccelerator::waitUntilReady() const
 
 std::string
 MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
-                                           bool& pointMotion, bool& analytic) const
+                                       bool& customMotion, bool& analytic, uint32_t& curveCount,
+                                       std::vector<NativeVolumeBox>& boxes) const
 {
-    if (!mSupportsRegular) return "geometry the GPU cannot trace for the camera";
+    if (!mSupportsNative) return "geometry the GPU cannot trace for the camera";
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
     for (int index : attributes) {
         const shading::AttributeKey key(index);
         using namespace scene_rdl2::rdl2;
         if (key.getType() != TYPE_INT && key.getType() != TYPE_FLOAT && key.getType() != TYPE_VEC2F &&
-            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB) return "unsupported attribute type";
+            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB &&
+            !native::qualifyInstanceObjectKey(key)) return "unsupported attribute type";
         if (std::none_of(accepted.begin(), accepted.end(), [index](const auto& k) { return k.getIndex() == index; }))
             accepted.push_back(key);
     }
     const auto check = [&](const MetalGPUPrimitiveGroup* group) -> std::string {
         if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return "curves";
         for (const auto* custom : group->mCustomPrimitives) {
-            if (custom->mVolume) return "volumes";
-            if (!attributes.empty()) return "primitive attributes on analytic surfaces";
+            if (custom->mVolume) {
+                if (!kNativeMediaQualified) return "volumes";
+                const auto* box = dynamic_cast<const MetalGPUBox*>(custom);
+                if (!box || group != mRootGroup) return "unsupported volume geometry";
+                if (boxes.size() == native::kMaxNativeMedia) return "too many homogeneous volumes";
+                if ((box->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE) || box->mAssignmentIds.count() != 1) {
+                    return "a volume box with a surface assignment";
+                }
+                if (box->mShadowLinkLights.count() || box->mShadowLinkReceivers.count()) {
+                    return "volume shadow linking";
+                }
+                NativeVolumeBox input = {};
+                input.assignment = box->mAssignmentIds.cpu_ptr()[0];
+                input.visibility = box->mVisibility >> scene_rdl2::rdl2::sNumVisibilityTypes;
+                input.halfSize[0] = box->mLength * 0.5f;
+                input.halfSize[1] = box->mHeight * 0.5f;
+                input.halfSize[2] = box->mWidth * 0.5f;
+                for (float halfSize : input.halfSize) {
+                    if (!std::isfinite(halfSize) || halfSize <= 0.f) return "degenerate volume box extents";
+                }
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 4; ++c) {
+                        const float value = box->mP2L.m[r][c];
+                        if (!std::isfinite(value)) return "a nonfinite volume box transform";
+                        input.toLocal[4 * r + c] = value;
+                    }
+                }
+                boxes.push_back(input);
+                analytic = true;
+                continue;
+            }
+            if (const auto* curve = dynamic_cast<const MetalGPUCurve*>(custom)) {
+                if (!attributes.empty() &&
+                    (!kTestCurveScatterTag || attributes.size() != 1 ||
+                     attributes.front() != shading::StandardAttributes::sScatterTag.getIndex())) {
+                    return "primitive attributes on curves";
+                }
+                if (curve->mExplicitFrame) return "authored curve coordinates or shading frame";
+                customMotion |= curve->mMotionSamplesCount > 1;
+                ++curveCount;
+                continue;
+            }
+            if (!attributes.empty()) {
+                const auto* source = native::analyticAttributesSource(custom->mUserData);
+                if (!native::supportsAnalyticAttributes(source, attributes, dynamic_cast<const MetalGPUPoints*>(custom))) {
+                    return "unsupported authored analytic attribute rate or time samples";
+                }
+                return "primitive attributes on analytic surfaces";
+            }
             if (const auto* points = dynamic_cast<const MetalGPUPoints*>(custom)) {
-                pointMotion |= points->mMotionSamplesCount > 1;
-                if (points->mExplicitFrame) return "authored point coordinates or shading frame";
+                customMotion |= points->mMotionSamplesCount > 1;
+                if (points->mExplicitFrame) {
+                    const auto* source = native::analyticAttributesSource(points->mUserData);
+                    if (!native::supportsNativePointCoordinates(source)) return "animated point coordinates or authored shading frame";
+                    return "authored point coordinates or shading frame";
+                }
             } else if (!dynamic_cast<const MetalGPUSphere*>(custom) && !dynamic_cast<const MetalGPUBox*>(custom)) {
                 return "unsupported procedural primitive";
             }
             analytic = true;
         }
-        if (group->mHasVdb) return "volumes";
+        if (kNativeMediaQualified) {
+            for (const auto* mesh : group->mTriMeshes) {
+                if (!mesh->mVolume) continue;
+                if (group != mRootGroup) return "a volume mesh instance";
+                if (boxes.size() == native::kMaxNativeMedia) return "too many homogeneous volumes";
+                NativeVolumeBox input = {};
+                if (const char* reason = packNativeConvexVolume(*mesh, input)) return reason;
+                boxes.push_back(std::move(input));
+            }
+        }
+        if (!kNativeMediaQualified && !group->mVdbVolumes.empty()) return "volumes";
+        for (const auto* vdb : group->mVdbVolumes) {
+            if (group != mRootGroup) return "a VDB instance";
+            if (!mRootGroup->mTopLevelIAS) return "a VDB without native surface geometry";
+            if (boxes.size() == native::kMaxNativeMedia) return "too many volumes";
+            const int assignment = vdb->getIntersectionAssignmentId(0);
+            // GeometryManager adds an entry per assignment, normally without any link in it.
+            for (const auto& link : vdb->getShadowLinkings()) {
+                if (link.second && (link.second->getIsComplemented() || !link.second->getLights().empty() ||
+                                    !link.second->getReceivers().empty())) return "volume shadow linking";
+            }
+            NativeVolumeBox input = {};
+            input.assignment = assignment;
+            input.visibility = vdb->getRdlGeometry()->getVisibilityMask();
+            input.vdb = vdb;
+            boxes.push_back(input);
+        }
         for (const auto* instance : group->mInstances) {
             const auto* attrs = instance->mInstance->getAttributes();
             if (attrs && !attrs->containsOnly(accepted)) {
@@ -1754,6 +1912,7 @@ MetalGPUAccelerator::getNativeMeshes() const
         for (size_t i = 0; i < fixed + group->mTriMeshesMB.size(); ++i) {
             const uint32_t record = group->mAccelStructBaseID + i;
             const MetalGPUTriMesh& mesh = *(i < fixed ? group->mTriMeshes[i] : group->mTriMeshesMB[i - fixed]);
+            if (kNativeMediaQualified && mesh.mVolume) continue;
             meshes.push_back({record, uint32_t(mesh.mIndices.count() / 3), &records[record].mData,
                               mesh.mAssignmentIds.cpu_ptr(), mesh.mIndices.cpu_ptr(),
                               reinterpret_cast<const float*>(mesh.mVertices.cpu_ptr()), mesh.mStructure});

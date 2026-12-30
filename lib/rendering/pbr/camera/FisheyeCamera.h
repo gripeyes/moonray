@@ -16,6 +16,14 @@ public:
 
     bool createDirection(scene_rdl2::math::Vec3f& dir, float X, float Y) const;
 
+    int getProjectionParameters(float* params) const
+    {
+        params[0] = mRadialScale; params[1] = mHalfFovRadians;
+        params[2] = .5f * getApertureWindowWidth();
+        params[3] = .5f * getApertureWindowHeight();
+        return mMapping;
+    }
+
 private:
     // Keep these in sync with the enums declared in dso/camera/FisheyeCamera/attributes.cc
     enum Mapping {

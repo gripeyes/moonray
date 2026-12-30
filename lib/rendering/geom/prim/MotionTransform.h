@@ -136,6 +136,13 @@ public:
 
     bool isMotion() const { return mState == State::INITIALIZED_MOTION; }
 
+    bool hasIdentityMotionRotation() const
+    {
+        MNRY_ASSERT(isMotion());
+        const scene_rdl2::math::Quaternion3f identity(scene_rdl2::math::one);
+        return mMotionData.mComponent0.r == identity && mMotionData.mComponent1.r == identity;
+    }
+
 private:
     void correctSlerpAngle(scene_rdl2::math::XformComponent3f& c0,
                            scene_rdl2::math::XformComponent3f& c1) {

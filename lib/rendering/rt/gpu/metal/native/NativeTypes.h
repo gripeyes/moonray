@@ -27,7 +27,7 @@ struct Slot
     int texture;                // image index, -1 for a constant, or -2 minus the program offset
 };
 
-enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 9 };
+enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 10 };
 
 enum MapFlags
 {
@@ -40,10 +40,13 @@ enum MapFlags
     MAP_NOISE_INVERT = 1 << 6,
     MAP_NOISE_SMOOTH = 1 << 7,
     MAP_VECTOR2 = 1 << 8,
+    MAP_NOISE_DOMAIN = 1 << 9,
     MAP_DWA_HSV = MAP_NOISE_RGB,
     MAP_DWA_HSL = MAP_NOISE_INVERT,
     MAP_TRIPLANAR_HEX = MAP_NOISE_RGB
 };
+
+static_assert(MAP_NOISE_DOMAIN < (1u << kMapDestinationShift));
 
 enum MapOperation : uint
 {
@@ -68,7 +71,12 @@ enum MapOperation : uint
     MAP_STATE, MAP_CHECKER, MAP_PRIMVAR, MAP_NOISE, MAP_RAMP, MAP_PROJECTED_IMAGE,
     MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT, MAP_SWITCH_DISPLACEMENT,
     MAP_TRIPLANAR,
-    MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ, MAP_MULTI_CHANNEL
+    MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ, MAP_MULTI_CHANNEL,
+    MAP_MX_COMBINE3 = 101, MAP_MX_EXTRACT, MAP_MX_RGB_TO_HSV, MAP_INSTANCE_OBJECT,
+    MAP_CHANNEL_COLOR, MAP_MONO_COLOR, MAP_NOISE_TRANSFORM,
+    MAP_HAIR_LENGTH = 160, MAP_HAIR_COLUMN, MAP_HAIR_GRADE, MAP_HAIR_CLAMP,
+    MAP_HAIR_LAYER_RADIUS, MAP_HAIR_LAYER_WEIGHT,
+    MAP_TOON_FEATURE = 192, MAP_TOON_COLOR
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -82,7 +90,7 @@ enum MapRampInterpolation
     RAMP_STEP, RAMP_LINEAR, RAMP_EXPONENTIAL_UP, RAMP_EXPONENTIAL_DOWN, RAMP_SMOOTH,
     RAMP_CATMULL_ROM, RAMP_MONOTONE_CUBIC
 };
-enum MapRampSpace { RAMP_RENDER = 0, RAMP_TEXTURE = 6, RAMP_EXPLICIT = 7 };
+enum MapRampSpace { RAMP_RENDER = 0, RAMP_REFERENCE = 5, RAMP_TEXTURE = 6, RAMP_EXPLICIT = 7 };
 enum MapRampParameter
 {
     RAMP_REPEAT_X, RAMP_REPEAT_Y, RAMP_WAVE_X, RAMP_WAVE_Y, RAMP_CLAMP, RAMP_FIRST_POINT
@@ -94,7 +102,10 @@ enum MapRampPoint
 };
 
 // NoiseMap_v2 coordinates and parameters in Frame::curves.
-enum MapNoiseSpace { NOISE_RENDER = 0, NOISE_TEXTURE = 6, NOISE_INPUT = 7 };
+enum MapNoiseSpace {
+    NOISE_RENDER = 0, NOISE_REFERENCE = 5, NOISE_TEXTURE = 6, NOISE_INPUT = 7,
+    NOISE_TRANSFORMED, NOISE_TRANSFORMED_REFERENCE
+};
 enum MapNoiseParameter
 {
     NOISE_BASIS_X = 0, NOISE_BASIS_Y = 3, NOISE_BASIS_Z = 6, NOISE_TRANSLATE = 9,
@@ -111,9 +122,18 @@ struct MapInstruction
     union {
         float amount;
         int gammaInput; // MAP_MX_REMAP
+        int noiseFractalInput; // MAP_NOISE with a remap packet
+        int noiseScaleInput; // MAP_NOISE_TRANSFORM
     };
-    float thresholdMin;
-    float thresholdMax;
+    union {
+        float thresholdMin;
+        int noiseEdgesInput; // MAP_NOISE with a remap packet
+        int noiseTransformDomainInput; // MAP_NOISE_TRANSFORM
+    };
+    union {
+        float thresholdMax;
+        int noiseDomainInput; // MAP_NOISE_DOMAIN
+    };
     int amountInput;            // -1 uses amount alone
     int colorA;
     int colorB;
@@ -172,7 +192,44 @@ enum Features
 
 enum ExtraFeatures : uint
 {
-    EXTRA_VDB_FILTER = 1u << 1
+    EXTRA_MEDIA = 1u << 0,
+    EXTRA_VDB_MEDIUM = 1u << 2,
+    EXTRA_MEDIA_OVERLAP = 1u << 3,
+    EXTRA_CONVEX_MEDIA = 1u << 4,
+    EXTRA_HAIR_MAPS = 1u << 5,
+    EXTRA_CURVES = 1u << 6,
+    EXTRA_HAIR_DIFFUSE = 1u << 7,
+    EXTRA_HAIR_CORRECTION = 1u << 8,
+    EXTRA_HAIR_LAYER = 1u << 9,
+    EXTRA_GLITTER = 1u << 10, // Also gates ToonMap signed differentials.
+    EXTRA_TOON = 1u << 11,
+    EXTRA_COATED_GLASS = 1u << 12,
+    EXTRA_USD_MAPPED_PARAMETERS = 1u << 13,
+    EXTRA_USD_CONSTANT_NORMAL = 1u << 14,
+    EXTRA_MAPPED_NORMAL_DIALS = 1u << 15,
+    EXTRA_RAMP_COLOR = 1u << 16,
+    EXTRA_NOISE_REMAP = 1u << 17,
+    EXTRA_MX_CHANNEL = 1u << 18,
+    EXTRA_NOISE_REFERENCE = 1u << 19,
+    EXTRA_NOISE_DOMAIN = 1u << 20,
+    EXTRA_PORTAL_LIGHT = 1u << 21,
+    EXTRA_MESH_LIGHT_TREE = 1u << 22,
+    EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
+    EXTRA_SHADOW_FALLOFF = 1u << 24,
+    EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25,
+    EXTRA_CAMERA_PROJECTION = 1u << 30,
+    EXTRA_VDB_FILTER = 1u << 1,
+    EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
+    EXTRA_OUTPUT_PREVIEW = 1u << 27,
+    EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28,
+    EXTRA_OUTPUT_DIFFUSE_ROUGHNESS = 1u << 29,
+    EXTRA_OUTPUT_HEAT_MAP = EXTRA_OUTPUT_DIFFUSE_ROUGHNESS
+};
+
+enum FastPreviewMode : uint
+{
+    PREVIEW_NORMALS, PREVIEW_SHADING_NORMALS, PREVIEW_FACING_RATIO,
+    PREVIEW_INVERSE_FACING_RATIO, PREVIEW_UVS, PREVIEW_INVALID
 };
 
 enum MaterialFlags
@@ -242,8 +299,28 @@ enum FabricFlags
     FABRIC_INDEPENDENT_WEFT = 1 << 2
 };
 
+struct ToonData
+{
+    uint rampOffset, rampCount, version;
+    uint extendRamp;
+    Slot inputScale, terminatorShift, flatness, falloff;
+};
+
+#include "NativeGlitterData.h"
+
+#include "NativeHairFields.h"
+
+enum HairModel { HAIR_NONE, HAIR_DIFFUSE, HAIR_REFLECTION };
+
 struct Material
 {
+    uint hairModel;
+    Slot hairBack, hairSubsurface, hairTint, hairRoughness, hairShift;
+    float hairIor;
+    uint hairFresnel;
+    HairScatteringSlots hairScattering;
+    uint glitterIndex; // one-based, zero without glitter
+    uint toonIndex; // one-based, zero for conventional diffuse
     uint adjustment;
     uint correction, correctionSource; // one-based. Source retains the original light sets
     uint iridescenceTarget, hueFlip, irisRamp, irisCount, irisHSV;
@@ -287,6 +364,9 @@ struct Material
     uint flags;
     float abbeNumber;           // primary-ray dispersion, zero disables
     float glassIor;             // for refraction
+    Slot usdIor;                // shared index on a mapped USD Preview surface
+    Slot usdOpacityThreshold;   // authored USD Preview cutout, evaluated before clamping opacity
+    uint usdMappedOpacityThreshold;
     Slot walkColor, walkDensity, fiberDirection;
     float fiberRoughness, fiberExtinction;
     float walkAnisotropy;
@@ -298,7 +378,9 @@ struct Material
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
-    float normalVarianceDial;   // normal strength squared, times the AA dial
+    Slot inputNormalDial, coatNormalDial, fuzzNormalDial;
+    uint mappedNormalDials;     // corresponding MATERIAL_*_NORMAL bits
+    float normalVarianceDial;   // AA dial, premultiplied by constant normal strength squared
     int normalVarianceMoments;  // remaining slope moments, -1 for a direct covariance
     int metalFilm;              // bare optical conductor, -1 is artist reflectivity
     int conductorFilm;          // filmed conductor table or thickness series in Frame::curves
@@ -395,7 +477,11 @@ enum LightFlags
     LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
     LIGHT_PRESENCE_SHADOWS = 1 << 9,
     LIGHT_MOVING = 1 << 10,
-    LIGHT_TERMINATOR = 1 << 11
+    LIGHT_TERMINATOR = 1 << 11,
+    LIGHT_PORTAL = 1 << 12,
+    LIGHT_MESH_TREE = 1 << 13,
+    LIGHT_MESH_VERTEX_DATA = 1 << 14,
+    LIGHT_SCALE_MOTION = 1 << 15
 };
 
 struct Light
@@ -414,12 +500,14 @@ struct Light
     float minShadowDistance, maxShadowDistance;
     uint visibility;            // the ray masks of the lobes it lights
     int image;                  // tile table index of the emission image
-    uint meshStart, meshCount; // ten floats per triangle in curves
-    int distribution;           // first entry in the distribution table
+    union { uint meshStart; uint portalReference; }; // triangle table offset or light index
+    uint meshCount;
+    union { int distribution; int meshMap; }; // distribution table or map-program slot
     int imageWidth, imageHeight;
     uint ies;                   // 1 + LM-63 table offset, or zero
     uint falloff;               // curve of a spot light, as in FalloffCurve
-    float focalDistance, focalRadius, focalRadiusY;
+    union { float focalDistance; float motionEndScale; };
+    float focalRadius, focalRadiusY;
     float falloffGradient, blackLevel;
     float shadowStart, shadowEnd;   // occluders only count in this range
     uint shadowCurve;           // PathIntegratorUtil clearRadiusFalloffType
@@ -442,13 +530,14 @@ enum LightFilterFlags
     LIGHTFILTER_RADIAL      = 1 << 5,   // or to the filter, or else along an axis
     LIGHTFILTER_MIRROR      = 1 << 6,
     LIGHTFILTER_FIRST       = 1 << 7,
-    LIGHTFILTER_LAST        = 1 << 8
+    LIGHTFILTER_LAST        = 1 << 8,
+    LIGHTFILTER_WIDE_STACK  = 1 << 9
 };
 
 enum { kCurveSteps = 512 };
 
 // Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
-enum { kFilterRegisters = 16 };
+enum { kFilterRegisters = 16, kWideFilterRegisters = 64 };
 
 struct LightFilter
 {
@@ -480,6 +569,7 @@ struct Corner
 
 struct Mesh
 {
+    uint glitterObjectTransform; // one-based offset to render-to-object rows in attributes
     uint bumpStart;            // one-based offset to pre-displacement P,N pairs
     uint bumpStep;             // floats to next shutter key
     uint bumpReference;        // reference mesh vertices live in prototype space
@@ -487,7 +577,7 @@ struct Mesh
     uint firstAttribute;
     uint attributeStep;         // offset in floats to shutter-close values, zero for static attributes
     uint attributeStride;       // floats per corner, 0 when the mesh has one value
-    uint cornerStride;          // second normal and UV key for deforming meshes, otherwise zero
+    uint cornerStride;          // second mesh normal/UV key, or 1 + second-key offset for authored point ST
 };
 
 // Which material and lights a layer assignment uses
@@ -536,7 +626,13 @@ enum {
 };
 
 // Cryptomatte: ids and how many samples hit them, after the layers of a pixel
-enum { kCryptomatteIds = 8 };
+enum { kCryptomatteIds = 8, kCryptomatteFragmentFloats = 10,
+       kCryptomatteFragmentBufferFloats = 1 + kCryptomatteIds * kCryptomatteFragmentFloats };
+enum CryptomatteFailure { CRYPTO_FRAGMENT_CAPACITY = 1, CRYPTO_STOCHASTIC_PRESENCE, CRYPTO_NONFINITE_ID };
+
+enum { kDeepSurfaceIdLimit = 6, kDeepSurfaceHitFloats = 5,
+       kDeepSurfaceRaster = kDeepSurfaceHitFloats + kDeepSurfaceIdLimit,
+       kDeepSurfaceFloats = kDeepSurfaceRaster + 2 };
 
 struct Layer
 {
@@ -549,8 +645,33 @@ struct Layer
     uint pad1;
 };
 
+enum { kMaxNativeMedia = 4 };
+enum NativeVolumeOverlapMode { VOLUME_SUM = 0, VOLUME_MAX = 1, VOLUME_RND = 2 };
+
+struct Medium
+{
+    float toLocal[12];
+    NativeVec3 halfSize, extinction, albedo, emission;
+    float g;
+    uint visibility, assignment;
+    int grid, temperatureGrid, extinctionGrid;
+    uint gridInterpolation;
+    NativeVec3 gridCenter;
+    float step, shadowStep;
+    uint planeOffset, planeCount;
+};
+enum CameraProjection { CAMERA_PROJECTIVE, CAMERA_SPHERICAL, CAMERA_FISHEYE, CAMERA_DOME, CAMERA_BAKE };
+enum BakeCameraFlags { CAMERA_BAKE_MODE_MASK = 3, CAMERA_BAKE_RELATIVE_BIAS = 4,
+                       CAMERA_BAKE_HAS_NORMALS = 8 };
+enum CameraProjectionFlags { CAMERA_ZENITH = 1, CAMERA_FLIP_X = 2, CAMERA_FLIP_Y = 4,
+                             CAMERA_INSIDE_OUT = 8, CAMERA_STEREO = 16, CAMERA_LARGE_APERTURE = 32 };
+
 struct Frame
 {
+    NATIVE_PTR(ToonData) toonData;
+    NATIVE_PTR(GlitterData) glitterData;
+    int glitterRefP, glitterRefN;
+    uint toonCount;
     uint walkEntry; // append entry frame and primitive coordinates to spatial walks
     // Camera. The direction is through + right * px + up * py
     NativeVec3 eye;       float lensRadius;
@@ -569,7 +690,10 @@ struct Frame
     NativeVec3 closeUp;
     float projectionDelta[12];
     float projection[12]; // screen x, y and homogeneous denominator
+    uint cameraProjection, cameraProjectionFlags;
+    float cameraParameters[6];
     uint motionOutput, geometryMotion, lightMotion, analytic;
+    uint curveCount;
     uint wire;
     float primaryDifferential, differentialScale;
     float textureScale, primaryTextureScale;
@@ -579,14 +703,15 @@ struct Frame
     uint width, height;         // of the rendered region
     uint originX, originY;
     uint frameNumber;
-    uint samplesPerPixel;
+    uint samplesPerPixel; // fixed normalization count of consistent-sampling AOVs
 
     uint filterType;            // 0 box, 1 cubic, 2 quadratic, 3 tabulated
     uint filterCdf, filterBins;
     uint apertureOffset, apertureSides, apertureWidth, apertureHeight;
     float filterWidth;
 
-    uint maxDepth, maxDiffuse, maxGlossy, maxMirror;
+    uint maxDepthOrPreviewMode; // FastPreviewMode when EXTRA_OUTPUT_PREVIEW is enabled
+    uint maxDiffuse, maxGlossy, maxMirror, maxHair;
     uint splits;                // paths averaged into one sample
     uint lightSamples;
     float roughnessClamp;
@@ -608,6 +733,12 @@ struct Frame
     uint visibilityMask;
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
+    uint mediumCount, volumeSamples, volumeOverlapMode;
+    uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
+    uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
+    uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
+    uint deepVolumeEnabled;
+
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
     NATIVE_PTR(Corner) corners;
@@ -627,6 +758,8 @@ struct Frame
     NATIVE_PTR(PhysicalLayers) physicalLayers;
     NATIVE_PTR(ColorCorrection) corrections;
     NATIVE_PTR(Adjustment) adjustments;
+    NATIVE_PTR(Medium) media;
+    NATIVE_PTR(float) volumeGrids;
 };
 
 // What one dispatch renders
@@ -640,6 +773,12 @@ struct Wave
 
 // Same inherited-set limit as the CPU's Rdl2LightSetList.
 enum { kParentLightSets = 8 };
+
+struct SignedRayDifferentials
+{
+    NativeVec3 px, py, dx, dy;
+    uint valid;
+};
 
 struct Path
 {
@@ -661,6 +800,8 @@ struct Path
     uint lightPath;             // state
     uint lobeLightSet;          // the previous lobe, tested in addition to the inherited sets
     uint parentLightSets[kParentLightSets];
+    uint hairDepth;
+    float curveStart;           // where the indirect ray leaves a curve, 0 elsewhere
 };
 
 enum PathFlags
@@ -674,9 +815,16 @@ enum PathFlags
     PATH_WALKING        = 1 << 6,   // below the surface
     PATH_EXIT           = 1 << 7,   // the walk ended here, direction is the normal
     PATH_LEGACY_BOUNCE  = 1 << 8,   // indirect from the entry, lighting at the exit
+    PATH_VOLUME         = 1 << 9,   // direct volume scattering depth consumed
     PATH_WALK_ENTERED   = 1 << 10,  // came from the front of the surface
+    PATH_IGNORE_MEDIA   = 1 << 11,  // replay hard surfaces without media
+    PATH_INVALID_CAMERA = 1 << 12,
     PATH_WALKS_SHIFT    = 24        // walks so far
 };
+
+static_assert((PATH_INVALID_CAMERA &
+               (0x1ffu | (1u << 9) | PATH_WALK_ENTERED | (1u << 11) | (~0u << PATH_WALKS_SHIFT))) == 0,
+              "Invalid camera rays must not overlap surface, volume, or walk state");
 
 // A random walk that is under way
 struct Walk

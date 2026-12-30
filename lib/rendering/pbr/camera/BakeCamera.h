@@ -15,6 +15,7 @@
 #include <scene_rdl2/common/math/Vec3.h>
 #include <scene_rdl2/common/math/Vec4.h>
 #include <scene_rdl2/common/math/Vec3fa.h>
+#include <scene_rdl2/scene/rdl2/Geometry.h>
 #include <scene_rdl2/scene/rdl2/Types.h>
 
 #include <OpenImageIO/texture.h>
@@ -33,6 +34,31 @@ public:
     explicit BakeCamera(const scene_rdl2::rdl2::Camera *rdlCamera);
     ~BakeCamera();
 
+    bool getProjectionMap(const scene_rdl2::math::Vec3fa*& positions,
+                          const scene_rdl2::math::Vec3f*& normals,
+                          unsigned& width, unsigned& height,
+                          scene_rdl2::math::Mat4d& toRender,
+                          float& bias, bool& relative, int& mode) const
+    {
+        const auto* geometry = getRdlCamera()->get(mAttrGeometry);
+        if (!geometry || !geometry->isA<scene_rdl2::rdl2::Geometry>() ||
+            !mPosMap || !mPosMapWidth || !mPosMapHeight) return false;
+        const auto open = mGeomToWorldOpen.combined();
+        if (open != mGeomToWorldClose.combined() || (needNormals() && (haveNormalMap() || !mNrmMap))) {
+            return false;
+        }
+        positions = mPosMap;
+        normals = mNrmMap;
+        width = mPosMapWidth;
+        height = mPosMapHeight;
+        toRender = mRenderToGeom * scene_rdl2::math::Mat4d(open) * mWorldToRender;
+        bias = getRdlCamera()->get(mAttrBias);
+        relative = getRdlCamera()->get(mAttrUseRelativeBias);
+        mode = getRdlCamera()->get(mAttrMode);
+        return mode >= MODE_FROM_CAMERA_TO_SURFACE && mode <= MODE_ABOVE_SURFACE_REVERSE_NORMAL;
+    }
+
+
 private:
     // use OIIO to sample explicitly supplied normal maps.  if we
     // need to take shade time normal mapping into account, we will
@@ -41,17 +67,11 @@ private:
     class NormalMap
     {
     public:
-        NormalMap()
-#           if OIIO_VERSION < OIIO_MAKE_VERSION(3,0,0)
-            : mTextureHandle(nullptr)
-#           endif
-        {
-        }
 
         std::string mFilename;
-        texture::TextureHandle *mTextureHandle;
+        texture::TextureHandle *mTextureHandle = nullptr;
 #       if OIIO_VERSION < OIIO_MAKE_VERSION(3,0,0)
-        OIIO::TextureSystem* mTextureSystem;
+        OIIO::TextureSystem* mTextureSystem = nullptr;
 #       else
         std::shared_ptr<OIIO::TextureSystem> mTextureSystem;
 #       endif

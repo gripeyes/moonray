@@ -188,19 +188,21 @@ public:
     MetalGPUCurve(id<MTLDevice> context)
         : MetalGPUCustomPrimitive(context)
         , mIndices(context)
-        , mControlPoints(context) {}
+        , mControlPoints(context)
+        , mSpanSt(context)
+        , mScatterTag(context) {}
 
     void getPrimitiveAabbs(std::vector<OptixAabb>* aabbs) const override;
     int getFuncTableOffset() const override;
-    void hasMotionBlur(uint32_t *flags) const override {
-        if (mMotionSamplesCount > 1) {
-            *flags = *flags | GPU_MOTION_PRIMITIVES;
-        }
-    }
+    // The custom acceleration structure uses bounds swept across the shutter.
+    void hasMotionBlur(uint32_t*) const override {}
     void freeHostMemory() override;
 
+    bool mExplicitFrame = false;
+    float mRayEpsilon = 0.f;
     unsigned int mSegmentsPerCurve;
     unsigned int mBasis;  // CURVE_BEZIER, CURVE_BSPLINE, CURVE_LINEAR
+    bool mRound;
 
     // Number of motion samples for motion blur.  1 = no motion blur.
     int mMotionSamplesCount;
@@ -218,6 +220,10 @@ public:
 
     // GPU-side copy of the control points
     MetalGPUBuffer<float4> mControlPoints;
+    MetalGPUBuffer<float2> mSpanSt;
+    MetalGPUBuffer<float4> mScatterTag;
+    unsigned mScatterSamples = 0;
+    unsigned mScatterBasis = 0;
 };
 
 class MetalGPUPoints : public MetalGPUCustomPrimitive

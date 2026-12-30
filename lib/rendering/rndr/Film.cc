@@ -80,6 +80,8 @@ atomicMathFilter(float *dest, const float *src, const size_t sz, float depth, co
             switch (filter) {
             case pbr::AOV_FILTER_AVG:
             case pbr::AOV_FILTER_SUM:
+            case pbr::AOV_FILTER_FORCE_CONSISTENT_SAMPLING:
+                // The caller already limits the accumulation to the initial samples.
                 if (*(src+i) != 0.f) {
                     util::atomicAdd(dest + i, *(src+i));
                 }

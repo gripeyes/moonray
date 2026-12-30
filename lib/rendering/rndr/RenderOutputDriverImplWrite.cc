@@ -8,6 +8,7 @@
 #include "RenderContext.h"
 #include "RenderDriver.h"
 #include "RenderOutputDriverImpl.h"
+#include "native/NativeCheckpointMetadata.h"
 #include "RenderOutputWriter.h"
 #include "ResumeHistoryMetaData.h"
 
@@ -406,6 +407,11 @@ RenderOutputDriver::Impl::writeCheckpointResumeMetadata(const unsigned checkpoin
         ResumeHistoryMetaData *resumeHistoryMetaData =
             const_cast<ResumeHistoryMetaData *>(mRenderContext->getResumeHistoryMetaData());
         if (resumeHistoryMetaData) {
+            if (resumeHistoryMetaData->hasNativeSamples()) {
+                outTbl.emplace_back(native::kCheckpointSamplingAttribute);
+                outTbl.emplace_back("int");
+                outTbl.emplace_back(std::to_string(native::kCheckpointSamplingVersion));
+            }
             outTbl.emplace_back("resumeHistory");
             outTbl.emplace_back("string");
             outTbl.emplace_back(resumeHistoryMetaData->

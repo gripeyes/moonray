@@ -22,6 +22,9 @@ class ResumeHistoryMetaData
 public:
     ResumeHistoryMetaData();
 
+    void setNativeSamples(bool value) { mNativeSamples = value; }
+    bool hasNativeSamples() const { return mNativeSamples; }
+
     void setBgCheckpointWriteMode(const bool mode) { mBgCheckpointWriteMode = mode; }
 
     void setProcStartTime() { mProcStartTime = scene_rdl2::time_util::getCurrentTime(); }
@@ -66,6 +69,7 @@ private:
 
     enum class SAMPLE_TYPE { UNIFORM, ADAPTIVE };
 
+    bool mNativeSamples = false;
     bool mBgCheckpointWriteMode {true};
 
     struct timeval mProcStartTime;
