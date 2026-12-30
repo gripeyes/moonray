@@ -2874,44 +2874,85 @@ NativeScene::addLayers(const FrameState& fs)
             default: refuse("an unsupported surface state output"); break;
             }
         } else if (type == AOV_TYPE_MATERIAL_AOV) {
-            // Match the parsed schema ID, including the absence of an associated LPE.
+            const auto* material = fs.mMaterialAovs->getEntry(entry.id());
+            if (!material) return refuse("unknown material output");
+            if (material->mLpeSchemaId != AOV_SCHEMA_ID_UNKNOWN) return refuse("material outputs with a light path");
+            // Aliases can share a schema ID, so check the request on every output.
             const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
             for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
-                const auto* ro = outputs.getRenderOutput(i);
-                if (ro->getResult() != rdl2::RenderOutput::RESULT_MATERIAL_AOV) continue;
-                if (ro->getMaterialAovSecondaryRays()) refuse("secondary material outputs");
+                const auto* output = outputs.getRenderOutput(i);
+                if (output->getResult() == rdl2::RenderOutput::RESULT_MATERIAL_AOV &&
+                    output->getMaterialAovSecondaryRays()) return refuse("secondary material outputs");
             }
-            const auto matches = [&](const char* name) {
-                return fs.mMaterialAovs->findEntry(name, AOV_SCHEMA_ID_UNKNOWN) == entry.id();
-            };
-            bool matched = true;
-            if (matches("emission")) layer.source = native::LAYER_EMISSION;
-            else if (matches("SS.color")) layer.source = native::LAYER_SS_COLOR;
-            else if (matches("SS.normal")) layer.source = native::LAYER_SS_NORMAL;
-            else if (matches("SS.radius") || matches("radius")) layer.source = native::LAYER_SS_RADIUS;
-            else if (matches("SS.matte")) layer.source = native::LAYER_SS_MATTE;
-            else matched = false;
-            for (const std::string prefix : {"RD.", "TD.", "D.", "RG.", "TG.", "G.", "RM.", "TM.", "M."}) {
-                if (matched) break;
-                const auto property = [&](const char* name) {
-                    return fs.mMaterialAovs->findEntry(prefix + name, AOV_SCHEMA_ID_UNKNOWN) == entry.id();
-                };
-                const char selector = prefix[prefix.size() - 2];
-                if (property("albedo")) layer.source = native::LAYER_ALBEDO;
-                else if (property("color")) layer.source = native::LAYER_LOBE_COLOR;
-                else if (property("matte")) layer.source = native::LAYER_LOBE_MATTE;
-                else if (property("normal")) layer.source = native::LAYER_LOBE_NORMAL;
-                else if (selector != 'D' && property("roughness")) layer.source = native::LAYER_LOBE_ROUGHNESS;
-                else continue;
-                layer.attribute = prefix[0] == 'R' ? 1u : prefix[0] == 'T' ? 2u : 3u;
-                layer.attribute |= selector == 'D' ? 4u : selector == 'G' ? 8u : 16u;
-                matched = true;
-                break;
+            if (!material->mLabelIndices.empty()) return refuse("material outputs of lobe labels");
+
+            using Property = MaterialAovs::Entry::Property;
+            using Lobe = shading::BsdfLobe;
+            const auto property = material->property();
+            const int flags = material->mLobeFlags;
+            if (property == Property::EMISSION) {
+                layer.source = native::LAYER_EMISSION;
+            } else if (property == Property::RADIUS) {
+                layer.source = native::LAYER_SS_RADIUS;
+            } else if (material->mSubsurface && flags == Lobe::NONE) {
+                switch (property) {
+                case Property::COLOR: layer.source = native::LAYER_SS_COLOR; break;
+                case Property::NORMAL: layer.source = native::LAYER_SS_NORMAL; break;
+                case Property::MATTE: layer.source = native::LAYER_SS_MATTE; break;
+                default: return refuse("unsupported subsurface material output");
+                }
+            } else {
+                const int category = flags & Lobe::ALL_LOBES;
+                if (material->mSubsurface ||
+                    (category != Lobe::DIFFUSE && category != Lobe::GLOSSY && category != Lobe::MIRROR)) {
+                    return refuse("unsupported material output selector");
+                }
+                switch (property) {
+                case Property::ALBEDO: layer.source = native::LAYER_ALBEDO; break;
+                case Property::COLOR: layer.source = native::LAYER_LOBE_COLOR; break;
+                case Property::MATTE: layer.source = native::LAYER_LOBE_MATTE; break;
+                case Property::NORMAL: layer.source = native::LAYER_LOBE_NORMAL; break;
+                case Property::ROUGHNESS:
+                    if (category == Lobe::DIFFUSE) return refuse("diffuse roughness material output");
+                    layer.source = native::LAYER_LOBE_ROUGHNESS;
+                    break;
+                default: return refuse("unsupported material output property");
+                }
+                layer.attribute = (flags & Lobe::REFLECTION ? 1u : 0u) |
+                                  (flags & Lobe::TRANSMISSION ? 2u : 0u) |
+                                  (category == Lobe::DIFFUSE ? 4u : category == Lobe::GLOSSY ? 8u : 16u);
             }
             const bool matte = layer.source == native::LAYER_LOBE_MATTE || layer.source == native::LAYER_SS_MATTE;
             const unsigned channels = matte ? 1u : layer.source == native::LAYER_LOBE_ROUGHNESS ? 2u : 3u;
-            if (!matched || layer.channels != channels || layer.filter != native::FILTER_SUM)
-                refuse("unsupported material output expression or filter");
+            if (layer.channels != channels || layer.filter != native::FILTER_SUM) {
+                return refuse("unsupported material output channels or filter");
+            }
+
+            const auto& geomLabels = material->mGeomLabelIndices;
+            const auto& materialLabels = material->mMaterialLabelIndices;
+            if (!geomLabels.empty() || !materialLabels.empty()) {
+                const auto& assignments = *fs.mLayer;
+                const int count = assignments.getAssignmentCount();
+                const size_t start = mLightLists.size();
+                layer.assignmentMask = start + 1;
+                mLightLists.resize(start + (count + 31) / 32);
+                for (int id = 0; id < count; ++id) {
+                    const auto* geometry = assignments.lookupGeomAndPart(id).first;
+                    const auto* root = assignments.lookupMaterial(id);
+                    if (!geometry || !root) continue;
+                    if (!geomLabels.empty()) {
+                        const auto& label = geometry->get(rdl2::Geometry::sLabel);
+                        if (label.empty() || std::find(geomLabels.begin(), geomLabels.end(),
+                            fs.mMaterialAovs->getGeomLabelIndex(label)) == geomLabels.end()) continue;
+                    }
+                    if (!materialLabels.empty()) {
+                        const auto& label = root->get(rdl2::Material::sLabel);
+                        if (label.empty() || std::find(materialLabels.begin(), materialLabels.end(),
+                            fs.mMaterialAovs->getMaterialLabelIndex(label)) == materialLabels.end()) continue;
+                    }
+                    mLightLists[start + id / 32] |= 1u << (id % 32);
+                }
+            }
         } else if (type == AOV_TYPE_LIGHT_AOV) {
             layer.source = native::LAYER_LIGHT_PATH;
             layer.attribute = expressions.size();

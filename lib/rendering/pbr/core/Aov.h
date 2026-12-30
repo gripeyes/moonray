@@ -480,6 +480,9 @@ public:
               AovSchemaId lpeSchemaId, int lpeLabelId, bool subsurface,
               bool allowSecondaryRays);
 
+        enum class Property { ALBEDO, COLOR, EMISSION, MATTE, NORMAL, RADIUS, ROUGHNESS, OTHER };
+        Property property() const;
+
         std::string      mName;
         int              mAovSchemaId;
         ComputeFn        mComputeFn;
@@ -541,6 +544,7 @@ public:
     // return the aovSchemaId for this aov, returns AOV_SCHEMA_ID_UNKNOWN
     // if not found.
     int findEntry(const std::string &name, AovSchemaId lpeSchemaId) const;
+    const Entry* getEntry(int id) const;
 
     // Compute a material aov, store results in dest.
     void computeScalar(pbr::TLState *pbrTls,

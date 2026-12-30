@@ -2836,6 +2836,28 @@ MaterialAovs::findEntry(const std::string &name, AovSchemaId lpeSchemaId) const
     return AOV_SCHEMA_ID_UNKNOWN;
 }
 
+const MaterialAovs::Entry*
+MaterialAovs::getEntry(int id) const
+{
+    if (aovType(id) != AOV_TYPE_MATERIAL_AOV) return nullptr;
+    const unsigned index = id % AOV_MAX_RANGE_TYPE;
+    if (index >= mEntries.size() || mEntries[index].mAovSchemaId != id) return nullptr;
+    return &mEntries[index];
+}
+
+MaterialAovs::Entry::Property
+MaterialAovs::Entry::property() const
+{
+    if (mComputeFn == computeAlbedo) return Property::ALBEDO;
+    if (mComputeFn == computeColor) return Property::COLOR;
+    if (mComputeFn == computeEmission) return Property::EMISSION;
+    if (mComputeFn == computeMatte) return Property::MATTE;
+    if (mComputeFn == computeNormal) return Property::NORMAL;
+    if (mComputeFn == computeRadius) return Property::RADIUS;
+    if (mComputeFn == computeRoughness) return Property::ROUGHNESS;
+    return Property::OTHER;
+}
+
 int
 MaterialAovs::createEntry(const std::string &name,
                           AovFilter filter,
