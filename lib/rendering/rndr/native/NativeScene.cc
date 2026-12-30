@@ -1846,6 +1846,8 @@ NativeScene::addBlend(const rdl2::Material* object, bool layer)
     return result;
 }
 
+#include "NativeSelectorMaterials.inl"
+
 int
 NativeScene::addMaterial(const rdl2::Material* object)
 {
@@ -1963,87 +1965,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
         mMaterials.push_back(corrected);
         return index;
     }
-    if (type == "DwaSwitchMaterial" || type == "DwaTwoSidedMaterial") {
-        int& index = mMaterialIndices[object];
-        index = -1; // A selector reached again while resolving its inputs is invalid.
-        const auto addChild = [&](const char* name) {
-            const auto* child = read.get<rdl2::SceneObject*>(name, nullptr);
-            if (!child || !(child->getType() & rdl2::INTERFACE_DWABASELAYERABLE)) {
-                refuse(type + " requires a valid DWA child on " + name);
-                return -1;
-            }
-            const int childIndex = addMaterial(child->asA<rdl2::Material>());
-            if (childIndex < 0) {
-                refuse(type + " could not resolve " + name);
-                return -1;
-            }
-            const auto& m = mMaterials[childIndex];
-            if (m.backMaterial) {
-                refuse("nested two-sided DWA material selection");
-                return -1;
-            }
-            // These wrappers call generic DWA lobe creation and bypass the child's shade entry point.
-            if (m.layers >= 0 || m.metalFilm >= 0 || m.conductorFilm >= 0 || m.dielectricFilm >= 0) {
-                refuse(type + " with layered or filmed child shading");
-                return -1;
-            }
-            MaterialReader(*this, child).requireOff("prevent_light_culling", "a selector child preventing light culling");
-            return childIndex;
-        };
-        if (type == "DwaSwitchMaterial") {
-            const int choice = read.get<rdl2::Int>("choice", 0);
-            if (choice < 0 || choice >= 64) {
-                refuse("DwaSwitchMaterial choice outside 0 to 63");
-                return -1;
-            }
-            const std::string name = "material" + std::to_string(choice);
-            return index = addChild(name.c_str());
-        }
-
-        const int front = addChild("front_material");
-        const int back = addChild("back_material");
-        if (front < 0 || back < 0) return -1;
-        const auto& a = mMaterials[front];
-        const auto& b = mMaterials[back];
-        // Both children must resolve the same subsurface model. A fallback
-        // profile can require different coefficients from the chosen child.
-        if (((a.flags | b.flags) & native::MATERIAL_WALK) &&
-            (!(a.flags & b.flags & native::MATERIAL_WALK) || a.diffusion != b.diffusion)) {
-            refuse("two-sided scattering with different subsurface profiles");
-            return -1;
-        }
-        // Scalar DWA uses either child's caustic opt-in for both sides, while ISPC uses the chosen child's.
-        if ((a.flags ^ b.flags) & native::MATERIAL_NO_CAUSTICS) {
-            refuse("DwaTwoSidedMaterial with mixed caustic settings");
-            return -1;
-        }
-        const auto beckmann = [](const native::Material& m) {
-            return !isZero(m.specular.value.x) && (m.flags & native::MATERIAL_BECKMANN);
-        };
-        const bool frontBeckmann = beckmann(a);
-        const uint32_t differing = a.flags ^ b.flags;
-        native::Material sided = {};
-        sided.frontMaterial = front + 1;
-        sided.backMaterial = back + 1;
-        sided.flags = native::MATERIAL_THIN;
-        sided.fiberRoughness = max(a.fiberRoughness, b.fiberRoughness);
-        if (frontBeckmann != beckmann(b) ? read.get<rdl2::Int>("fallback_specular_model", 1) == 0 : frontBeckmann) {
-            sided.flags |= native::MATERIAL_BECKMANN;
-        }
-        if (differing & native::MATERIAL_BECKMANN_COAT
-                ? read.get<rdl2::Int>("fallback_outer_specular_model", 1) == 0
-                : a.flags & native::MATERIAL_BECKMANN_COAT) {
-            sided.flags |= native::MATERIAL_BECKMANN_COAT;
-        }
-        if (differing & native::MATERIAL_BENDING_COAT
-                ? read.get<rdl2::Bool>("fallback_clearcoat_use_bending", true)
-                : a.flags & native::MATERIAL_BENDING_COAT) {
-            sided.flags |= native::MATERIAL_BENDING_COAT;
-        }
-        index = mMaterials.size();
-        mMaterials.push_back(sided);
-        return index;
-    }
+    if (type == "DwaSwitchMaterial" || type == "DwaTwoSidedMaterial") return addSelector(object, type);
 
     const bool dwaBase = type == "DwaBaseMaterial";
     const bool dwaSkin = type == "DwaSkinMaterial";
@@ -3432,7 +3354,7 @@ NativeScene::features() const
         })) features |= native::FEATURE_MAP_RAMP;
     for (const native::Material& m : mMaterials) {
         if (m.iridescenceTarget) features |= native::FEATURE_IRIDESCENCE;
-        if (m.backMaterial) {
+        if (m.backMaterial || m.frontMaterial < 0) {
             features |= native::FEATURE_MATERIAL_SIDES;
             continue;
         }

@@ -300,7 +300,7 @@ struct Material
     float walkExitRoughness;
     float walkExitFlux;
     Slot crease;
-    uint diffusion;         // 1 normalized, 2 dipole, 0 for walks
+    uint diffusion;         // 1 normalized, 2 dipole, 0 for walks, 3 on selector records for walk
     float meters;               // of a scene unit
     float presenceThreshold;    // above 0 makes presence all or nothing
     float normalFiltering;      // Toksvig, 0 is off
@@ -314,7 +314,7 @@ struct Material
     Slot shadingTangent;   // direction of the brushing
     int layers;                 // place in Frame::physicalLayers, -1 is none
     uint diffuseLightSet, specularLightSet; // one plus the membership mask offset in Frame::lightLists
-    int frontMaterial, backMaterial;       // one-based indices for two-sided selection, zero for a leaf
+    int frontMaterial, backMaterial;       // one-based sides, zero for a leaf, negative front for an empty selector
 };
 
 // The physical layers of a material, outside to inside

@@ -1083,6 +1083,10 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if (kLobeLightSets) inheritLobeLightSet(path);
 
         const device Material& assigned = frame.materials[assignment->material];
+        if (kMaterialSides && assigned.frontMaterial < 0) {
+            if (camera) path.flags |= PATH_ALPHA;
+            return false;
+        }
         const bool sided = kMaterialSides && assigned.backMaterial;
         const device Material& material = frame.materials[materialAt(frame, assignment->material, hit.entering)];
         const uint flags = sided ? (material.flags & ~uint(kSidedUniformFlags)) | assigned.flags : material.flags;
