@@ -3,11 +3,11 @@
 
 #pragma once
 
-inline float3 vdbTemperature(const device float* channels, float3 p)
+inline float3 vdbRgbField(const device float* channels, float3 p)
 {
-    float3 temperature;
+    float3 value;
     for (uint c = 0; c < 3; ++c) {
-        temperature[c] = sparseSample(channels + as_type<uint>(channels[c]), p, 0u);
+        value[c] = sparseSample(channels + as_type<uint>(channels[c]), p, 0u);
     }
-    return temperature;
+    return value;
 }

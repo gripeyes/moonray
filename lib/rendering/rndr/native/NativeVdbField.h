@@ -13,7 +13,7 @@
 namespace moonray::rndr {
 
 inline bool
-packNativeTemperature(const openvdb::VectorGrid& grid, const scene_rdl2::math::Mat4f& renderToPrimitive,
+packNativeVdbField(const openvdb::VectorGrid& grid, const scene_rdl2::math::Mat4f& renderToPrimitive,
                       std::vector<float>& data)
 {
     using namespace scene_rdl2::math;

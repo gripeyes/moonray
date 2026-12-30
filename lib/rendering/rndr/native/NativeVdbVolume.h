@@ -106,6 +106,14 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
     medium.halfSize = {halfSize.x, halfSize.y, halfSize.z};
     medium.step = step;
     medium.shadowStep = shadowStep;
+    if (const auto* baked = volume.getBakedExtinctionGrid()) {
+        const int offset = int(data.size());
+        if (!packNativeVdbField(*baked, volume.getTransform().inverse(), data)) {
+            data.resize(start);
+            return "a VDB with unsupported baked extinction values, transform or storage";
+        }
+        medium.extinctionGrid = offset;
+    }
     const auto* temperature = volume.getEmissionGrid();
     if (temperature && (medium.emission.x > 0.f || medium.emission.y > 0.f || medium.emission.z > 0.f)) {
         using namespace scene_rdl2::rdl2;
@@ -116,7 +124,7 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
             return "a VDB emission field used for scattering or bounce illumination";
         }
         const int offset = int(data.size());
-        if (!packNativeTemperature(*temperature, volume.getTransform().inverse(), data)) {
+        if (!packNativeVdbField(*temperature, volume.getTransform().inverse(), data)) {
             data.resize(start);
             return "a VDB with unsupported temperature values, transform or storage";
         }

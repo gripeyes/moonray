@@ -72,18 +72,27 @@ inline float3 vdbShadow(const device Frame& frame, const device Medium& medium,
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.shadowStep * float(max(1u, depth) - uint(depth > 1u));
     const float3 extinction(medium.extinction);
+    const bool baked = medium.extinctionGrid >= 0;
     float3 transmittance = 1.f;
     while (runs.next(begin, end)) {
         float opticalLength = 0.f;
+        float3 opticalDepth = 0.f;
         const float first = begin + step * jitter;
         const uint count = uint(ceil(max(0.f, (end - first) / step)));
         for (uint i = 0; i < count; ++i) {
             const float t = first + float(i) * step;
             if (t >= end) break;
-            opticalLength += runs.sample(t, 0u) * step;
-            if (volumeLuminance(extinction * opticalLength) > log(volumeLuminance(transmittance) / .005f)) return 0.f;
+            const float delta = runs.sample(t, 0u) * step;
+            if (baked) {
+                const float3 sigma = vdbRgbField(frame.volumeGrids + medium.extinctionGrid, p + t * wi);
+                opticalDepth += sigma * delta;
+            } else {
+                opticalLength += delta;
+                opticalDepth = extinction * opticalLength;
+            }
+            if (volumeLuminance(opticalDepth) > log(volumeLuminance(transmittance) / .005f)) return 0.f;
         }
-        transmittance *= exp(-extinction * opticalLength);
+        transmittance *= exp(-opticalDepth);
         if (volumeLuminance(transmittance) <= .005f) return 0.f;
     }
     return transmittance;
@@ -99,6 +108,7 @@ struct VdbOpticalResult
     bool opaque;
     bool occupied;
     float3 emission;
+    float3 opticalDepth;
 };
 
 inline VdbOpticalResult
@@ -109,6 +119,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
     const float step = medium.step * float(max(1u, depth) - uint(depth > 1u));
     const float3 extinction(medium.extinction);
     const uint mode = depth == 0 ? medium.gridInterpolation : 0u;
+    const bool baked = medium.extinctionGrid >= 0;
     const bool emissive = depth == 0 && medium.temperatureGrid >= 0;
     VdbOpticalResult result = {};
     while (runs.next(begin, end)) {
@@ -117,7 +128,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
         const uint count = uint(ceil(max(0.f, (end - first) / step)));
         float previous = begin;
         for (uint i = 0; i <= count; ++i) {
-            if (volumeLuminance(exp(-extinction * result.opticalLength)) < .005f) {
+            if (volumeLuminance(exp(-result.opticalDepth)) < .005f) {
                 result.opaque = true;
                 return result;
             }
@@ -133,8 +144,14 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
                 }
             }
             if (emissive && delta > 0.f) {
-                const float3 temperature = vdbTemperature(frame.volumeGrids + medium.temperatureGrid, p + t * wi);
-                result.emission += exp(-extinction * result.opticalLength) * float3(medium.emission) * temperature * delta;
+                const float3 temperature = vdbRgbField(frame.volumeGrids + medium.temperatureGrid, p + t * wi);
+                result.emission += exp(-result.opticalDepth) * float3(medium.emission) * temperature * delta;
+            }
+            if (baked) {
+                const float3 sigma = vdbRgbField(frame.volumeGrids + medium.extinctionGrid, p + t * wi);
+                result.opticalDepth += sigma * (density * delta);
+            } else {
+                result.opticalDepth = extinction * next;
             }
             result.opticalLength = next;
             previous = t;

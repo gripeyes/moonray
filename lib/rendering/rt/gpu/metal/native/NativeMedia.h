@@ -136,8 +136,8 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
     const float jitter = grid ? rng.pair().x : .5f;
     const VdbOpticalResult optical = grid
         ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth)
-        : VdbOpticalResult{end - begin, 0.f, false, true, float3(0.f)};
-    const float3 opticalDepth = sigma * optical.opticalLength;
+        : VdbOpticalResult{end - begin, 0.f, false, true, float3(0.f), sigma * (end - begin)};
+    const float3 opticalDepth = optical.opticalDepth;
     transmittance = optical.opaque ? float3(0.f) : exp(-opticalDepth);
     float3 radiance = optical.emission;
     if (!grid) {

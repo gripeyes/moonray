@@ -488,13 +488,18 @@ public:
     /// Static affine scalar density sampled by the native renderer.
     const openvdb::FloatGrid* getStaticDensityGrid() const
     {
-        if (mTopologyIntersectors.empty() || !mLinearTransform[0] || mBakedDensitySampler.mIsValid ||
+        if (mTopologyIntersectors.empty() || !mLinearTransform[0] ||
             (mVdbVelocity && mVdbVelocity->hasVelocityGrid()) || mRenderToPrim[0] != mRenderToPrim[1]) {
             return nullptr;
         }
         return mTopologyGrid.get();
     }
 
+    const openvdb::VectorGrid* getBakedExtinctionGrid() const
+    {
+        return mBakedDensitySampler.mIsValid ? mBakedDensityGrid.get() : nullptr;
+    }
+    const scene_rdl2::math::Color& getUniformExtinction() const { return mDensityColor; }
     const openvdb::VectorGrid* getEmissionGrid() const { return mEmissionGrid.get(); }
     const scene_rdl2::math::Mat4f& getDensityRenderToIndex() const
     {

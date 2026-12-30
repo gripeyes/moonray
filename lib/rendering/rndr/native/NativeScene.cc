@@ -2829,13 +2829,21 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     if (layer.lookupMaterial(box.assignment) || layer.lookupDisplacement(box.assignment)) {
         return reject("a volume box with a surface assignment");
     }
-    if (shader->getSceneClass().getName() != "BaseVolume" || shader->isCutout() || !shader->isHomogenous()) {
+    const bool bakedExtinction = box.vdb && box.vdb->getBakedExtinctionGrid();
+    if (shader->getSceneClass().getName() != "BaseVolume" || shader->isCutout() ||
+        (!shader->isHomogenous() && !bakedExtinction)) {
         return reject("a volume shader other than homogeneous BaseVolume");
     }
     const auto& cls = shader->getSceneClass();
     for (auto it = cls.beginAttributes(); it != cls.endAttributes(); ++it) {
         const auto& attr = **it;
-        if (attr.isBindable() && shader->getBinding(attr)) return reject("a volume shader with map bindings");
+        if (attr.isBindable() && shader->getBinding(attr)) {
+            const auto& name = attr.getName();
+            if (!(bakedExtinction && (name == "attenuation_color" ||
+                    name == "attenuation_intensity" || name == "attenuation_factor"))) {
+                return reject("a volume shader with map bindings");
+            }
+        }
     }
     const MaterialReader read(*this, shader);
     const auto densities = read.get<rdl2::FloatVector>("densities", {});
@@ -2879,7 +2887,8 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     if (!geometry) return reject("a missing volume geometry assignment");
     isect.init(geometry);
     const shading::State state(&isect);
-    const Color extinction = shader->extinct(nullptr, state, sWhite, box.vdb ? -1.f : 0.f);
+    const Color extinction = bakedExtinction ? sWhite : (box.vdb
+        ? box.vdb->getUniformExtinction() : shader->extinct(nullptr, state, sWhite, 0.f));
     const Color albedo = shader->albedo(nullptr, state, sWhite, 0.f);
     const Color temperature = (shader->getProperties() & rdl2::VolumeShader::IS_EMISSIVE)
         ? sWhite : sBlack;
@@ -2889,6 +2898,9 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
         return std::isfinite(c.r) && std::isfinite(c.g) && std::isfinite(c.b) &&
             c.r >= 0.f && c.g >= 0.f && c.b >= 0.f;
     };
+    if (bakedExtinction && (shader->getProperties() & rdl2::VolumeShader::IS_SCATTERING)) {
+        return reject("a scattering VDB with baked extinction");
+    }
     if (!nonnegative(extinction) || !nonnegative(albedo) || !nonnegative(emission) ||
         max(albedo.r, max(albedo.g, albedo.b)) > 1.f || !std::isfinite(g) || std::abs(g) >= 1.f) {
         return reject("invalid homogeneous volume coefficients");
@@ -2904,6 +2916,7 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     medium.assignment = box.assignment;
     medium.grid = -1;
     medium.temperatureGrid = -1;
+    medium.extinctionGrid = -1;
     if (box.vdb) {
         if (overlap) return reject("overlapping heterogeneous media");
         const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
