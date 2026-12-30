@@ -27,7 +27,7 @@ struct Slot
     int texture;                // image index, -1 for a constant, or -2 minus the program offset
 };
 
-enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 9 };
+enum { kMapInstructions = 128, kMapRegisters = 16, kMapDestinationShift = 10 };
 
 enum MapFlags
 {
@@ -40,10 +40,13 @@ enum MapFlags
     MAP_NOISE_INVERT = 1 << 6,
     MAP_NOISE_SMOOTH = 1 << 7,
     MAP_VECTOR2 = 1 << 8,
+    MAP_NOISE_DOMAIN = 1 << 9,
     MAP_DWA_HSV = MAP_NOISE_RGB,
     MAP_DWA_HSL = MAP_NOISE_INVERT,
     MAP_TRIPLANAR_HEX = MAP_NOISE_RGB
 };
+
+static_assert(MAP_NOISE_DOMAIN < (1u << kMapDestinationShift));
 
 enum MapOperation : uint
 {
@@ -69,6 +72,8 @@ enum MapOperation : uint
     MAP_NORMAL_DISPLACEMENT, MAP_VECTOR_DISPLACEMENT, MAP_COMBINE_DISPLACEMENT, MAP_SWITCH_DISPLACEMENT,
     MAP_TRIPLANAR,
     MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ, MAP_MULTI_CHANNEL,
+    MAP_MX_COMBINE3 = 101, MAP_MX_EXTRACT, MAP_MX_RGB_TO_HSV, MAP_INSTANCE_OBJECT,
+    MAP_CHANNEL_COLOR, MAP_MONO_COLOR, MAP_NOISE_TRANSFORM,
     MAP_HAIR_LENGTH = 160, MAP_HAIR_COLUMN, MAP_HAIR_GRADE, MAP_HAIR_CLAMP,
     MAP_HAIR_LAYER_RADIUS, MAP_HAIR_LAYER_WEIGHT,
     MAP_TOON_FEATURE = 192, MAP_TOON_COLOR
@@ -85,7 +90,7 @@ enum MapRampInterpolation
     RAMP_STEP, RAMP_LINEAR, RAMP_EXPONENTIAL_UP, RAMP_EXPONENTIAL_DOWN, RAMP_SMOOTH,
     RAMP_CATMULL_ROM, RAMP_MONOTONE_CUBIC
 };
-enum MapRampSpace { RAMP_RENDER = 0, RAMP_TEXTURE = 6, RAMP_EXPLICIT = 7 };
+enum MapRampSpace { RAMP_RENDER = 0, RAMP_REFERENCE = 5, RAMP_TEXTURE = 6, RAMP_EXPLICIT = 7 };
 enum MapRampParameter
 {
     RAMP_REPEAT_X, RAMP_REPEAT_Y, RAMP_WAVE_X, RAMP_WAVE_Y, RAMP_CLAMP, RAMP_FIRST_POINT
@@ -97,7 +102,10 @@ enum MapRampPoint
 };
 
 // NoiseMap_v2 coordinates and parameters in Frame::curves.
-enum MapNoiseSpace { NOISE_RENDER = 0, NOISE_TEXTURE = 6, NOISE_INPUT = 7 };
+enum MapNoiseSpace {
+    NOISE_RENDER = 0, NOISE_REFERENCE = 5, NOISE_TEXTURE = 6, NOISE_INPUT = 7,
+    NOISE_TRANSFORMED, NOISE_TRANSFORMED_REFERENCE
+};
 enum MapNoiseParameter
 {
     NOISE_BASIS_X = 0, NOISE_BASIS_Y = 3, NOISE_BASIS_Z = 6, NOISE_TRANSLATE = 9,
@@ -114,9 +122,18 @@ struct MapInstruction
     union {
         float amount;
         int gammaInput; // MAP_MX_REMAP
+        int noiseFractalInput; // MAP_NOISE with a remap packet
+        int noiseScaleInput; // MAP_NOISE_TRANSFORM
     };
-    float thresholdMin;
-    float thresholdMax;
+    union {
+        float thresholdMin;
+        int noiseEdgesInput; // MAP_NOISE with a remap packet
+        int noiseTransformDomainInput; // MAP_NOISE_TRANSFORM
+    };
+    union {
+        float thresholdMax;
+        int noiseDomainInput; // MAP_NOISE_DOMAIN
+    };
     int amountInput;            // -1 uses amount alone
     int colorA;
     int colorB;
@@ -190,7 +207,12 @@ enum ExtraFeatures : uint
     EXTRA_COATED_GLASS = 1u << 12,
     EXTRA_USD_MAPPED_PARAMETERS = 1u << 13,
     EXTRA_USD_CONSTANT_NORMAL = 1u << 14,
-    EXTRA_MAPPED_NORMAL_DIALS = 1u << 15
+    EXTRA_MAPPED_NORMAL_DIALS = 1u << 15,
+    EXTRA_RAMP_COLOR = 1u << 16,
+    EXTRA_NOISE_REMAP = 1u << 17,
+    EXTRA_MX_CHANNEL = 1u << 18,
+    EXTRA_NOISE_REFERENCE = 1u << 19,
+    EXTRA_NOISE_DOMAIN = 1u << 20
 };
 
 enum MaterialFlags

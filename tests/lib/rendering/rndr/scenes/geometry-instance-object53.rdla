@@ -1,0 +1,55 @@
+SceneVariables {
+    ["image_width"] = 192, ["image_height"] = 72,
+    ["pixel_samples"] = 64, ["sampling_mode"] = 0
+}
+PerspectiveCamera("/camera") { ["node_xform"] = translate(0,0,6), ["focal"] = 24 }
+LightSet("/lights") {}
+TransformSpaceMap("/point") {
+    ["input_type"] = 0, ["from_space"] = 6, ["to_space"] = 2,
+    ["input"] = Vec3(2.1,.38,.55)
+}
+ConstantColorMap("/direction") { ["color_value"] = Rgb(.2,.55,.72) }
+TransformSpaceMap("/vector") {
+    ["input_type"] = 1, ["from_space"] = 6, ["to_space"] = 2,
+    ["input"] = bind(ConstantColorMap("/direction"),Vec3(.03,.04,.05))
+}
+DwaBaseMaterial("/red-fallback") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0), ["show_emission"] = true,
+    ["emission_color"] = bind(TransformSpaceMap("/point"),Rgb(.4,.4,.4))
+}
+DwaBaseMaterial("/vector-material") {
+    ["specular"] = 0, ["albedo"] = Rgb(0,0,0), ["show_emission"] = true,
+    ["emission_color"] = bind(TransformSpaceMap("/vector"),Rgb(.4,.4,.4))
+}
+local points = {Vec3(-.54,-.54,0),Vec3(.54,-.54,0),Vec3(.54,.54,0),Vec3(-.54,.54,0)}
+RdlMeshGeometry("/prototype") {
+    ["node_xform"] = translate(100,0,0), ["vertex_list_0"] = points,
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4}, ["is_subd"] = false
+}
+RdlMeshGeometry("/vector-prototype") {
+    ["node_xform"] = translate(100,0,0), ["vertex_list_0"] = points,
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4}, ["is_subd"] = false
+}
+RdlMeshGeometry("/missing") {
+    ["vertex_list_0"] = points, ["vertices_by_index"] = {0,1,2,3},
+    ["face_vertex_count"] = {4}, ["is_subd"] = false
+}
+RdlInstancerGeometry("/translated-point") {
+    ["node_xform"] = translate(-1.65,.18,0),
+    ["references"] = {RdlMeshGeometry("/prototype")}, ["positions"] = {Vec3(0,0,0)}
+}
+RdlInstancerGeometry("/linear-vector") {
+    ["node_xform"] = Mat4(1,.2,0,0, -.2,.65,0,0, 0,0,.8,0, 1.65,0,0,1),
+    ["references"] = {RdlMeshGeometry("/vector-prototype")}, ["positions"] = {Vec3(0,0,0)}
+}
+GeometrySet("/geometry") {
+    RdlMeshGeometry("/prototype"), RdlMeshGeometry("/vector-prototype"), RdlMeshGeometry("/missing"),
+    RdlInstancerGeometry("/translated-point"), RdlInstancerGeometry("/linear-vector")
+}
+Layer("/layer") {
+    {RdlMeshGeometry("/prototype"),"",DwaBaseMaterial("/red-fallback"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/vector-prototype"),"",DwaBaseMaterial("/vector-material"),LightSet("/lights"),undef(),undef()},
+    {RdlMeshGeometry("/missing"),"",DwaBaseMaterial("/red-fallback"),LightSet("/lights"),undef(),undef()},
+    {RdlInstancerGeometry("/translated-point"),"",DwaBaseMaterial("/red-fallback"),LightSet("/lights"),undef(),undef()},
+    {RdlInstancerGeometry("/linear-vector"),"",DwaBaseMaterial("/vector-material"),LightSet("/lights"),undef(),undef()},
+}

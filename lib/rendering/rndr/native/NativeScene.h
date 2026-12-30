@@ -20,6 +20,7 @@
 #include <vector>
 
 namespace moonray {
+namespace geom::internal { class Primitive; }
 namespace pbr { class Light; class ImageDistribution; }
 namespace rndr {
 
@@ -64,6 +65,7 @@ class NativeScene
 {
 public:
     uint32_t extraFeatures() const;
+    const std::vector<int>& instanceAttributeKeys() const;
     uint32_t features() const;              // native::Features of all materials
     /// Materials, lights, camera, layers and settings. Quick, done every frame.
     /// False when mObstacles has something in it.
@@ -109,6 +111,13 @@ public:
 private:
     std::set<int> mVolumeAssignments;
 
+    std::vector<int> mInstanceObjectAttributeKeys;
+    int addChannelMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
+                      unsigned depth, std::vector<native::MapInstruction>& program);
+    int addInstanceObjectMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
+                             unsigned depth, std::vector<native::MapInstruction>& program);
+    void resolveInstanceMapAttributes(uint32_t offset);
+    bool validateInstanceMapMesh(const geom::internal::Primitive* primitive);
     int addMetal(const scene_rdl2::rdl2::Material* material);
     int addBlend(const scene_rdl2::rdl2::Material* object, bool layer);
     int addHairWrapper(const scene_rdl2::rdl2::Material* object, bool layer);
@@ -126,6 +135,24 @@ private:
     int appendMapInstruction(std::vector<native::MapInstruction>& program, native::MapInstruction op);
     int addMapOperand(const MaterialReader& read, const char* name, unsigned depth,
                       std::vector<native::MapInstruction>& program);
+    int addMaterialXChannel(const scene_rdl2::rdl2::SceneObject* map, native::MapOperation operation,
+                            native::MapInstruction& op, unsigned depth,
+                            std::vector<native::MapInstruction>& program);
+    int addMapReferencePosition(std::vector<native::MapInstruction>& program,
+                                const scene_rdl2::math::Color& missingValue);
+    void appendNoiseReferenceFallback(const scene_rdl2::rdl2::SceneObject* map);
+    bool addNoiseDomain(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
+                        native::MapInstruction& op);
+    bool addNoiseTransform(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
+                           native::MapInstruction& op, int transformOrder, int rotationOrder);
+    bool qualifyNoiseLevelBinding(const MaterialReader& read);
+    bool addNoiseFractal(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
+                         native::MapInstruction& op);
+    bool addNoiseRemap(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
+                       native::MapInstruction& op);
+    int addSwitchMap(const scene_rdl2::rdl2::SceneObject* map, native::MapInstruction& op,
+                     const scene_rdl2::math::Color& value, unsigned depth,
+                     std::vector<native::MapInstruction>& program);
     int addColorCorrection(const MaterialReader& read, const std::string& type, const scene_rdl2::math::Color& value,
                            unsigned depth, std::vector<native::MapInstruction>& program);
     int addUsdTexture(const scene_rdl2::rdl2::SceneObject* map);

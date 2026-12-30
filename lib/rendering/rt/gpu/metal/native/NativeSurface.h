@@ -452,7 +452,14 @@ struct GraphContext {
 #include "NativeHairWrappers.metal.h"
 #include "NativeToonMap.h"
 #include "NativeMapNoise.h"
+#include "NativeNoiseRemap.metal.h"
+#include "NativeNoiseReference.metal.h"
+#include "NativeNoiseTransform.metal.h"
 #include "NativeMapTriplanar.h"
+#include "NativeRampColor.metal.h"
+#include "NativeMaterialXChannel.metal.h"
+#include "NativeInstanceMap.metal.h"
+#include "NativeChannelMaps.metal.h"
 
 inline float3 rampColor(const device float* point)
 {
@@ -637,15 +644,35 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
             const float2 cell = fract(uv * float2(op.thresholdMin, op.thresholdMax) * .5f);
             value *= results[(cell.x < .5f) == (cell.y < .5f) ? op.colorA : op.colorB];
+        } else if (kMapNoise && (kExtraFeatures & EXTRA_NOISE_DOMAIN) && op.operation == MAP_NOISE_TRANSFORM) {
+            value *= evaluateNoiseTransform(op, ctx, results);
         } else if (kMapNoise && op.operation == MAP_NOISE) {
-            value *= evaluateMapNoise(frame, op, ctx, results);
+            const bool reference = op.lowerInput == NOISE_REFERENCE || op.lowerInput == NOISE_TRANSFORMED_REFERENCE;
+            if ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && reference && noiseReferenceMissing(results[op.amountInput])) {
+                value *= noiseReferenceFallback(frame, op);
+            } else {
+                value *= (kExtraFeatures & EXTRA_NOISE_REMAP) && op.upperInput >= 0
+                        ? evaluateRemappedNoise(frame, op, ctx, results) : evaluateMapNoise(frame, op, ctx, results);
+            }
         } else if (kGlitter && op.operation == MAP_TOON_FEATURE) {
             value *= toonMapFeature(op, ctx, results);
         } else if (kGlitter && op.operation == MAP_TOON_COLOR) {
             const float feature = results[op.amountInput].x;
             value *= results[feature == 1.f ? op.colorA : feature == 2.f ? op.colorB : op.lowerInput];
         } else if (kMapRamp && op.operation == MAP_RAMP) {
-            value *= evaluateMapRamp(frame, op, ctx, results);
+            float3 color = evaluateMapRamp(frame, op, ctx, results);
+            if ((kExtraFeatures & EXTRA_RAMP_COLOR) && op.upperInput)
+                color = decodeRampColor(color, op.upperInput);
+            value *= color;
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_CHANNEL_COLOR) {
+            value *= evaluateChannelColor(op, results);
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_MONO_COLOR) {
+            value *= evaluateMonoColor(results[op.colorA], op.lowerInput);
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) && op.operation == MAP_INSTANCE_OBJECT) {
+            value *= evaluateInstanceObjectMap(frame, ctx.hit, op, results[op.amountInput]);
+        } else if ((kExtraFeatures & EXTRA_MX_CHANNEL) &&
+                   op.operation >= MAP_MX_COMBINE3 && op.operation <= MAP_MX_RGB_TO_HSV) {
+            value *= evaluateMaterialXChannel(op, results);
         } else if (op.operation == MAP_BLEND) {
             const float lo = op.lowerInput < 0 ? op.thresholdMin : results[op.lowerInput].x;
             const float hi = op.upperInput < 0 ? op.thresholdMax : results[op.upperInput].x;

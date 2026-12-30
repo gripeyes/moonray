@@ -6,6 +6,7 @@
 #include "MetalGPUAccelerator.h"
 #include "Math2MetalGPUMath.h"
 #include "NativeConvexVolume.h"
+#include "native/NativeGeometryTrials.h"
 #include <moonray/rendering/rt/EmbreeAccelerator.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 #include <chrono>
@@ -1532,11 +1533,12 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
             if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
             // Matrix interpolation cannot reproduce MoonRay's quaternion
             // interpolation at arbitrary shutter times. Even a small angle
-            // error can change silhouette hits. Admit translation only.
+            // error can change silhouette hits. The ordinary path admits translation only.
             const auto& transform = inst->mInstance->getLocal2Parent();
             if (transform.isMotion()) {
                 const auto start = transform.eval(0.f);
                 const auto end = transform.eval(1.f);
+                if (native::qualifyInstanceScale(transform, start, end)) continue;
                 for (int r = 0; r < 3; ++r) {
                     for (int c = 0; c < 3; ++c) {
                         if (start.l[r][c] != end.l[r][c]) return false;
@@ -1728,7 +1730,7 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 values.resize(start + 2 * count, 0.f);
                 if (!attrs->isSupported(key)) continue;
                 const auto append = [&](const auto& v) {
-                    static_assert(sizeof(v) <= 3 * sizeof(float));
+                    static_assert(sizeof(v) <= 16 * sizeof(float));
                     std::memcpy(&values[start + count], &v, sizeof(v));
                     values[start] = 1.f;
                 };
@@ -1739,6 +1741,10 @@ MetalGPUAccelerator::getInstanceRows(uint32_t record, float* rows, float& shadow
                 case TYPE_VEC2F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec2f>(key))); break;
                 case TYPE_VEC3F: append(attrs->getAttribute(shading::TypedAttributeKey<Vec3f>(key))); break;
                 case TYPE_RGB: append(attrs->getAttribute(shading::TypedAttributeKey<Rgb>(key))); break;
+                case TYPE_MAT4F:
+                    if (native::qualifyInstanceObjectKey(key))
+                        append(attrs->getAttribute(shading::StandardAttributes::sInstanceObjectTransform));
+                    break;
                 default: break;
                 }
             }
@@ -1783,7 +1789,8 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         const shading::AttributeKey key(index);
         using namespace scene_rdl2::rdl2;
         if (key.getType() != TYPE_INT && key.getType() != TYPE_FLOAT && key.getType() != TYPE_VEC2F &&
-            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB) return "unsupported attribute type";
+            key.getType() != TYPE_VEC3F && key.getType() != TYPE_RGB &&
+            !native::qualifyInstanceObjectKey(key)) return "unsupported attribute type";
         if (std::none_of(accepted.begin(), accepted.end(), [index](const auto& k) { return k.getIndex() == index; }))
             accepted.push_back(key);
     }

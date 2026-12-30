@@ -606,8 +606,9 @@ bool
 NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAccelerator& accelerator,
                                       const std::function<bool()>& cancelled)
 {
+    const auto& instanceKeys = mScene.instanceAttributeKeys();
     // Moving things and materials leaves the meshes alone
-    if (mGeneration && mGeneration == accelerator.getGeneration() && mBakedAttributes == mScene.mAttributeKeys &&
+    if (mGeneration && mGeneration == accelerator.getGeneration() && mBakedAttributes == instanceKeys &&
         mBakedMissing == mScene.mAttributeMissing && mScene.mGlitterData.empty()) {
         return true;
     }
@@ -615,7 +616,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     std::vector<NativeMeshInput> inputs;
     std::vector<BakedMesh> baked;
     std::vector<uint32_t> records;
-    const bool sameAttributes = mBakedAttributes == mScene.mAttributeKeys && mBakedMissing == mScene.mAttributeMissing;
+    const bool sameAttributes = mBakedAttributes == instanceKeys && mBakedMissing == mScene.mAttributeMissing;
     for (const auto& mesh : accelerator.getNativeMeshes()) {
         NativeMeshInput input;
         input.mRecord = mesh.record;
@@ -651,7 +652,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     std::vector<native::InstanceTransform> instances(accelerator.getRecordCount());
     for (uint32_t i = 0; i < instances.size(); ++i) {
         auto& instance = instances[i];
-        accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, mScene.mAttributeKeys,
+        accelerator.getInstanceRows(i, instance.rows, instance.shadowEpsilon, instanceKeys,
                                     mScene.mAttributes, instance.firstOverride, instance.motion, instance.keyCount);
         if (mScene.mAttributes.size() >= ~0u) return stop("too many instance attributes");
     }
@@ -664,7 +665,7 @@ NativeRenderer::Impl::prepareGeometry(const FrameState& fs, const rt::MetalGPUAc
     // Shared memory: the GPU has its copy
     std::vector<native::Corner>().swap(mScene.mCorners);
     std::vector<float>().swap(mScene.mAttributes);
-    mBakedAttributes = mScene.mAttributeKeys;
+    mBakedAttributes = instanceKeys;
     mBakedMissing = mScene.mAttributeMissing;
     mGeneration = accelerator.getGeneration();
     return true;
@@ -734,7 +735,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
         bool analytic = false, customMotion = false;
         std::vector<rt::NativeVolumeBox> boxes;
         uint32_t curveCount = 0;
-        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.mAttributeKeys,
+        const std::string obstacle = accelerator.findNativeObstacle(m.mScene.instanceAttributeKeys(),
             customMotion, analytic, curveCount, boxes);
         m.mScene.mFrame.curveCount = curveCount;
         m.mScene.mFrame.analytic = analytic;

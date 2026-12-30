@@ -7,6 +7,7 @@
 #include "NativeFilters.h"
 #include "NativeVdbVolume.h"
 #include "NativeDisjointMedia.h"
+#include "NativeMapTrials.h"
 
 #include <moonray/common/noise/Perlin.h>
 #include <moonray/common/noise/Worley.h>
@@ -169,10 +170,14 @@ bool isColorCorrection(const std::string& type)
            type == "ColorCorrectTMIMap" || type == "ClampMap";
 }
 
+#include "NativeMaterialXChannelTrials.inl"
+
 native::MapOperation materialXOperation(const std::string& type)
 {
     using namespace native;
     if (type.compare(0, 3, "ND_") != 0) return MAP_LEAF;
+    const auto channel = materialXChannelOperation(type);
+    if (channel != MAP_LEAF) return channel;
     const auto suffix = type.find('_', 3);
     if (suffix == std::string::npos) return MAP_LEAF;
     const auto variant = type.substr(suffix + 1);
@@ -273,6 +278,9 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_HAIR_GRADE:
         visit(op.amountInput); visit(op.lowerInput); visit(op.upperInput); visit(op.gammaInput);
         break;
+    case MAP_MONO_COLOR:
+    case MAP_MX_EXTRACT:
+    case MAP_MX_RGB_TO_HSV:
     case MAP_VECTOR_DISPLACEMENT: visit(op.colorA); return;
     case MAP_TOON_FEATURE: visit(op.lowerInput); visit(op.upperInput); break;
     case MAP_TOON_COLOR: visit(op.lowerInput); visit(op.amountInput); break;
@@ -282,11 +290,25 @@ void mapOperands(native::MapInstruction& op, Visit visit)
             visit(op.colorB);
         }
         return;
+    case MAP_INSTANCE_OBJECT:
     case MAP_PRIMVAR:
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
+    case MAP_NOISE_TRANSFORM:
+        optional(op.amountInput);
+        optional(op.noiseTransformDomainInput);
+        visit(op.noiseScaleInput);
+        break;
     case MAP_NOISE:
-        if (op.lowerInput == NOISE_INPUT) visit(op.amountInput);
+        if (op.lowerInput == NOISE_INPUT || op.lowerInput == NOISE_REFERENCE ||
+            op.lowerInput == NOISE_TRANSFORMED || op.lowerInput == NOISE_TRANSFORMED_REFERENCE)
+            visit(op.amountInput);
+        if (op.upperInput >= 0) {
+            visit(op.upperInput);
+            optional(op.noiseEdgesInput);
+            optional(op.noiseFractalInput);
+        }
+        if (op.flags & MAP_NOISE_DOMAIN) visit(op.noiseDomainInput);
         if (op.flags & MAP_NOISE_RGB) return;
         break;
     case MAP_DWA_MIX:
@@ -311,7 +333,9 @@ void mapOperands(native::MapInstruction& op, Visit visit)
         [[fallthrough]];
     case MAP_MX_RAMPLR: case MAP_MX_RAMPTB:
     case MAP_CHECKER:
+    case MAP_CHANNEL_COLOR:
     case MAP_PACK:
+    case MAP_MX_COMBINE3:
     case MAP_MX_CLAMP:
     case MAP_MIX:
     case MAP_MX_CONTRAST:
@@ -439,7 +463,8 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool projected = type == "ImageMap" && read.get<rdl2::Int>("texture_coordinates", 0) != 0;
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
-    if (!projected && !displacement && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    const bool instanceObject = type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT");
+    if (!projected && !displacement && !instanceObject && !isTrialSwitchMap(type) && !isTrialChannelMap(type) && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "MultiChannelToFloatMap" && type != "ToonMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
@@ -661,41 +686,51 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             const int coordinates = read.get<rdl2::Int>("texture_coordinates", 0);
             const int shadingSpace = read.get<rdl2::Int>("space", RAMP_RENDER);
             const int space = coordinates == 1 ? RAMP_EXPLICIT : shadingSpace;
+            const bool reference = coordinates == 0 && space == RAMP_REFERENCE &&
+                                   nativeMapTrial("MOONRAY_NATIVE_TRIAL_RAMP_REFERENCE");
             const int wrap = read.get<rdl2::Int>("wrap_type", 0);
-            if (read.get<rdl2::Int>("color_space", 0)) return unsupported("non-RGB interpolation");
+            const int colorSpace = read.get<rdl2::Int>("color_space", 0);
+            if (colorSpace != ispc::COLOR_RAMP_CONTROL_SPACE_RGB &&
+                (!nativeMapTrial("MOONRAY_NATIVE_TRIAL_RAMP") || colorSpace < 0 ||
+                 colorSpace >= ispc::COLOR_RAMP_CONTROL_SPACE_TOTAL)) return unsupported("non-RGB interpolation");
             if (shape < RAMP_V || shape > RAMP_INPUT || wrap < 0 || wrap > 1) {
                 return unsupported("an invalid shape or wrap type");
             }
-            if (shape != RAMP_INPUT && coordinates != 1 &&
+            if (shape != RAMP_INPUT && coordinates != 1 && !reference &&
                 (coordinates != 0 || (shadingSpace != RAMP_RENDER && shadingSpace != RAMP_TEXTURE))) {
                 return unsupported("unsupported coordinates");
             }
             const auto positions = read.get<rdl2::FloatVector>("positions", {});
             const auto colors = read.get<rdl2::RgbVector>("colors", {});
             const auto modes = read.get<rdl2::IntVector>("interpolations", {});
-            if (positions.empty() || positions.size() > ispc::RAMP_MAX_POINTS ||
-                positions.size() != colors.size() || positions.size() != modes.size() ||
-                (shape == RAMP_FOUR_CORNER && positions.size() != 4)) {
+            const size_t count = positions.size();
+            if ((count == 0 || count > ispc::RAMP_MAX_POINTS) &&
+                (!nativeMapTrial("MOONRAY_NATIVE_TRIAL_RAMP") || count > kRampMapCpuPointLimit))
+                return unsupported("invalid point arrays or more than ten points");
+            if (count != colors.size() || count != modes.size() ||
+                (shape == RAMP_FOUR_CORNER && count != 4)) {
                 return unsupported("invalid point arrays or more than ten points");
             }
             ispc::RampInterpolatorMode interpolators[ispc::RAMP_MAX_POINTS];
-            for (size_t i = 0; i < positions.size(); ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 const Color c = colors[i];
                 if (!std::isfinite(positions[i]) || !std::isfinite(c.r) ||
                     !std::isfinite(c.g) || !std::isfinite(c.b) ||
                     modes[i] < RAMP_STEP || modes[i] > RAMP_MONOTONE_CUBIC) {
                     return unsupported("invalid ramp points");
                 }
-                interpolators[i] = static_cast<ispc::RampInterpolatorMode>(modes[i]);
-            }
-            if (positions.size() == 1) {
-                op.input.value = toNative(value * colors.front());
-                return appendMapInstruction(program, op);
+                if (i < ispc::RAMP_MAX_POINTS)
+                    interpolators[i] = static_cast<ispc::RampInterpolatorMode>(modes[i]);
             }
             shading::ColorRampControl ramp;
-            ramp.init(positions.size(), positions.data(), colors.data(), interpolators,
-                      ispc::COLOR_RAMP_CONTROL_SPACE_RGB, false);
+            ramp.init(std::min(count, size_t(ispc::RAMP_MAX_POINTS)), positions.data(), colors.data(), interpolators,
+                      static_cast<ispc::ColorRampControlSpace>(colorSpace), false);
             const auto& points = *ramp.asIspc();
+            if (count <= 1) {
+                op.input.value = toNative(value * ramp.eval2D(Vec2f(0.f),
+                    static_cast<ispc::RampInterpolator2DType>(shape), 0.f));
+                return appendMapInstruction(program, op);
+            }
             const auto repeat = read.get<rdl2::Vec2f>("uv_repeat", Vec2f(1.f));
             const auto wave = read.get<rdl2::Vec2f>("uv_wave", Vec2f(0.f));
             if (shape != RAMP_INPUT &&
@@ -706,6 +741,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             op.operation = MAP_RAMP;
             op.colorA = shape;
             op.colorB = points.mNumEntries;
+            op.upperInput = points.mColorSpace;
             op.lowerInput = space;
             op.amountInput = -1;
             if (shape == RAMP_INPUT) {
@@ -715,6 +751,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                     op.amountInput = addMapInstruction(binding, sWhite, depth + 1, program);
                     if (op.amountInput < 0) return -1;
                 }
+            } else if (reference) {
+                op.lowerInput = RAMP_EXPLICIT;
+                op.amountInput = addMapReferencePosition(program, sBlack);
+                if (op.amountInput < 0) return -1;
             } else if (space == RAMP_EXPLICIT) {
                 const auto* coords = read.binding("input_texture_coordinates");
                 const auto v = read.get<rdl2::Vec3f>("input_texture_coordinates", Vec3f(0.f));
@@ -736,15 +776,35 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 refuse(std::string("NoiseMap_v2 with ") + what);
                 return -1;
             };
-            if (space != native::NOISE_RENDER && space != native::NOISE_TEXTURE && space != native::NOISE_INPUT) {
+            const bool reference = space == native::NOISE_REFERENCE &&
+                                   nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_REFERENCE");
+            if (!reference && space != native::NOISE_RENDER && space != native::NOISE_TEXTURE &&
+                space != native::NOISE_INPUT) {
                 return unsupported("unsupported coordinates");
             }
             if (read.get<rdl2::Int>("noise_type", 0) || read.get<rdl2::Bool>("use_4D_noise", false)) {
                 return unsupported("a noise type other than classic 3D Perlin");
             }
-            for (const char* name : {"translation", "rotation", "scale", "frequency_multiplier", "amplitude",
-                                     "max_level", "lacunarity", "persistence", "distortion", "bias", "gain"}) {
-                if (read.binding(name)) return unsupported(name);
+            const bool trial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_REMAP");
+            const bool domainTrial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_DOMAIN");
+            const bool domain = domainTrial && (read.binding("frequency_multiplier") || read.binding("distortion"));
+            const bool transformed = read.binding("translation") || read.binding("rotation") || read.binding("scale");
+            if (transformed && !nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_TRANSFORM")) {
+                for (const char* name : {"translation", "rotation", "scale"})
+                    if (read.binding(name)) return unsupported(name);
+            }
+            if (!domainTrial && read.binding("frequency_multiplier")) return unsupported("frequency_multiplier");
+            const bool boundLevel = read.binding("max_level");
+            if (boundLevel && (!nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_MAX_LEVEL") || !qualifyNoiseLevelBinding(read)))
+                return unsupported("max_level");
+            const bool fractal = read.binding("lacunarity") || read.binding("persistence");
+            if (fractal && !nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_FRACTAL"))
+                return unsupported(read.binding("lacunarity") ? "lacunarity" : "persistence");
+            if (!domainTrial && read.binding("distortion")) return unsupported("distortion");
+            const bool remapBindings = read.binding("amplitude") || read.binding("bias") || read.binding("gain");
+            if (!trial && remapBindings) {
+                for (const char* name : {"amplitude", "bias", "gain"})
+                    if (read.binding(name)) return unsupported(name);
             }
 
             const float distortion = read.get<rdl2::Float>("distortion", 0.f);
@@ -765,18 +825,22 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             }
             const bool smooth = read.get<rdl2::Bool>("use_smoothstep", false);
             const auto edges = read.get<rdl2::Vec2f>("smoothstep", Vec2f(0.f, 1.f));
-            if (smooth && (read.binding("smoothstep") || !std::isfinite(edges.x) || !std::isfinite(edges.y) ||
-                           edges.y - edges.x < 1e-6f)) {
+            const bool remapEdges = smooth && (read.binding("smoothstep") || edges.y - edges.x < 1e-6f);
+            if (smooth && (!std::isfinite(edges.x) || !std::isfinite(edges.y) || (!trial && remapEdges)))
                 return unsupported("bound or near-coincident smoothstep edges");
-            }
             op.operation = native::MAP_NOISE;
             op.lowerInput = space;
-            op.amount = read.get<rdl2::Float>("amplitude", 1.f);
+            op.upperInput = -1;
+            const float amplitude = read.get<rdl2::Float>("amplitude", 1.f);
+            op.amount = amplitude;
             op.thresholdMin = edges.x;
             op.thresholdMax = edges.y;
             if (smooth) op.flags |= native::MAP_NOISE_SMOOTH;
             if (read.get<rdl2::Bool>("invert", false)) op.flags |= native::MAP_NOISE_INVERT;
-            if (space == native::NOISE_INPUT) {
+            if (reference) {
+                op.amountInput = addMapReferencePosition(program, Color(pos_inf));
+                if (op.amountInput < 0) return -1;
+            } else if (space == native::NOISE_INPUT) {
                 const auto* coords = read.binding("input_texture_coordinates");
                 const auto v = read.get<rdl2::Vec3f>("input_texture_coordinates", Vec3f(0.f));
                 op.amountInput = addMapInstruction(coords, coords ? sWhite : Color(v.x, v.y, v.z), depth + 1, program);
@@ -789,6 +853,13 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 op.colorB = addMapOperand(read, "color_B", depth + 1, program);
                 if (op.colorA < 0 || op.colorB < 0) return -1;
             }
+            if (remapBindings || remapEdges || domain || fractal || boundLevel) {
+                if (!addNoiseRemap(read, depth + 1, program, op)) return -1;
+            }
+            if (domain && !addNoiseDomain(read, depth + 1, program, op)) return -1;
+            if ((fractal || boundLevel) && !addNoiseFractal(read, depth + 1, program, op)) return -1;
+            if (transformed && !addNoiseTransform(read, depth + 1, program, op, transformOrder, rotationOrder))
+                return -1;
             if (program.size() == native::kMapInstructions) {
                 return unsupported("a map graph above the native limit");
             }
@@ -809,7 +880,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 read.get<rdl2::Float>("gain", .5f)
             };
             static_assert(settings.size() == native::NOISE_FIRST_TABLE);
-            if (!std::isfinite(op.amount) ||
+            if (!std::isfinite(amplitude) ||
                 !std::all_of(settings.begin(), settings.end(), [](float v) { return std::isfinite(v); })) {
                 return unsupported("non-finite controls");
             }
@@ -820,6 +891,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 appendNoiseTable(mCurves, noise::Perlin(seed + 2, native::kNoiseTableSize));
                 appendNoiseTable(mCurves, noise::Perlin(seed + 3, native::kNoiseTableSize));
             }
+            if (reference) appendNoiseReferenceFallback(map);
         } else if (type == "BlendMap") {
             MaterialReader read(*this, map);
             op.lowerInput = op.upperInput = -1;
@@ -909,6 +981,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
         } else if (const auto operation = materialXOperation(type); operation != native::MAP_LEAF) {
             using namespace native;
             MaterialReader read(*this, map);
+            if (isMaterialXChannelOperation(operation))
+                return addMaterialXChannel(map, operation, op, depth, program);
             const bool invert = type.compare(0, 10, "ND_invert_") == 0;
             const bool unary = read.has("in");
             const bool vector2 = type.find("_vector2") != std::string::npos;
@@ -1026,6 +1100,12 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 }
                 if (invert) std::swap(op.colorA, op.colorB);
             }
+        } else if (isTrialChannelMap(type)) {
+            return addChannelMap(map, op, depth, program);
+        } else if (isTrialSwitchMap(type)) {
+            return addSwitchMap(map, op, value, depth, program);
+        } else if (type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT")) {
+            return addInstanceObjectMap(map, op, depth, program);
         } else if (type == "ProjectTriplanarMap_v2") {
             return addTriplanarMap(map, op, depth, program);
         } else if (type == "ImageMap") {
@@ -1064,6 +1144,16 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 
     return appendMapInstruction(program, op);
 }
+
+#include "NativeMapReference.inl"
+#include "NativeNoiseRemap.inl"
+#include "NativeNoiseDomain.inl"
+#include "NativeNoiseFractal.inl"
+#include "NativeNoiseTransform.inl"
+#include "NativeMaterialXChannel.inl"
+#include "NativeInstanceMap.inl"
+#include "NativeChannelMaps.inl"
+#include "NativeSwitchMaps.inl"
 
 int
 NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
@@ -2478,7 +2568,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
                             for (size_t i = size_t(-2 - slot.texture); i < mMapInstructions.size(); ++i) {
                                 const auto& op = mMapInstructions[i];
                                 if (op.operation == native::MAP_PRIMVAR) surfaceState = true;
-                                if (op.operation == native::MAP_NOISE) position |= op.lowerInput == native::NOISE_RENDER;
+                                if (op.operation == native::MAP_NOISE || op.operation == native::MAP_NOISE_TRANSFORM)
+                                    position |= op.lowerInput == native::NOISE_RENDER;
                                 if (op.operation == native::MAP_RAMP) {
                                     position |= op.colorA != native::RAMP_INPUT && op.lowerInput == native::RAMP_RENDER;
                                 }
@@ -3334,6 +3425,7 @@ NativeScene::addLayers(const FrameState& fs)
         for (auto& i : a.presence) resolve(i);
         for (int j = 0; j < 4; ++j) resolve(a.color[j], j == 3 ? 3 : 1);
     }
+    resolveInstanceMapAttributes(attributeFloats);
     mFrame.motionOutput = motion;
     if (motion) {
         if (mFrame.shutterDuration == 0.f) refuse("motion vectors with a zero shutter interval");
@@ -3634,6 +3726,21 @@ NativeScene::extraFeatures() const
     }
     for (const auto& material : mMaterials)
         if (material.hairModel != native::HAIR_NONE) extra |= native::EXTRA_HAIR_DIFFUSE;
+    for (const auto& op : mMapInstructions) {
+        if (op.operation == native::MAP_RAMP && op.upperInput != ispc::COLOR_RAMP_CONTROL_SPACE_RGB)
+            extra |= native::EXTRA_RAMP_COLOR;
+        if (op.operation == native::MAP_NOISE) {
+            if (op.upperInput >= 0) extra |= native::EXTRA_NOISE_REMAP;
+            if (op.lowerInput == native::NOISE_REFERENCE || op.lowerInput == native::NOISE_TRANSFORMED_REFERENCE)
+                extra |= native::EXTRA_NOISE_REFERENCE;
+            if ((op.flags & native::MAP_NOISE_DOMAIN) ||
+                (op.upperInput >= 0 && op.noiseFractalInput >= 0)) extra |= native::EXTRA_NOISE_DOMAIN;
+        }
+        if (op.operation == native::MAP_NOISE_TRANSFORM) extra |= native::EXTRA_NOISE_DOMAIN;
+        if (isMaterialXChannelOperation(op.operation) || op.operation == native::MAP_INSTANCE_OBJECT ||
+            op.operation == native::MAP_CHANNEL_COLOR || op.operation == native::MAP_MONO_COLOR)
+            extra |= native::EXTRA_MX_CHANNEL;
+    }
     return extra;
 }
 
@@ -3746,6 +3853,7 @@ NativeScene::bake(const FrameState& fs, const std::vector<NativeMeshInput>& mesh
             mMeshes[meshes[i].mRecord].glitterObjectTransform = mAttributes.size() + 1;
             mAttributes.insert(mAttributes.end(), std::begin(rows), std::end(rows));
         }
+        if (!validateInstanceMapMesh(user->mPrimitive)) return false;
         keyed[i] = meshes[i].mKeyStride != 0;
         if (!keyed[i] && floats && !meshes[i].mOldCorners) {
             const auto* source = dynamic_cast<const geom::internal::Mesh*>(user->mPrimitive);
