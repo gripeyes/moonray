@@ -5,9 +5,17 @@
 // An Area-Preserving Parametrization for Spherical Rectangles (EGSR 2013).
 // Independent implementation from the paper.
 
+#if defined(__METAL_VERSION__)
+#define MOONRAY_RECTANGLE_REF thread
+#else
+#define MOONRAY_RECTANGLE_REF
+#endif
+
 #ifndef ISPC
+#ifndef __METAL_VERSION__
 #include <algorithm>
 #include <cmath>
+#endif
 namespace moonray {
 namespace pbr {
 #endif
@@ -22,7 +30,7 @@ struct SphericalRectangle
 static inline float
 sphericalRectangleCorner(float x, float y, float z)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::atan;
     using std::sqrt;
 #endif
@@ -32,9 +40,9 @@ sphericalRectangleCorner(float x, float y, float z)
 // The position is in the light's local space. Draws and reverse hits must make
 // the same choice, so it depends on nothing else.
 static inline void
-sphericalRectangleInit(SphericalRectangle& s, float px, float py, float pz, float halfWidth, float halfHeight)
+sphericalRectangleInit(MOONRAY_RECTANGLE_REF SphericalRectangle& s, float px, float py, float pz, float halfWidth, float halfHeight)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::sqrt;
 #endif
@@ -67,9 +75,10 @@ sphericalRectangleInit(SphericalRectangle& s, float px, float py, float pz, floa
 
 // Point on the rectangle, relative to the shading point.
 static inline void
-sphericalRectangleSample(const SphericalRectangle& s, float u, float v, float& x, float& y)
+sphericalRectangleSample(MOONRAY_RECTANGLE_REF const SphericalRectangle& s, float u, float v,
+                         MOONRAY_RECTANGLE_REF float& x, MOONRAY_RECTANGLE_REF float& y)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::cos;
     using std::max;
     using std::min;
@@ -92,9 +101,10 @@ sphericalRectangleSample(const SphericalRectangle& s, float u, float v, float& x
 // The random numbers which lead to a point on the rectangle, relative to the
 // shading point. The map keeps area, so the first one is a ratio of areas.
 static inline void
-sphericalRectangleInvert(const SphericalRectangle& s, float x, float y, float& u, float& v)
+sphericalRectangleInvert(MOONRAY_RECTANGLE_REF const SphericalRectangle& s, float x, float y,
+                         MOONRAY_RECTANGLE_REF float& u, MOONRAY_RECTANGLE_REF float& v)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::max;
     using std::min;
     using std::sqrt;
@@ -120,9 +130,10 @@ struct CosineWarp
 // The normal is in the light's local space, z as the signed height of the light
 // over the point. A zero normal leaves the sampling as it is.
 static inline void
-cosineWarpInit(CosineWarp& c, const SphericalRectangle& s, float nx, float ny, float nz)
+cosineWarpInit(MOONRAY_RECTANGLE_REF CosineWarp& c, MOONRAY_RECTANGLE_REF const SphericalRectangle& s,
+               float nx, float ny, float nz)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::max;
     using std::sqrt;
 #endif
@@ -142,7 +153,7 @@ cosineWarpInit(CosineWarp& c, const SphericalRectangle& s, float nx, float ny, f
 
 // Density over the unit square, one on average.
 static inline float
-cosineWarpPdf(const CosineWarp& c, float u, float v)
+cosineWarpPdf(MOONRAY_RECTANGLE_REF const CosineWarp& c, float u, float v)
 {
     const float w = (1.f - v) * ((1.f - u) * c.w00 + u * c.w10) + v * ((1.f - u) * c.w01 + u * c.w11);
     return 4.f * w / (c.w00 + c.w10 + c.w01 + c.w11);
@@ -151,7 +162,7 @@ cosineWarpPdf(const CosineWarp& c, float u, float v)
 static inline float
 cosineWarpLinear(float a, float b, float u)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::min;
     using std::sqrt;
 #endif
@@ -160,7 +171,8 @@ cosineWarpLinear(float a, float b, float u)
 }
 
 static inline void
-cosineWarpSample(const CosineWarp& c, float& u, float& v)
+cosineWarpSample(MOONRAY_RECTANGLE_REF const CosineWarp& c,
+                         MOONRAY_RECTANGLE_REF float& u, MOONRAY_RECTANGLE_REF float& v)
 {
     v = cosineWarpLinear(c.w00 + c.w10, c.w01 + c.w11, v);
     u = cosineWarpLinear((1.f - v) * c.w00 + v * c.w01, (1.f - v) * c.w10 + v * c.w11, u);
@@ -170,3 +182,5 @@ cosineWarpSample(const CosineWarp& c, float& u, float& v)
 } // namespace pbr
 } // namespace moonray
 #endif
+
+#undef MOONRAY_RECTANGLE_REF

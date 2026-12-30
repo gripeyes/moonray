@@ -7,9 +7,17 @@
 // remaining weight stays between one half and one, then drawn from a few linear
 // segments. Any difference to the exact weight is part of the density.
 
+#if defined(__METAL_VERSION__)
+#define MOONRAY_DISK_REF thread
+#else
+#define MOONRAY_DISK_REF
+#endif
+
 #ifndef ISPC
+#ifndef __METAL_VERSION__
 #include <algorithm>
 #include <cmath>
+#endif
 namespace moonray {
 namespace pbr {
 #endif
@@ -30,9 +38,9 @@ struct SphericalDisk
 
 // One minus the cosine of the cone's half angle in the stretched azimuth.
 static inline float
-sphericalDiskHeight(const SphericalDisk& s, float c2, float& cosine)
+sphericalDiskHeight(MOONRAY_DISK_REF const SphericalDisk& s, float c2, MOONRAY_DISK_REF float& cosine)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::sqrt;
 #endif
     cosine = sqrt(c2 * s.cosA2 + (1.f - c2) * s.cosB2);
@@ -42,9 +50,9 @@ sphericalDiskHeight(const SphericalDisk& s, float c2, float& cosine)
 // The position is in the local space of a disk of radius one at the origin.
 // Draws and reverse hits must make the same choice, so it depends on nothing else.
 static inline void
-sphericalDiskInit(SphericalDisk& s, float px, float py, float pz)
+sphericalDiskInit(MOONRAY_DISK_REF SphericalDisk& s, float px, float py, float pz)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::sqrt;
 #endif
@@ -84,7 +92,10 @@ sphericalDiskInit(SphericalDisk& s, float px, float py, float pz)
     s.ez = across * inv * side;
 
     // Squared cosines of the segment ends
-    static const float ends[SPHERICAL_DISK_SEGMENTS + 1] = {1.f, .85355339f, .5f, .14644661f, 0.f};
+#ifndef __METAL_VERSION__
+    static
+#endif
+    const float ends[SPHERICAL_DISK_SEGMENTS + 1] = {1.f, .85355339f, .5f, .14644661f, 0.f};
     float sum = 0.f;
     for (int i = 0; i <= SPHERICAL_DISK_SEGMENTS; ++i) {
         const float cosine = sqrt(ends[i] * s.cosA2 + (1.f - ends[i]) * s.cosB2);
@@ -98,7 +109,7 @@ sphericalDiskInit(SphericalDisk& s, float px, float py, float pz)
 
 // Density per solid angle for a stretched azimuth given by segment and fraction.
 static inline float
-sphericalDiskDensity(const SphericalDisk& s, float drawn, float cosine)
+sphericalDiskDensity(MOONRAY_DISK_REF const SphericalDisk& s, float drawn, float cosine)
 {
     const float width = 1.57079632679f / SPHERICAL_DISK_SEGMENTS;
     return drawn * (1.f + cosine) / (4.f * width * s.total * s.scale);
@@ -106,9 +117,10 @@ sphericalDiskDensity(const SphericalDisk& s, float drawn, float cosine)
 
 // Point on the disk and the density of its direction.
 static inline float
-sphericalDiskSample(const SphericalDisk& s, float px, float py, float pz, float u, float v, float& x, float& y)
+sphericalDiskSample(MOONRAY_DISK_REF const SphericalDisk& s, float px, float py, float pz, float u, float v,
+                         MOONRAY_DISK_REF float& x, MOONRAY_DISK_REF float& y)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::cos;
     using std::max;
@@ -174,9 +186,9 @@ sphericalDiskSample(const SphericalDisk& s, float px, float py, float pz, float 
 
 // Density of a direction, in light space, that hits the disk.
 static inline float
-sphericalDiskPdf(const SphericalDisk& s, float dx, float dy, float dz)
+sphericalDiskPdf(MOONRAY_DISK_REF const SphericalDisk& s, float dx, float dy, float dz)
 {
-#ifndef ISPC
+#if !defined(ISPC) && !defined(__METAL_VERSION__)
     using std::abs;
     using std::atan2;
     using std::max;
@@ -210,3 +222,5 @@ sphericalDiskPdf(const SphericalDisk& s, float dx, float dy, float dz)
 } // namespace pbr
 } // namespace moonray
 #endif
+
+#undef MOONRAY_DISK_REF
