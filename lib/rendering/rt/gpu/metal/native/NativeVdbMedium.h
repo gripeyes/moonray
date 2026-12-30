@@ -67,7 +67,8 @@ struct VdbRuns
 };
 
 inline float3 vdbShadow(const device Frame& frame, const device Medium& medium,
-                        float3 p, float3 wi, float begin, float end, float jitter, uint depth)
+                        float3 p, float3 wi, float begin, float end, float jitter, uint depth,
+                        float3 prefixT = 1.f)
 {
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.shadowStep * float(max(1u, depth) - uint(depth > 1u));
@@ -90,10 +91,10 @@ inline float3 vdbShadow(const device Frame& frame, const device Medium& medium,
                 opticalLength += delta;
                 opticalDepth = extinction * opticalLength;
             }
-            if (volumeLuminance(opticalDepth) > log(volumeLuminance(transmittance) / .005f)) return 0.f;
+            if (volumeLuminance(opticalDepth) > log(volumeLuminance(prefixT * transmittance) / .005f)) return 0.f;
         }
         transmittance *= exp(-opticalDepth);
-        if (volumeLuminance(transmittance) <= .005f) return 0.f;
+        if (volumeLuminance(prefixT * transmittance) <= .005f) return 0.f;
     }
     return transmittance;
 }
@@ -114,7 +115,8 @@ struct VdbOpticalResult
 template<class Events>
 inline VdbOpticalResult
 vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, float3 wi,
-           float begin, float end, float jitter, uint depth, thread Events& events, float target = kInfinity)
+           float begin, float end, float jitter, uint depth, thread Events& events, float3 prefixT,
+           float target = kInfinity)
 {
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.step * float(max(1u, depth) - uint(depth > 1u));
@@ -129,7 +131,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
         const uint count = uint(ceil(max(0.f, (end - first) / step)));
         float previous = begin;
         for (uint i = 0; i <= count; ++i) {
-            if (volumeLuminance(exp(-result.opticalDepth)) < .005f) {
+            if (volumeLuminance(prefixT * exp(-result.opticalDepth)) < .005f) {
                 result.opaque = true;
                 return result;
             }
@@ -149,7 +151,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
                 const float3 emission = float3(medium.emission) * temperature;
                 result.emission += exp(-result.opticalDepth) * emission * delta;
                 if constexpr (Events::enabled) {
-                    events.sample(t, exp(-result.opticalDepth), emission * delta);
+                    events.sample(t, prefixT * exp(-result.opticalDepth), emission * delta);
                 }
             }
             const float3 sigma = baked
@@ -157,7 +159,7 @@ vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, flo
                 : extinction;
             if constexpr (Events::enabled) {
                 if (delta > 0.f) {
-                    events.segment(previous, t, sigma * density, exp(-result.opticalDepth));
+                    events.segment(previous, t, sigma * density, prefixT * exp(-result.opticalDepth));
                 }
             }
             if (baked) result.opticalDepth += sigma * (density * delta);

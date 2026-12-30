@@ -70,7 +70,7 @@ public:
     bool update(const FrameState& fs);
     /// Validate every volume assignment against the accelerator's export before rendering.
     bool addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBox>& boxes);
-    bool addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, bool overlap);
+    bool addMedium(const FrameState& fs, const rt::NativeVolumeBox& box);
 
     /// Normals, texture coordinates and the attributes asked for by layers.
     /// False when cancelled or something cannot be drawn.

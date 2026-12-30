@@ -3,13 +3,13 @@
 
 #pragma once
 
-struct HomogeneousIntervals
+struct MediumIntervals
 {
     float2 bounds[kMaxNativeMedia];
     float begin;
     float stop;
 
-    HomogeneousIntervals(const device Frame& frame, float3 p, float3 wi,
+    MediumIntervals(const device Frame& frame, float3 p, float3 wi,
                          float start, float limit, uint mask) : begin(limit), stop(limit)
     {
         for (uint i = 0; i < frame.mediumCount; ++i) {
@@ -86,28 +86,42 @@ inline uint randomMedium(const device Frame& frame, uint active, float u, thread
 
 // Shadow attenuation for SUM is the integral of each active extinction.
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
-                            float begin, float end, uint mask, Random rng)
+                            float begin, float end, uint mask, Random rng, uint depth)
 {
-    float3 opticalDepth = 0.f;
-    if (frame.volumeOverlapMode != VOLUME_SUM) {
-        HomogeneousIntervals intervals(frame, p, wi, begin, end, mask);
+    if (kVdbMedium || frame.volumeOverlapMode != VOLUME_SUM) {
+        float3 tr = 1.f;
+        MediumIntervals intervals(frame, p, wi, begin, end, mask);
         while (intervals.begin < end) {
             float entry, exit;
-            const uint active = intervals.next(frame.mediumCount, entry, exit);
+            uint active = intervals.next(frame.mediumCount, entry, exit);
             if (!active) continue;
-            float weight = 1.f;
-            const uint selected = frame.volumeOverlapMode == VOLUME_RND
-                ? randomMedium(frame, active, rng.pair().x, weight)
-                : uint(dominantMedium(frame, active));
-            opticalDepth += float3(frame.media[selected].extinction) * weight * (exit - entry);
-        }
-    } else {
-        for (uint i = 0; i < frame.mediumCount; ++i) {
-            const device Medium& medium = frame.media[i];
-            float entry = begin, exit = end;
-            if (mediumInterval(frame, medium, p, wi, mask, entry, exit)) {
-                opticalDepth += float3(medium.extinction) * (exit - entry);
+            const device Medium& first = frame.media[ctz(active)];
+            if (kVdbMedium && first.grid >= 0) {
+                tr *= vdbShadow(frame, first, p, wi, entry, exit, rng.pair().x, depth, tr);
+            } else {
+                float weight = 1.f;
+                if (frame.volumeOverlapMode == VOLUME_RND) {
+                    active = 1u << randomMedium(frame, active, rng.pair().x, weight);
+                } else if (frame.volumeOverlapMode == VOLUME_MAX) {
+                    active = 1u << uint(dominantMedium(frame, active));
+                }
+                float3 extinction = 0.f;
+                for (uint i = 0; i < frame.mediumCount; ++i) {
+                    if (active & (1u << i)) extinction += float3(frame.media[i].extinction);
+                }
+                tr *= exp(-extinction * weight * (exit - entry));
             }
+            if (volumeLuminance(tr) <= .005f) return 0.f;
+        }
+        return tr;
+    }
+
+    float3 opticalDepth = 0.f;
+    for (uint i = 0; i < frame.mediumCount; ++i) {
+        const device Medium& medium = frame.media[i];
+        float entry = begin, exit = end;
+        if (mediumInterval(frame, medium, p, wi, mask, entry, exit)) {
+            opticalDepth += float3(medium.extinction) * (exit - entry);
         }
     }
     const float3 tr = exp(-opticalDepth);
@@ -124,15 +138,28 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
                                float time, uint depth, uint nonMirror, Random rng,
                                thread float3& transmittance, thread bool& scattered, thread Events& events)
 {
-    HomogeneousIntervals intervals(frame, p, wi, start, stop, mask);
+    MediumIntervals intervals(frame, p, wi, start, stop, mask);
     const bool sampleScattering = !scattered;
-    scattered |= intervals.begin < stop;
     float3 radiance = 0.f;
     Random selectionRng{rng.index, mixBits(rng.key ^ 0x7d1u), rng.dimension};
     for (uint segment = 0; intervals.begin < stop; ++segment) {
         float begin, end;
         uint active = intervals.next(frame.mediumCount, begin, end);
         if (!active) continue;
+        const Random segmentRng{rng.index, mixBits(rng.key ^ segment), rng.dimension};
+        if (kVdbMedium) {
+            const device Medium& first = frame.media[ctz(active)];
+            if (first.grid >= 0) {
+                float3 tr = 1.f;
+                bool consumed = !sampleScattering;
+                radiance += transmittance * integrateMedium(frame, tiles, records, tracer, first,
+                    p, wi, begin, end, time, depth, nonMirror, segmentRng, tr, consumed, events, transmittance);
+                transmittance *= tr;
+                scattered |= consumed;
+                continue;
+            }
+        }
+        scattered = true;
         float weight = 1.f;
         const uint chosen = frame.volumeOverlapMode == VOLUME_RND
             ? randomMedium(frame, active, selectionRng.pair().x, weight)
@@ -162,7 +189,6 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
         const float totalScattering = volumeLuminance(scattering);
         if (sampleScattering && assignment >= 0 && totalScattering > 0.f) {
             const float g = volumeLuminance(anisotropy) / totalScattering;
-            const Random segmentRng{rng.index, mixBits(rng.key ^ segment), rng.dimension};
             radiance += transmittance * singleScatter(frame, tiles, records, tracer, nullptr, p, wi,
                 begin, end, time, nonMirror, segmentRng, end - begin, 0.f, depth,
                 assignment, extinction, scattering, g, transmittance, events);

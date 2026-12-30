@@ -44,13 +44,13 @@ inline float volumeLuminance(float3 color)
 constant bool kMediaOverlap = kExtraFeatures & EXTRA_MEDIA_OVERLAP;
 
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
-                            float begin, float end, uint mask, Random rng);
+                            float begin, float end, uint mask, Random rng, uint depth);
 
 inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction,
                       float begin, float end, uint mask, Random rng, uint depth)
 {
     if (!kMedia || !frame.mediumCount) return 1.f;
-    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask, rng);
+    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask, rng, depth);
     const device Medium& m = frame.media[0];
     if (!mediumInterval(frame, m, origin, direction, mask, begin, end)) return 1.f;
     if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, rng.pair().x, depth);
@@ -96,7 +96,7 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
             ? (q < 1e-3f ? q * (1.f + q * (.5f + q / 3.f)) : -log(1.f - q)) / rate
             : u * length;
         const float distance = kVdbMedium && grid
-            ? vdbOptical(frame, *grid, origin, direction, begin, end, jitter, depth, distanceEvents, offset).distance
+            ? vdbOptical(frame, *grid, origin, direction, begin, end, jitter, depth, distanceEvents, prefixT, offset).distance
             : begin + offset;
         const float3 p = origin + distance * direction;
         const float3 scatterWeight = sigmaS * integral * exp(-residual * offset);
@@ -143,20 +143,20 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
                               const device Medium& medium, float3 origin, float3 direction,
                               float begin, float end, float time, uint depth, uint nonMirror,
                               Random rng, thread float3& transmittance, thread bool& scattered,
-                              thread Events& events)
+                              thread Events& events, float3 prefixT = 1.f)
 {
     const float3 sigma(medium.extinction);
     const bool grid = kVdbMedium && medium.grid >= 0;
     const float jitter = grid ? rng.pair().x : .5f;
     const VdbOpticalResult optical = grid
-        ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth, events)
+        ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth, events, prefixT)
         : VdbOpticalResult{end - begin, 0.f, false, true, float3(0.f), sigma * (end - begin)};
     const float3 opticalDepth = optical.opticalDepth;
     transmittance = optical.opaque ? float3(0.f) : exp(-opticalDepth);
     float3 radiance = optical.emission;
     if (!grid) {
         if constexpr (Events::enabled) {
-            events.segment(begin, end, sigma, float3(1.f));
+            events.segment(begin, end, sigma, prefixT);
         }
         const float3 integrated = select((1.f - transmittance) / max(sigma, 1e-6f),
             (end - begin) * (1.f - 0.5f * opticalDepth), opticalDepth < 1e-3f);
@@ -166,7 +166,7 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
         scattered = true;
         radiance += singleScatter(frame, tiles, records, tracer, grid ? &medium : nullptr,
             origin, direction, begin, end, time, nonMirror, rng, optical.opticalLength, jitter,
-            depth, medium.assignment, sigma, sigma * float3(medium.albedo), medium.g, 1.f, events);
+            depth, medium.assignment, sigma, sigma * float3(medium.albedo), medium.g, prefixT, events);
     }
     return radiance;
 }

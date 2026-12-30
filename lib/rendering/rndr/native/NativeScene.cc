@@ -6,6 +6,7 @@
 #include "NativeScene.h"
 #include "NativeFilters.h"
 #include "NativeVdbVolume.h"
+#include "NativeDisjointMedia.h"
 
 #include <moonray/common/noise/Perlin.h>
 #include <moonray/rendering/rndr/RenderOutputDriver.h>
@@ -2812,7 +2813,14 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
     if (mVolumeAssignments != geometryAssignments) return reject("unsupported volume geometry");
     if (geometryAssignments.size() != boxes.size()) return reject("overlapping parts of one volume assignment");
     for (const auto& box : boxes) {
-        if (!addMedium(fs, box, boxes.size() > 1)) return false;
+        if (!addMedium(fs, box)) return false;
+    }
+    for (size_t i = 0; i < mMedia.size(); ++i) {
+        for (size_t j = i + 1; j < mMedia.size(); ++j) {
+            if ((mMedia[i].grid >= 0 || mMedia[j].grid >= 0) && !disjointMediumBounds(mMedia[i], mMedia[j])) {
+                return reject("overlapping heterogeneous media");
+            }
+        }
     }
     std::sort(mMedia.begin(), mMedia.end(), [](const auto& a, const auto& b) {
         return a.assignment < b.assignment;
@@ -2821,7 +2829,7 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
 }
 
 bool
-NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, bool overlap)
+NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box)
 {
     const auto reject = [&](const char* reason) {
         refuse(reason);
@@ -2925,7 +2933,6 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box, boo
     medium.temperatureGrid = -1;
     medium.extinctionGrid = -1;
     if (box.vdb) {
-        if (overlap) return reject("overlapping heterogeneous media");
         const auto* reason = packNativeDensity(*box.vdb, vars, medium, mVolumeGrids);
         if (reason) return reject(reason);
     }

@@ -1786,7 +1786,7 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
         for (const auto* vdb : group->mVdbVolumes) {
             if (group != mRootGroup) return "a VDB instance";
             if (!mRootGroup->mTopLevelIAS) return "a VDB without native surface geometry";
-            if (!boxes.empty()) return "multiple volumes";
+            if (boxes.size() == native::kMaxNativeMedia) return "too many volumes";
             const int assignment = vdb->getIntersectionAssignmentId(0);
             if (!vdb->getShadowLinkings().empty()) return "volume shadow linking";
             NativeVolumeBox input = {};
