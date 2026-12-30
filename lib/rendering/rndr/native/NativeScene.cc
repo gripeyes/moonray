@@ -262,6 +262,10 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_RAMP: optional(op.amountInput); return;
     case MAP_NOISE:
         if (op.lowerInput == NOISE_INPUT) visit(op.amountInput);
+        if (op.upperInput >= 0) {
+            visit(op.upperInput);
+            optional(op.noiseEdgesInput);
+        }
         if (op.flags & MAP_NOISE_RGB) return;
         break;
     case MAP_DWA_MIX:
@@ -683,9 +687,15 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             if (read.get<rdl2::Int>("noise_type", 0) || read.get<rdl2::Bool>("use_4D_noise", false)) {
                 return unsupported("a noise type other than classic 3D Perlin");
             }
-            for (const char* name : {"translation", "rotation", "scale", "frequency_multiplier", "amplitude",
-                                     "max_level", "lacunarity", "persistence", "distortion", "bias", "gain"}) {
+            const bool trial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_REMAP");
+            for (const char* name : {"translation", "rotation", "scale", "frequency_multiplier",
+                                     "max_level", "lacunarity", "persistence", "distortion"}) {
                 if (read.binding(name)) return unsupported(name);
+            }
+            const bool remapBindings = read.binding("amplitude") || read.binding("bias") || read.binding("gain");
+            if (!trial && remapBindings) {
+                for (const char* name : {"amplitude", "bias", "gain"})
+                    if (read.binding(name)) return unsupported(name);
             }
 
             const float distortion = read.get<rdl2::Float>("distortion", 0.f);
@@ -706,12 +716,12 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             }
             const bool smooth = read.get<rdl2::Bool>("use_smoothstep", false);
             const auto edges = read.get<rdl2::Vec2f>("smoothstep", Vec2f(0.f, 1.f));
-            if (smooth && (read.binding("smoothstep") || !std::isfinite(edges.x) || !std::isfinite(edges.y) ||
-                           edges.y - edges.x < 1e-6f)) {
+            const bool remapEdges = smooth && (read.binding("smoothstep") || edges.y - edges.x < 1e-6f);
+            if (smooth && (!std::isfinite(edges.x) || !std::isfinite(edges.y) || (!trial && remapEdges)))
                 return unsupported("bound or near-coincident smoothstep edges");
-            }
             op.operation = native::MAP_NOISE;
             op.lowerInput = space;
+            op.upperInput = -1;
             op.amount = read.get<rdl2::Float>("amplitude", 1.f);
             op.thresholdMin = edges.x;
             op.thresholdMax = edges.y;
@@ -729,6 +739,9 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 op.colorA = addMapOperand(read, "color_A", depth + 1, program);
                 op.colorB = addMapOperand(read, "color_B", depth + 1, program);
                 if (op.colorA < 0 || op.colorB < 0) return -1;
+            }
+            if (remapBindings || remapEdges) {
+                if (!addNoiseRemap(read, depth + 1, program, op)) return -1;
             }
             if (program.size() == native::kMapInstructions) {
                 return unsupported("a map graph above the native limit");
@@ -1005,6 +1018,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 
     return appendMapInstruction(program, op);
 }
+
+#include "NativeNoiseRemap.inl"
 
 int
 NativeScene::addColorCorrection(const MaterialReader& read, const std::string& type, const Color& value,
@@ -3347,9 +3362,12 @@ NativeScene::extraFeatures() const
     uint32_t extra = 0;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
-    for (const auto& op : mMapInstructions)
+    for (const auto& op : mMapInstructions) {
         if (op.operation == native::MAP_RAMP && op.upperInput != ispc::COLOR_RAMP_CONTROL_SPACE_RGB)
             extra |= native::EXTRA_RAMP_COLOR;
+        if (op.operation == native::MAP_NOISE && op.upperInput >= 0)
+            extra |= native::EXTRA_NOISE_REMAP;
+    }
     return extra;
 }
 

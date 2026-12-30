@@ -112,7 +112,10 @@ struct MapInstruction
         float amount;
         int gammaInput; // MAP_MX_REMAP
     };
-    float thresholdMin;
+    union {
+        float thresholdMin;
+        int noiseEdgesInput; // MAP_NOISE with a remap packet
+    };
     float thresholdMax;
     int amountInput;            // -1 uses amount alone
     int colorA;
@@ -173,7 +176,8 @@ enum Features
 enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
-    EXTRA_RAMP_COLOR = 1u << 16
+    EXTRA_RAMP_COLOR = 1u << 16,
+    EXTRA_NOISE_REMAP = 1u << 17
 };
 
 enum MaterialFlags
