@@ -9,13 +9,15 @@ namespace native {
 constant bool kMedia = kExtraFeatures & EXTRA_MEDIA;
 
 #include "NativeConvexMedium.h"
+#include "NativeVdbMotion.h"
 
 // Keep metric distances when the primitive transform contains scale.
 inline bool mediumInterval(const device Frame& frame, const device Medium& m, float3 origin, float3 dir, uint mask,
-                           thread float& begin, thread float& end)
+                           thread float& begin, thread float& end, float time = 0.f)
 {
     if (!(m.visibility & mask)) return false;
     if (kConvexMedia && m.planeCount) return convexMediumInterval(frame, m, origin, dir, begin, end);
+    if (kVdbMedium && m.grid >= 0) origin = vdbRayOrigin(frame, m, origin, time);
     const float3 p = rowsTimes(m.toLocal, origin, 1.f);
     const float3 d = rowsTimes(m.toLocal, dir, 0.f);
     const float3 extent(m.halfSize);
@@ -44,24 +46,24 @@ inline float volumeLuminance(float3 color)
 constant bool kMediaOverlap = kExtraFeatures & EXTRA_MEDIA_OVERLAP;
 
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
-                            float begin, float end, uint mask, Random rng, uint depth);
+                            float begin, float end, uint mask, Random rng, uint depth, float time);
 
 inline float3 mediumT(const device Frame& frame, float3 origin, float3 direction,
-                      float begin, float end, uint mask, Random rng, uint depth)
+                      float begin, float end, uint mask, Random rng, uint depth, float time)
 {
     if (!kMedia || !frame.mediumCount) return 1.f;
-    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask, rng, depth);
+    if (kMediaOverlap) return overlapShadow(frame, origin, direction, begin, end, mask, rng, depth, time);
     const device Medium& m = frame.media[0];
-    if (!mediumInterval(frame, m, origin, direction, mask, begin, end)) return 1.f;
-    if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, rng.pair().x, depth);
+    if (!mediumInterval(frame, m, origin, direction, mask, begin, end, time)) return 1.f;
+    if (kVdbMedium && m.grid >= 0) return vdbShadow(frame, m, origin, direction, begin, end, rng.pair().x, depth, time);
     const float3 tr = exp(-float3(m.extinction) * (end - begin));
     return volumeLuminance(tr) > 1.f - .995f ? tr : float3(0.f);
 }
 
 inline float3 shadowMedium(const device Frame& frame, float3 p, thread const LightSample& s,
-                           float nearT, Random rng, uint depth)
+                           float nearT, Random rng, uint depth, float time = 0.f)
 {
-    return mediumT(frame, p, s.direction, nearT, s.distance * kShadowEnd, 1u << 1, rng, depth);
+    return mediumT(frame, p, s.direction, nearT, s.distance * kShadowEnd, 1u << 1, rng, depth, time);
 }
 
 template<class Trace, class Events>
@@ -96,7 +98,7 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
             ? (q < 1e-3f ? q * (1.f + q * (.5f + q / 3.f)) : -log(1.f - q)) / rate
             : u * length;
         const float distance = kVdbMedium && grid
-            ? vdbOptical(frame, *grid, origin, direction, begin, end, jitter, depth, distanceEvents, prefixT, offset).distance
+            ? vdbOptical(frame, *grid, origin, direction, begin, end, jitter, depth, time, distanceEvents, prefixT, offset).distance
             : begin + offset;
         const float3 p = origin + distance * direction;
         const float3 scatterWeight = sigmaS * integral * exp(-residual * offset);
@@ -120,7 +122,7 @@ inline float3 singleScatter(const device Frame& frame, const device Tile* tiles,
             const float passes = unshadowed(frame, tiles, records, tracer, p, s, 0.f, assignmentId, light);
             if (!(passes > 0.f)) continue;
             const float3 attenuation = shadowMedium(frame, p, s, 0.f,
-                Random{rng.index, mixBits(rng.key ^ rng.dimension ^ 0xc004u), 0u}, depth + 1u);
+                Random{rng.index, mixBits(rng.key ^ rng.dimension ^ 0xc004u), 0u}, depth + 1u, time);
             result += scatterWeight * attenuation * s.radiance * (phase * passes / s.pdf);
             if constexpr (Events::enabled) {
                 scatterSources += attenuation * s.radiance * (phase * passes / s.pdf);
@@ -149,7 +151,7 @@ inline float3 integrateMedium(const device Frame& frame, const device Tile* tile
     const bool grid = kVdbMedium && medium.grid >= 0;
     const float jitter = grid ? rng.pair().x : .5f;
     const VdbOpticalResult optical = grid
-        ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth, events, prefixT)
+        ? vdbOptical(frame, medium, origin, direction, begin, end, jitter, depth, time, events, prefixT)
         : VdbOpticalResult{end - begin, 0.f, false, true, float3(0.f), sigma * (end - begin)};
     const float3 opticalDepth = optical.opticalDepth;
     transmittance = optical.opaque ? float3(0.f) : exp(-opticalDepth);

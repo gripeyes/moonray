@@ -2817,7 +2817,8 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
     }
     for (size_t i = 0; i < mMedia.size(); ++i) {
         for (size_t j = i + 1; j < mMedia.size(); ++j) {
-            if ((mMedia[i].grid >= 0 || mMedia[j].grid >= 0) && !disjointMediumBounds(mMedia[i], mMedia[j])) {
+            if ((mMedia[i].grid >= 0 || mMedia[j].grid >= 0) &&
+                !disjointMediumBounds(mMedia[i], mMedia[j], mVolumeGrids)) {
                 return reject("overlapping heterogeneous media");
             }
         }

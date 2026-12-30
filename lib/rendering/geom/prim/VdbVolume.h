@@ -485,12 +485,21 @@ public:
     }
 
 
-    /// Static affine scalar density sampled by the native renderer.
-    const openvdb::FloatGrid* getStaticDensityGrid() const
+    /// Affine scalar density without velocity advection or moving basis vectors.
+    const openvdb::FloatGrid* getNativeDensityGrid(scene_rdl2::math::Vec3f& translation) const
     {
-        if (mTopologyIntersectors.empty() || !mLinearTransform[0] ||
-            (mVdbVelocity && mVdbVelocity->hasVelocityGrid()) || mRenderToPrim[0] != mRenderToPrim[1]) {
-            return nullptr;
+        if (mTopologyIntersectors.empty() || !mLinearTransform[0] || !mLinearTransform[1] ||
+            (mVdbVelocity && mVdbVelocity->hasVelocityGrid())) return nullptr;
+        translation = scene_rdl2::math::Vec3f(0.f);
+        if (mIsMotionBlurOn) {
+            const auto& start = mPrimToRender[0];
+            const auto& end = mPrimToRender[1];
+            if (start.vx != end.vx || start.vy != end.vy || start.vz != end.vz || start.vw.w != end.vw.w) {
+                return nullptr;
+            }
+            translation = scene_rdl2::math::Vec3f(end.vw.x - start.vw.x,
+                                                   end.vw.y - start.vw.y,
+                                                   end.vw.z - start.vw.z);
         }
         return mTopologyGrid.get();
     }

@@ -11,6 +11,7 @@
 #pragma once
 
 #include "NativeTypes.h"
+#include "NativeVolumeGridLayout.h"
 #include "NativeMath.h"
 #include "NativeSurface.h"
 #include "NativeLight.h"
@@ -1005,7 +1006,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             if (kMediaOverlap) {
                 radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
                     begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
-            } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end)) {
+            } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end, path.time)) {
                 radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0], indirectOrigin,
                     direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
             }
@@ -1063,7 +1064,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float3 direct = throughput * s.radiance * weight;
             if (useMedia) shadow *= camera ? segmentT : shadowMedium(frame, origin, s, path.tMin,
                 Random{path.sample, mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))),
-                       mixBits(which + depths.x * 1024u + 0xc004u)}, depths.x);
+                       mixBits(which + depths.x * 1024u + 0xc004u)}, depths.x, path.time);
             const float3 value = clampSample(frame, nonMirror, direct * shadow);
             radiance += value;
             if (kLightPaths && path.lightPath) {
@@ -1230,7 +1231,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, s, shadowNear, hit.assignment, light);
         if (visibility) addVisibility(frame, layers, visibility, arrives * filterVisibility, 0.f);
         if (arrives < 1.f) value *= mix(shadowScale(light, s.distance), float3(1.f), arrives);
-        if (useMedia) value *= shadowMedium(frame, hit.position, s, shadowNear, random, depths.x + 1u);
+        if (useMedia) value *= shadowMedium(frame, hit.position, s, shadowNear, random, depths.x + 1u, path.time);
         radiance += value;
         addToLightPaths(frame, layers, path, surface, exit, light, which, s.direction, value, beforeShadow, lightPdf, linked);
     }
@@ -1242,7 +1243,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float3 beforeShadow = value;
             const float arrives = unshadowed(frame, tiles, records, tracer, hit.position, kept, shadowNear, hit.assignment, light);
             if (arrives < 1.f) value *= mix(shadowScale(light, kept.distance), float3(1.f), arrives);
-            if (useMedia) value *= shadowMedium(frame, hit.position, kept, shadowNear, random, depths.x + 1u);
+            if (useMedia) value *= shadowMedium(frame, hit.position, kept, shadowNear, random, depths.x + 1u, path.time);
             radiance += value;
             addToLightPaths(frame, layers, path, surface, exit, light, keptLight, kept.direction,
                             value, beforeShadow, kept.pdf * choice, linked);
@@ -1457,7 +1458,8 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
     const float2 lens = frame.lensRadius > 0.f ? aperturePoint(frame, random.pair()) * frame.lensRadius : float2(0.f);
     device Path& path = paths[index];
     path = {};
-    if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion || frame.animatedProjection) {
+    if (frame.cameraFlags || frame.geometryMotion || frame.lightMotion || frame.animatedProjection ||
+        (kVdbMedium && movingVdb(frame))) {
         const float u = random.pair().x, bias = frame.shutterBias;
         path.time = bias == 0.f ? u : bias > 0.f ? pow(u, 1.f / (1.f + bias)) :
                                                   1.f - pow(1.f - u, 1.f / (1.f - bias));

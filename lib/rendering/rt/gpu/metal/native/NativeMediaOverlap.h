@@ -10,11 +10,11 @@ struct MediumIntervals
     float stop;
 
     MediumIntervals(const device Frame& frame, float3 p, float3 wi,
-                         float start, float limit, uint mask) : begin(limit), stop(limit)
+                         float start, float limit, uint mask, float time) : begin(limit), stop(limit)
     {
         for (uint i = 0; i < frame.mediumCount; ++i) {
             float entry = start, exit = limit;
-            if (mediumInterval(frame, frame.media[i], p, wi, mask, entry, exit)) {
+            if (mediumInterval(frame, frame.media[i], p, wi, mask, entry, exit, time)) {
                 bounds[i] = float2(entry, exit);
                 begin = min(begin, entry);
             } else {
@@ -86,18 +86,18 @@ inline uint randomMedium(const device Frame& frame, uint active, float u, thread
 
 // Shadow attenuation for SUM is the integral of each active extinction.
 inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
-                            float begin, float end, uint mask, Random rng, uint depth)
+                            float begin, float end, uint mask, Random rng, uint depth, float time)
 {
     if (kVdbMedium || frame.volumeOverlapMode != VOLUME_SUM) {
         float3 tr = 1.f;
-        MediumIntervals intervals(frame, p, wi, begin, end, mask);
+        MediumIntervals intervals(frame, p, wi, begin, end, mask, time);
         while (intervals.begin < end) {
             float entry, exit;
             uint active = intervals.next(frame.mediumCount, entry, exit);
             if (!active) continue;
             const device Medium& first = frame.media[ctz(active)];
             if (kVdbMedium && first.grid >= 0) {
-                tr *= vdbShadow(frame, first, p, wi, entry, exit, rng.pair().x, depth, tr);
+                tr *= vdbShadow(frame, first, p, wi, entry, exit, rng.pair().x, depth, time, tr);
             } else {
                 float weight = 1.f;
                 if (frame.volumeOverlapMode == VOLUME_RND) {
@@ -120,7 +120,7 @@ inline float3 overlapShadow(const device Frame& frame, float3 p, float3 wi,
     for (uint i = 0; i < frame.mediumCount; ++i) {
         const device Medium& medium = frame.media[i];
         float entry = begin, exit = end;
-        if (mediumInterval(frame, medium, p, wi, mask, entry, exit)) {
+        if (mediumInterval(frame, medium, p, wi, mask, entry, exit, time)) {
             opticalDepth += float3(medium.extinction) * (exit - entry);
         }
     }
@@ -138,7 +138,7 @@ inline float3 integrateOverlap(const device Frame& frame, const device Tile* til
                                float time, uint depth, uint nonMirror, Random rng,
                                thread float3& transmittance, thread bool& scattered, thread Events& events)
 {
-    MediumIntervals intervals(frame, p, wi, start, stop, mask);
+    MediumIntervals intervals(frame, p, wi, start, stop, mask, time);
     const bool sampleScattering = !scattered;
     float3 radiance = 0.f;
     Random selectionRng{rng.index, mixBits(rng.key ^ 0x7d1u), rng.dimension};

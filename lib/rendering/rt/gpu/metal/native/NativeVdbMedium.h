@@ -3,8 +3,6 @@
 
 #pragma once
 
-constant bool kVdbMedium = kExtraFeatures & EXTRA_VDB_MEDIUM;
-
 #include "NativeVdbField.h"
 
 struct VdbRuns
@@ -38,7 +36,7 @@ struct VdbRuns
 
     bool next(thread float& begin, thread float& finish)
     {
-        const device float* topology = density + as_type<uint>(density[15]);
+        const device float* topology = density + as_type<uint>(density[kVolumeTopology]);
         bool active = false;
         while (start < end) {
             const bool occupied = sparseVoxel(topology, 8 * block) != 0.f;
@@ -67,9 +65,10 @@ struct VdbRuns
 };
 
 inline float3 vdbShadow(const device Frame& frame, const device Medium& medium,
-                        float3 p, float3 wi, float begin, float end, float jitter, uint depth,
+                        float3 p, float3 wi, float begin, float end, float jitter, uint depth, float time,
                         float3 prefixT = 1.f)
 {
+    p = vdbRayOrigin(frame, medium, p, time);
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.shadowStep * float(max(1u, depth) - uint(depth > 1u));
     const float3 extinction(medium.extinction);
@@ -115,9 +114,10 @@ struct VdbOpticalResult
 template<class Events>
 inline VdbOpticalResult
 vdbOptical(const device Frame& frame, const device Medium& medium, float3 p, float3 wi,
-           float begin, float end, float jitter, uint depth, thread Events& events, float3 prefixT,
+           float begin, float end, float jitter, uint depth, float time, thread Events& events, float3 prefixT,
            float target = kInfinity)
 {
+    p = vdbRayOrigin(frame, medium, p, time);
     VdbRuns runs(frame, medium, p, wi, begin, end);
     const float step = medium.step * float(max(1u, depth) - uint(depth > 1u));
     const float3 extinction(medium.extinction);

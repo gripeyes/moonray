@@ -7,6 +7,7 @@
 
 #include <moonray/rendering/geom/prim/VdbVolume.h>
 #include <moonray/rendering/rt/gpu/metal/native/NativeTypes.h>
+#include <moonray/rendering/rt/gpu/metal/native/NativeVolumeGridLayout.h>
 #include <scene_rdl2/scene/rdl2/SceneVariables.h>
 #include <scene_rdl2/scene/rdl2/VisibilityFlags.h>
 
@@ -22,8 +23,12 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
 {
     using namespace scene_rdl2::math;
     using scene_rdl2::rdl2::SceneVariables;
-    const auto* grid = volume.getStaticDensityGrid();
-    if (!grid) return "a VDB other than static affine density";
+    Vec3f motion;
+    const auto* grid = volume.getNativeDensityGrid(motion);
+    if (!grid) return "a VDB with unsupported density transform or velocity";
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(motion[i]) || std::abs(motion[i]) > 0x1p20f) return "a VDB with unbounded translation";
+    }
     if (grid->background() != 0.f) return "a VDB with nonzero background density";
 
     const auto& bounds = volume.getDensityIndexBounds();
@@ -97,9 +102,10 @@ packNativeDensity(const geom::internal::VdbVolume& volume, const scene_rdl2::rdl
         data.resize(start);
         return "a VDB exceeding the native sparse topology budget";
     }
-    // This atlas holds only affine volume grids. Slot 15, used by frustum
-    // transforms in the filter atlas, points to the companion topology.
-    data[start + 15] = sparse::bits(uint32_t(topologyStart - start));
+    data[start + native::kVolumeTopology] = sparse::bits(uint32_t(topologyStart - start));
+    data[start + native::kVolumeMotionX] = motion.x;
+    data[start + native::kVolumeMotionY] = motion.y;
+    data[start + native::kVolumeMotionZ] = motion.z;
     medium.grid = int(start);
     medium.gridInterpolation = uint32_t(volume.getDensityInterpolation());
     medium.gridCenter = {center.x, center.y, center.z};
