@@ -16,6 +16,10 @@
 #include "NativeSurface.h"
 #include "NativeLight.h"
 #include "NativeShadowFalloff.metal.h"
+#include "NativeOutputSampling.metal.h"
+#include "NativeOutputPreview.metal.h"
+#include "NativeOutputRoughness.metal.h"
+#include "NativeOutputHeatMap.metal.h"
 
 namespace moonray {
 namespace native {
@@ -685,13 +689,18 @@ inline void addToLightPaths(const device Frame& frame, device float* values, con
     }
 }
 
-inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
+inline uint cryptomatteId(const device Frame& frame, thread const Hit& hit)
 {
     const device Mesh& mesh = frame.meshes[hit.mesh];
     const device float* attribute = frame.attributes + mesh.firstAttribute + frame.cryptomatteAttribute;
     if (mesh.attributeStride) attribute += (hit.corner - mesh.firstCorner) * mesh.attributeStride;
     const device float* overrideId = instanceValue(frame, hit, frame.cryptomatteAttribute, 1);
-    const uint id = as_type<uint>(overrideId ? overrideId[0] : attribute[0]);
+    return as_type<uint>(overrideId ? overrideId[0] : attribute[0]);
+}
+
+inline void addToCryptomatte(const device Frame& frame, device float* values, thread const Hit& hit)
+{
+    const uint id = cryptomatteId(frame, hit);
     // Without room left the smallest one makes way
     device float* slot = values + frame.cryptomatteOffset;
     device float* smallest = slot;
@@ -733,7 +742,8 @@ inline float3 materialOutput(const device Frame& frame, thread const Surface& su
             const bool anisotropic = !lobe.transmits() && (lobe.flags & (LOBE_BRUSHED | LOBE_DIRECTIONAL));
             if (lobe.hairSpecular()) value.xy += float2(lobe.roughness, lobe.hairOrder() == HAIR_ORDER_MIXTURE ?
                 surface.hairScattering.ttAzimuthalRoughness : lobe.oneMinusAverage);
-            else value.xy += anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
+            else value.xy += kOutputDiffuseRoughness && lobe.diffuse()
+                ? diffuseRoughnessOutput() : anisotropic ? sqrt(float2(lobe.alpha, lobe.alphaV)) : float2(lobe.roughness);
             continue;
         }
         if (layer.source == LAYER_LOBE_COLOR) {
@@ -890,6 +900,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
     for (uint i = 0; i < frame.layerCount; ++i) {
         const device Layer& layer = frame.layers[i];
         if (layer.filter == FILTER_CLOSEST && !closest) continue;
+        if (kOutputSampleCutoff && skipOutputSample(frame, layer, sample)) continue;
         if (layer.assignmentMask) {
             const uint assignment = uint(hit.assignment);
             const uint bits = frame.lightLists[layer.assignmentMask - 1 + assignment / 32];
@@ -983,6 +994,8 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
 
 #include "NativeWalk.h"
 #include "NativeMedia.h"
+#include "NativeOutputCryptomatte.metal.h"
+#include "NativeOutputDeep.metal.h"
 
 namespace moonray {
 namespace native {
@@ -1056,7 +1069,14 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const bool legacyBounce = kLegacyWalk && (path.flags & PATH_LEGACY_BOUNCE);
         const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
         bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
-                                 indirectOrigin, direction, farthest, hit, &bump);
+                                 indirectOrigin, direction, farthest, hit, kOutputPreview ? nullptr : &bump);
+        if (kOutputPreview) {
+            path.radiance = found ? fastPreviewColor(frame, hit, direction) : float3(0.f);
+            return false;
+        }
+        if (kOutputCryptomatte && frame.cryptomatteSettings && camera && found && path.sample % frame.splits == 0) {
+            addCryptomatteFragments(frame, tiles, records, tracer, mask, path, farthest, hit, bump, layers);
+        }
         if (kGlitter && found) differential = transferPathDifferentials(frame, hit, *signedRay, camera, path.time, coordinates, path.sample / frame.splits);
         // Cutouts are there or not, by chance. Most lights take them for solid.
         float solidUntil = kInfinity;
@@ -1172,45 +1192,22 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         if ((kFeatures & FEATURE_AUTOBUMP) && assignment->displacement.texture < -1) {
             autobump(frame, tiles, records, *assignment, bump, hit);
         }
-        surface.position = hit.position;
-        surface.ng = hit.ng;
-        surface.wo = -direction;
-        surface.tangent = hit.dpds;
-        surface.n = surface.coatN = surface.fuzzN = hit.n;
-        surface.normalLength = 1.f;
-        float unused;
-        const bool facets = kFacets && (material.flags & MATERIAL_FACETS);
-        const GraphContext ctx = graphContext(hit);
-        const bool mappedNormal = material.mappedNormalDials & MATERIAL_NORMAL_MAP;
-        surface.inputNormalDial = normalDial(frame, tiles, material.inputNormalDial, ctx, mappedNormal,
-                                             material.normal.value.x);
-        if (material.flags & MATERIAL_NORMAL_MAP) {
-            const float dial = normalBlendDial(mappedNormal, surface.inputNormalDial);
-            surface.n = kUsdConstantNormal && material.normal.texture == -1
-                ? usdConstantNormal(hit, material.normal.value)
-                : mapNormal(frame, tiles, material.normal, hit, hit.ng, surface.wo, dial, surface.normalLength, facets);
-        }
-        if (material.flags & MATERIAL_COAT_NORMAL) {
-            const float dial = mappedNormalBlend(frame, tiles, material.coatNormal, material.coatNormalDial, ctx,
-                                                  material.mappedNormalDials & MATERIAL_COAT_NORMAL);
-            surface.coatN = mapNormal(frame, tiles, material.coatNormal, hit, hit.ng, surface.wo, dial, unused, facets);
-        }
-        if (material.flags & MATERIAL_FUZZ_NORMAL) {
-            const float dial = mappedNormalBlend(frame, tiles, material.fuzzNormal, material.fuzzNormalDial, ctx,
-                                                  material.mappedNormalDials & MATERIAL_FUZZ_NORMAL);
-            surface.fuzzN = mapNormal(frame, tiles, material.fuzzNormal, hit, hit.ng, surface.wo, dial, unused);
-        }
         const bool onlyDiffuse = depths.y > 0 && (material.flags & MATERIAL_NO_CAUSTICS);
         const bool walks = (path.flags >> PATH_WALKS_SHIFT) < frame.maxSubsurface;
-        buildSurface(surface, frame, tiles, material, ctx, hit.n, hit.side, hit.entering, path.minRoughness,
-                     onlyDiffuse, walks, flags);
+        fillNativeSurface(surface, frame, tiles, material, hit, direction, path.minRoughness, onlyDiffuse,
+                          walks, flags);
 
         if (camera) {
+            if (kOutputCryptomatte && frame.deepOffset && path.sample % frame.splits == 0) {
+                recordDeepSurface(frame, layers, hit, direction.z);
+            }
             path.flags |= PATH_ALPHA;
             if (kOutputs && path.sample % frame.splits == 0) {
                 addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits, coordinates,
                             mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
-                if (frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
+                if ((!kOutputCryptomatte || !frame.cryptomatteSettings) && frame.cryptomatteAttribute >= 0) {
+                    addToCryptomatte(frame, layers, hit);
+                }
             }
         }
         // DwaBase disperses only the first interface. Condition both MIS
@@ -1480,7 +1477,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
 
     const bool mirror = !lobe.diffuse() && !structured(lobe) && lobe.roughness < kLightEpsilon;
     const uint kind = lobe.diffuse() ? 1 : mirror ? 3 : 2;
-    const uint limits[4] = {frame.maxDepth, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
+    const uint limits[4] = {frame.maxDepthOrPreviewMode, frame.maxDiffuse, frame.maxGlossy, frame.maxMirror};
     const bool goesOn = depths.x < limits[0] &&
         (depths[kind] < limits[kind] || (lobe.spherical() && path.hairDepth < frame.maxHair));
     if (lobe.spherical()) ++path.hairDepth;
@@ -1534,8 +1531,11 @@ kernel void nativeClear(const device moonray::native::Frame& frame [[buffer(0)]]
         }
     }
     if (frame.cryptomatteAttribute >= 0) {
-        for (uint i = 0; i < 2 * kCryptomatteIds; ++i) values[frame.cryptomatteOffset + i] = 0.f;
+        const uint end = frame.cryptomatteOffset + (kOutputCryptomatte && frame.cryptomatteSettings
+            ? kCryptomatteFragmentBufferFloats : 2 * kCryptomatteIds);
+        for (uint i = frame.cryptomatteOffset; i < end; ++i) values[i] = 0.f;
     }
+    if (kOutputCryptomatte && frame.deepOffset) values[frame.deepOffset - 1] = -1.f;
 }
 
 kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]],
@@ -1544,6 +1544,7 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
                         device moonray::native::Path* paths [[buffer(3)]],
                         device uint* live [[buffer(4)]],
                         device uint* counts [[buffer(5)]],
+                        device float* layers [[buffer(6)]],
                         uint index [[thread_position_in_grid]])
 {
     using namespace moonray::native;
@@ -1552,11 +1553,15 @@ kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]]
         counts[1] = 0;
     }
     const uint slot = wave.firstPixel + index;
+    if (kOutputHeatMap && frame.heatMapOffset) resetNativeHeatMap(frame, layers, slot);
     const uint2 pixel(pixelList[slot].x & 0xffffu, pixelList[slot].x >> 16);
     const uint sample = pixelList[slot].y + wave.sample;
     // The camera ray belongs to the sample, so its splits share it
     Random random = {sample, mixBits(pixel.x + mixBits(pixel.y + mixBits(frame.frameNumber))), 0};
-    const float2 raster = float2(pixel) + filterOffset(frame, random.pair());
+    const float2 jitter = random.pair();
+    const float2 raster = float2(pixel) + (kOutputCryptomatte && frame.deepOffset &&
+                                          frame.layers[frame.layerCount].filter
+        ? deepRaster(frame, layers, slot) : filterOffset(frame, jitter));
 
     const float2 lens = frame.lensRadius > 0.f ? aperturePoint(frame, random.pair()) * frame.lensRadius : float2(0.f);
     device Path& path = paths[index];
@@ -1659,6 +1664,7 @@ kernel void nativeStep##suffix(const device moonray::native::Frame& frame [[buff
     const Tracer<acceleration_structure<instancing __VA_ARGS__>, table_type, query_type, moving>        \
         tracer = {accel, table, path.time};                                                                        \
     device Pixel& pixel = pixels[path.pixel];                                                           \
+    if (kOutputHeatMap && frame.heatMapOffset) countNativeHeatMapRay(frame, layers, path.pixel); \
     const uint packed = pixelList[path.pixel].x;                                                        \
     const uint stride = sizeof(Walk) + (kSpatialGraph && frame.walkEntry ? sizeof(WalkEntry) : 0);      \
     device uchar* base = reinterpret_cast<device uchar*>(walks);                                        \

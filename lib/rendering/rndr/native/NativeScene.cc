@@ -9,6 +9,10 @@
 #include "NativeLightMotion.h"
 #include "NativeCameras.h"
 #include "NativeLargeAperture.h"
+#include "NativeOutputSampleMap.h"
+#include "NativeOutputPreview.h"
+#include "NativeOutputCryptomatte.h"
+#include "NativeOutputDeep.h"
 #include "NativeFilters.h"
 #include "NativeVdbVolume.h"
 #include "NativeDisjointMedia.h"
@@ -3252,6 +3256,14 @@ NativeScene::addLayers(const FrameState& fs)
         case AOV_FILTER_MIN: layer.filter = native::FILTER_MIN; layer.fallback = pos_inf; break;
         case AOV_FILTER_MAX: layer.filter = native::FILTER_MAX; layer.fallback = neg_inf; break;
         case AOV_FILTER_CLOSEST: layer.filter = native::FILTER_CLOSEST; break;
+        case AOV_FILTER_FORCE_CONSISTENT_SAMPLING:
+            if (entry.type() == AOV_TYPE_STATE_VAR || entry.type() == AOV_TYPE_PRIM_ATTR) {
+                layer.filter = native::FILTER_FIRST_SAMPLES;
+                mFrame.samplesPerPixel = fs.mRenderContext->getNumConsistentSamples();
+                refuse("an unusual pixel filter on a render output");
+                break;
+            }
+            [[fallthrough]];
         default: refuse("an unusual pixel filter on a render output"); break;
         }
 
@@ -3323,7 +3335,10 @@ NativeScene::addLayers(const FrameState& fs)
                 case Property::Matte: layer.source = native::LAYER_LOBE_MATTE; break;
                 case Property::Normal: layer.source = native::LAYER_LOBE_NORMAL; break;
                 case Property::Roughness:
-                    if (category == Lobe::DIFFUSE) return refuse("diffuse roughness material output");
+                    if (category == Lobe::DIFFUSE) {
+                        if (!mPhysicalLayers.empty()) refuse("diffuse roughness through physical layers");
+                        refuse("diffuse roughness material output");
+                    }
                     layer.source = native::LAYER_LOBE_ROUGHNESS;
                     break;
                 default: return refuse("unsupported material output property");
@@ -3386,17 +3401,26 @@ NativeScene::addLayers(const FrameState& fs)
     }
     mFrame.layerCount = mLayers.size();
     if (!expressions.empty()) addLightPaths(fs, expressions);
-    if (fs.mRequiresDeepBuffer) refuse("deep images");
+    mFrame.deepOffset = 0;
+    if (fs.mRequiresDeepBuffer) {
+        if (const char* reason = unsupportedNativeDeep(fs, mFrame)) refuse(reason);
+        refuse("deep images");
+    }
     mFrame.cryptomatteAttribute = -1;
+    mFrame.cryptomatteSettings = 0;
     if (fs.mRequiresCryptomatteBuffer) {
         const auto& vars = fs.mRenderContext->getSceneContext().getSceneVariables();
         const auto& names = vars.get(rdl2::SceneVariables::sDeepIDAttributeNames);
         const auto& outputs = *fs.mRenderContext->getRenderOutputDriver();
+        const bool multiPresence = vars.get(rdl2::SceneVariables::sCryptomatteMultiPresence);
+        bool fragments = multiPresence;
         for (unsigned i = 0; i < outputs.getNumberOfRenderOutputs(); ++i) {
             const rdl2::RenderOutput* output = outputs.getRenderOutput(i);
             if (output->getResult() != rdl2::RenderOutput::RESULT_CRYPTOMATTE) continue;
             if (output->cryptomatteHasExtraOutput() || output->getCryptomatteRecordReflected() ||
                 output->getCryptomatteRecordRefracted()) refuse("more than ids in Cryptomatte");
+            if (unsupportedNativeCryptomatte(*output)) refuse("unsupported Cryptomatte fragment channels");
+            fragments |= output->getCryptomatteOutputPositions() || output->getCryptomatteOutputNormals();
         }
         if (vars.get(rdl2::SceneVariables::sCryptomatteMultiPresence)) refuse("Cryptomatte by presence layer");
         if (names.empty()) {
@@ -3405,6 +3429,13 @@ NativeScene::addLayers(const FrameState& fs)
             mFrame.cryptomatteAttribute = attributeFloats;
             mFrame.cryptomatteOffset = mFrame.layerFloats;
             mFrame.layerFloats += 2 * native::kCryptomatteIds;
+            if (fragments) {
+                if (mFrame.maxPresence && hasNativeCryptomatteRayEpsilon(*fs.mLayer)) {
+                    refuse("custom ray epsilon with Cryptomatte presence traversal");
+                }
+                mFrame.cryptomatteSettings = appendNativeCryptomatteSettings(mCurves, vars, multiPresence);
+                mFrame.layerFloats = mFrame.cryptomatteOffset + native::kCryptomatteFragmentBufferFloats;
+            }
             mAttributeKeys.push_back(shading::TypedAttributeKey<float>(names.front()).getIndex());
             mAttributeMissing.push_back(pos_inf);
         }
@@ -3412,6 +3443,9 @@ NativeScene::addLayers(const FrameState& fs)
     // Finalize shader attribute offsets after AOV and matte destinations.
     // Separate missing values from explicit zero and retain bound defaults.
     if (mFrame.cryptomatteAttribute >= 0) ++attributeFloats;
+    if (fs.mRequiresDeepBuffer) {
+        setupNativeDeep(fs, mFrame, mLayers, mAttributeKeys, mAttributeMissing, attributeFloats);
+    }
     std::map<int, uint32_t> offsets;
     for (auto& op : mMapInstructions) {
         if (op.operation != native::MAP_PRIMVAR) continue;
@@ -3451,7 +3485,10 @@ NativeScene::addLayers(const FrameState& fs)
     if (motion) {
         if (mFrame.shutterDuration == 0.f) refuse("motion vectors with a zero shutter interval");
     }
-    if (fs.mRequiresHeatMap) refuse("the heat map");
+    if (fs.mRequiresHeatMap) {
+        mFrame.heatMapOffset = ++mFrame.layerFloats;
+        refuse("the heat map");
+    }
     if (fs.mDisplayFilterCount) refuse("display filters");
 }
 
@@ -3632,7 +3669,7 @@ NativeScene::update(const FrameState& fs)
     };
     mFrame.splits = max(1u, squared(rdl2::SceneVariables::sBsdfSamplesSqrt));
     mFrame.lightSamples = squared(rdl2::SceneVariables::sLightSamplesSqrt);
-    mFrame.maxDepth = clamp(vars.get(rdl2::SceneVariables::sMaxDepth), 0, 250);
+    mFrame.maxDepthOrPreviewMode = clamp(vars.get(rdl2::SceneVariables::sMaxDepth), 0, 250);
     mFrame.maxDiffuse = clamp(vars.get(rdl2::SceneVariables::sMaxDiffuseDepth), 0, 250);
     mFrame.maxGlossy = clamp(vars.get(rdl2::SceneVariables::sMaxGlossyDepth), 0, 250);
     mFrame.maxMirror = clamp(vars.get(rdl2::SceneVariables::sMaxMirrorDepth), 0, 250);
@@ -3652,18 +3689,19 @@ NativeScene::update(const FrameState& fs)
     // geometry, diffusion and camera ray cones independent of texture blur.
     const float resolution = vars.get(rdl2::SceneVariables::sResKey);
     if (!(resolution > 0.f)) refuse("non-positive resolution scale");
-    const float samples = std::sqrt(float(max(1u, fs.mMaxSamplesPerPixel)));
-    const float scale = 1.f + fs.mTextureBlur * (samples > 1.f ? 2.f : 1.f);
-    mFrame.primaryDifferential = 1.f / min(2.f, samples);
-    mFrame.differentialScale = max(1.f, scale / resolution);
-    mFrame.textureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, scale / resolution);
-    mFrame.primaryTextureScale = fs.mTextureBlur == 0.f ? 1.f : max(1.f, samples * .5f);
-    if (fs.mFastMode != FastRenderMode::NORMALS || fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) {
-        if (fs.mRenderMode == RenderMode::PROGRESSIVE_FAST) refuse("the fast preview mode");
+    setNativeSampleDifferentials(mFrame, fs.mMaxSamplesPerPixel, fs.mTextureBlur, resolution);
+    mFastPreview = fs.mRenderMode == RenderMode::PROGRESSIVE_FAST;
+    if (mFastPreview) {
+        mFrame.maxDepthOrPreviewMode = nativePreviewMode(fs.mFastMode);
+        if (mFrame.maxDepthOrPreviewMode == native::PREVIEW_INVALID) refuse("invalid fast preview output");
+        refuse("the fast preview mode");
     }
     if (fs.mRenderMode != RenderMode::BATCH && fs.mRenderMode != RenderMode::PROGRESSIVE) {
         refuse("checkpoints and real-time mode");
     }
+    if (fs.mRenderMode == RenderMode::PROGRESS_CHECKPOINT &&
+        (fs.mSamplingMode != SamplingMode::UNIFORM || fs.mCheckpointMode != CheckpointMode::QUALITY_BASED))
+        refuse("nonuniform or time-based native checkpoints");
     if (scene.getResumeRender()) refuse("resumed renders");
     if (fs.mNumRenderNodes > 1) refuse("several render machines");
     if (fs.mSimulationMode) refuse("the path visualizer");
@@ -3789,6 +3827,15 @@ NativeScene::extraFeatures() const
         if (light.flags & native::LIGHT_MESH_VERTEX_DATA) extra |= native::EXTRA_MESH_LIGHT_VERTEX_DATA;
         if (light.shadowCurve > 3 && light.maxShadowDistance > light.minShadowDistance)
             extra |= native::EXTRA_SHADOW_FALLOFF;
+    }
+    extra |= mFastPreview ? native::EXTRA_OUTPUT_PREVIEW : 0u;
+    if (mFrame.cryptomatteSettings || mFrame.deepOffset) extra |= native::EXTRA_OUTPUT_CRYPTOMATTE;
+    if (mFrame.heatMapOffset) extra |= native::EXTRA_OUTPUT_HEAT_MAP;
+    for (const auto& layer : mLayers) {
+        if (layer.filter == native::FILTER_FIRST_SAMPLES) extra |= native::EXTRA_OUTPUT_SAMPLE_CUTOFF;
+        if (layer.source == native::LAYER_LOBE_ROUGHNESS && (layer.attribute & 4u)) {
+            extra |= native::EXTRA_OUTPUT_DIFFUSE_ROUGHNESS;
+        }
     }
     return extra;
 }

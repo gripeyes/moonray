@@ -3,6 +3,10 @@
 
 #include "NativeCameraPipeline.h"
 #include "NativeRenderer.h"
+#include "NativeOutputSampleMap.h"
+#include "NativeOutputCryptomatte.h"
+#include "NativeOutputDeep.h"
+#include "NativeOutputHeatMap.h"
 #include "NativeScene.h"
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -34,6 +38,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <cstdlib>
 #include <cstdio>
 #include <cstdlib>
@@ -853,7 +858,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
 
 bool
 NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<Pixel>& pixels, unsigned samples,
-                           const std::function<bool()>& cancelled)
+                           const std::function<bool()>& cancelled, unsigned differentialSamples)
 {
     if (pixels.empty()) return true;
     Impl& m = *mImpl;
@@ -862,17 +867,42 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     double gpuSeconds = 0.;
     unsigned buffers = 0;
     const native::Frame& frame = m.mScene.mFrame;
+    const bool fastPreview = m.mScene.mFastPreview;
+    const uint32_t stepCount = fastPreview ? 1u : frame.maxDepthOrPreviewMode + 2 + m.mScene.mWalkWaves;
+    if (differentialSamples) {
+        native::Frame sampledFrame = frame;
+        const auto& variables = fs.mScene->getRdlSceneContext()->getSceneVariables();
+        const float resolution = variables.get(scene_rdl2::rdl2::SceneVariables::sResKey);
+        setNativeSampleDifferentials(sampledFrame, differentialSamples, fs.mTextureBlur, resolution);
+        // Every previous pass has finished before the shared frame is updated.
+        std::memcpy([m.mFrame.get() contents], &sampledFrame, sizeof(sampledFrame));
+    }
     auto* list = static_cast<uint32_t*>([m.mPixelList.get() contents]);
+    pbr::DeepBuffer* deep = frame.deepOffset ? film.getDeepBuffer() : nullptr;
+    if (deep && samples != 1) return m.fail("one camera sample per deep record is required");
+    if (deep && deep->getFormat() == pbr::DeepFormat::OpenDCX2_0) {
+        const auto stereo = fs.mScene->getCamera()->getStereoView();
+        const unsigned target = differentialSamples ? differentialSamples : fs.mMaxSamplesPerPixel;
+        auto* values = static_cast<float*>([m.mLayerValues.get() contents]);
+        tbb::parallel_for(tbb::blocked_range<size_t>(0, pixels.size(), 1024), [&](const auto& range) {
+            for (size_t i = range.begin(); i < range.end(); ++i) {
+                setNativeDeepRaster(fs, frame, values, i, pixels[i].x, pixels[i].y, pixels[i].samples, target, stereo);
+            }
+        });
+    }
     for (size_t i = 0; i < pixels.size(); ++i) {
         list[2 * i] = pixels[i].x | pixels[i].y << 16;
         list[2 * i + 1] = pixels[i].samples;
     }
 
+    if (frame.heatMapOffset && !film.getHeatMapBuffer()) return m.fail("the Film has no heat map buffer");
+    const auto* layerValues = static_cast<const float*>([m.mLayerValues.get() contents]);
+    NativeHeatMapTiming heatMap(frame, layerValues, pixels.size());
     @autoreleasepool {
         id<MTLCommandBuffer> waiting = nil;
         auto* drop = static_cast<volatile uint32_t*>([m.mArguments.get() contents]) + 3;
         *drop = 0;
-        const auto finish = [&](id<MTLCommandBuffer> commands) {
+        const auto finish = [&](id<MTLCommandBuffer> commands, double* elapsed = nullptr) {
             if (!commands) return true;
             while (commands.status < MTLCommandBufferStatusCompleted && !*drop) {
                 if (cancelled()) *drop = 1;
@@ -880,9 +910,13 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             }
             [commands waitUntilCompleted];
             const bool good = commands.status == MTLCommandBufferStatusCompleted;
-            if (good && profile) {
-                gpuSeconds += commands.GPUEndTime - commands.GPUStartTime;
-                ++buffers;
+            if (good && (profile || elapsed)) {
+                const double start = commands.GPUStartTime, end = commands.GPUEndTime;
+                if (elapsed) *elapsed = start > 0. ? end - start : 0.;
+                if (profile) {
+                    gpuSeconds += end - start;
+                    ++buffers;
+                }
             }
             if (!good) {
                 m.fail(commands.error ? [[commands.error localizedDescription] UTF8String] : "the GPU stopped");
@@ -923,11 +957,13 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     [encoder setBuffer:m.mPaths offset:0 atIndex:3];
                     [encoder setBuffer:m.mLive[0] offset:0 atIndex:4];
                     [encoder setBuffer:m.mCounts offset:0 atIndex:5];
+                    [encoder setBuffer:m.mLayerValues offset:0 atIndex:6];
+                    if (frame.deepOffset) [encoder useResource:m.mLayers usage:MTLResourceUsageRead];
                     [encoder useResource:m.mCurves usage:MTLResourceUsageRead];
                     compute(encoder, m.mBegin, count);
 
                     // One surface at a time. The last one only looks for lights.
-                    for (uint32_t depth = 0; depth < frame.maxDepth + 2 + m.mScene.mWalkWaves; ++depth) {
+                    for (uint32_t depth = 0; depth < stepCount; ++depth) {
                         const uint32_t reading = depth & 1, filling = 1 - reading;
                         [encoder setBuffer:m.mCounts offset:0 atIndex:0];
                         [encoder setBuffer:m.mArguments offset:0 atIndex:1];
@@ -952,6 +988,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                     }
                     [encoder endEncoding];
                     [commands commit];
+                    if (frame.heatMapOffset) {
+                        // This command owns the counters until its timing has been read.
+                        double elapsed = 0.;
+                        if (!finish(commands, &elapsed) || *drop) return false;
+                        if (!heatMap.charge(begin, count, elapsed))
+                            return m.fail("GPU timestamps or ray counts are unavailable for the heat map");
+                        continue;
+                    }
                     // Two at a time keep the GPU busy and a cancel quick
                     if (!finish(waiting)) {
                         finish(commands);
@@ -974,6 +1018,9 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
 
     const auto* results = static_cast<const native::Pixel*>([m.mPixels.get() contents]);
     const auto* values = static_cast<const float*>([m.mLayerValues.get() contents]);
+    if (frame.cryptomatteSettings) {
+        if (const char* reason = nativeCryptomatteFailure(frame, values, pixels.size())) return m.fail(reason);
+    }
     const pbr::AovSchema& schema = *fs.mAovSchema;
     const bool layers = !schema.empty();
     pbr::CryptomatteBuffer* cryptomatte = frame.cryptomatteAttribute >= 0 ? film.getCryptomatteBuffer() : nullptr;
@@ -982,10 +1029,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
         for (size_t i = range.begin(); i < range.end(); ++i) {
             const native::Pixel& p = results[i];
             using scene_rdl2::fb_util::RenderColor;
-            const RenderColor sum(p.sum[0], p.sum[1], p.sum[2], p.sum[3]), odd(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
+            const RenderColor sum(p.sum[0], p.sum[1], p.sum[2], p.sum[3]);
+            const RenderColor odd = fastPreview ? RenderColor(0.f, 0.f, 0.f, 0.f)
+                                               : RenderColor(p.odd[0], p.odd[1], p.odd[2], p.odd[3]);
             film.addSamplesToRenderBuffer(pixels[i].x, pixels[i].y, sum, float(samples), &odd);
             const float* own = values + i * frame.layerFloats;
-            if (cryptomatte) {
+            if (cryptomatte && frame.cryptomatteSettings) {
+                mergeNativeCryptomatte(*cryptomatte, pixels[i].x, pixels[i].y, own + frame.cryptomatteOffset);
+            } else if (cryptomatte) {
                 using namespace scene_rdl2::math;
                 const float* slot = own + frame.cryptomatteOffset;
                 for (int k = 0; k < native::kCryptomatteIds && slot[2 * k + 1] > 0.f; ++k) {
@@ -994,7 +1045,14 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                                                  Vec2f(0.f), 0, true);
                 }
             }
+            if (frame.heatMapOffset) heatMap.merge(film, i, pixels[i].x, pixels[i].y);
+            if (deep) mergeNativeDeep(*deep, frame, p, own, pixels[i].x, pixels[i].y);
             if (!layers) continue;
+            if (fastPreview) {
+                schema.initFloatArray(aovs.data());
+                film.addSamplesToAovBuffer(pixels[i].x, pixels[i].y, scene_rdl2::math::pos_inf, aovs.data());
+                continue;
+            }
             std::copy_n(own, aovs.size(), aovs.begin());
             size_t offset = 0;
             for (const auto& entry : schema) {

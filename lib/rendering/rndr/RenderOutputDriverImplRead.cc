@@ -7,6 +7,7 @@
 #include "OiioReader.h"
 #include "RenderContext.h"
 #include "RenderOutputDriverImpl.h"
+#include "native/NativeCheckpointMetadata.h"
 #include "RenderOutputHelper.h"
 
 #include <moonray/rendering/mcrt_common/Clock.h>
@@ -55,6 +56,7 @@ RenderOutputDriver::Impl::revertFilmData(Film& film,
 {
     // reset condition for read file
     bool errorCondition = false;
+    mResumeNativeSampling = -1;
     mResumeTileSamples = -1;
     mResumeNumConsistentSamples = -1;
     mResumeAdaptiveSampling = -1;
@@ -312,6 +314,19 @@ RenderOutputDriver::Impl::readResumableParameters(OiioReader& reader)
     }
 
     //
+    // Older files use the CPU sampler. All files of one resume set must agree.
+    {
+        int nativeSampling = 0;
+        reader.getMetadata(native::kCheckpointSamplingAttribute, nativeSampling);
+        if (nativeSampling < 0 || nativeSampling > native::kCheckpointSamplingVersion ||
+            (mResumeNativeSampling >= 0 && nativeSampling != mResumeNativeSampling)) {
+            mErrors.push_back("Incompatible checkpoint sampling backend in " + reader.filename());
+            errorCondition = true;
+        } else {
+            mResumeNativeSampling = nativeSampling;
+        }
+    }
+
     // resume render history
     //
     {

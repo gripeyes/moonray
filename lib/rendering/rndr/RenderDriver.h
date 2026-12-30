@@ -545,6 +545,13 @@ private:
         COMPLETED_ALL_SAMPLES
     };
 
+#if MOONRAY_USE_METAL
+    static bool beginNativeCheckpoint(RenderDriver *driver, const FrameState &fs);
+    static RenderPassesResult renderNativeCheckpointPasses(RenderDriver *driver, const FrameState &fs,
+                                                          bool allowCancelation);
+    bool mNativeCheckpointActive = false;
+#endif
+
     static std::vector<unsigned> createKJSequenceTable(const unsigned maxSampleId);
 
     static unsigned revertFilmObjectAndResetWorkQueue(RenderDriver *driver, const FrameState &fs);

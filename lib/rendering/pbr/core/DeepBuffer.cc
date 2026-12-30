@@ -186,8 +186,8 @@ DeepBuffer::addSample(pbr::TLState *pbrTls,
     scene_rdl2::math::Vec3f nnormal = normal;
     nnormal.safeNormalize();
 
-    // Don't need to lock in scalar mode
-    auto addSample8x8Func = pbrTls->mFs->mExecutionMode == mcrt_common::ExecutionMode::SCALAR ?
+    // A caller without CPU thread state uses the synchronized path.
+    auto addSample8x8Func = pbrTls && pbrTls->mFs->mExecutionMode == mcrt_common::ExecutionMode::SCALAR ?
         &DeepBuffer::addSample8x8 :
         &DeepBuffer::addSample8x8Safe;
 

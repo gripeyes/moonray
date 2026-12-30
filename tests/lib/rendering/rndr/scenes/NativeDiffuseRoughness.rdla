@@ -1,0 +1,33 @@
+SceneVariables {
+    ["image_width"] = 64, ["image_height"] = 40, ["pixel_samples"] = 4
+}
+PerspectiveCamera("/camera"){["node_xform"] = translate(0,0,6), ["focal"] = 38}
+local sky = EnvLight("/sky"){["intensity"] = 1}
+local lights = LightSet("/lights"){sky}
+local geometry, assignments = {}, {}
+local function card(name, x, roughness, eon)
+    local obj = RdlMeshGeometry("/" .. name){
+        ["vertex_list_0"] = {Vec3(-0.49,-0.75,0),Vec3(0.49,-0.75,0),Vec3(0.49,0.75,0),Vec3(-0.49,0.75,0)},
+        ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4}, ["is_subd"] = false,
+        ["node_xform"] = translate(x,0,0)
+    }
+    local mat = DwaBaseMaterial("/" .. name .. "-mat"){
+        ["albedo"] = Rgb(0.25,0.5,0.75), ["specular"] = 0,
+        ["diffuse_roughness"] = roughness, ["use_eon"] = eon
+    }
+    table.insert(geometry,obj)
+    table.insert(assignments,{obj,"",mat,lights,undef(),undef()})
+end
+card("lambert", -1.05, 0, false)
+card("oren-nayar", 0, 0.6, false)
+card("eon", 1.05, 0.3, true)
+GeometrySet("/geo")(geometry)
+Layer("/layer")(assignments)
+RenderOutput("/roughness"){
+    ["result"] = 7, ["material_aov"] = "RD.roughness", ["channel_format"] = 0,
+    ["file_name"] = "native-diffuse-roughness.exr", ["channel_name"] = "diffuse_roughness"
+}
+RenderOutput("/beauty"){
+    ["result"] = "beauty", ["channel_format"] = 0,
+    ["file_name"] = "native-diffuse-roughness.exr", ["channel_name"] = "beauty"
+}

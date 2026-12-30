@@ -246,6 +246,8 @@ public:
                         unsigned &resumeTileSamples, int &resumeNumConsistentSamples, bool &zeroWeightMask,
                         bool &adaptiveSampling, float adaptiveSampleParam[3]);
 
+    bool resumeUsesNativeSampling() const;
+
     void setLastCheckpointRenderTileSamples(const unsigned samples);
 
     //------------------------------

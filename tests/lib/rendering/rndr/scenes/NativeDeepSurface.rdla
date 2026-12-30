@@ -1,0 +1,23 @@
+SceneVariables {
+    ["image_width"] = 48, ["image_height"] = 48, ["pixel_samples"] = 4,
+    ["deep_format"] = "openexr2.0", ["deep_id_attribute_names"] = {"object_id"}
+}
+PerspectiveCamera("/camera") {["node_xform"] = translate(0,0,5), ["focal"] = 38}
+local lights = LightSet("/lights") {}
+local id = UserData("/id") {["float_key"] = "object_id", ["float_values_0"] = {1.25}}
+local card = RdlMeshGeometry("/card") {
+    ["vertex_list_0"] = {Vec3(-1,-1,0),Vec3(1,-1,0),Vec3(1,1,0),Vec3(-1,1,0)},
+    ["vertices_by_index"] = {0,1,2,3}, ["face_vertex_count"] = {4},
+    ["primitive_attributes"] = {id}, ["is_subd"] = false
+}
+local mat = DwaEmissiveMaterial("/material") {["emission"] = Rgb(0.25,0.5,0.75)}
+GeometrySet("/geo") {card}
+Layer("/layer") {{card, "", mat, lights}}
+RenderOutput("/deep") {
+    ["result"] = "beauty", ["output_type"] = "deep", ["channel_format"] = 0,
+    ["file_name"] = "native-deep-surface.exr"
+}
+RenderOutput("/flat") {
+    ["result"] = "beauty", ["channel_format"] = 0,
+    ["file_name"] = "native-deep-surface-flat.exr"
+}

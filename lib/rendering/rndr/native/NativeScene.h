@@ -82,6 +82,7 @@ public:
     std::set<std::string> mObstacles;
 
     native::Frame mFrame = {};
+    bool mFastPreview = false;
     std::vector<native::Material> mMaterials;
     std::vector<native::ToonData> mToonData;
     std::vector<native::GlitterData> mGlitterData;

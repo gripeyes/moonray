@@ -218,7 +218,18 @@ enum ExtraFeatures : uint
     EXTRA_DEEP_LIGHT_FILTERS = 1u << 23,
     EXTRA_SHADOW_FALLOFF = 1u << 24,
     EXTRA_MESH_LIGHT_VERTEX_DATA = 1u << 25,
-    EXTRA_CAMERA_PROJECTION = 1u << 30
+    EXTRA_CAMERA_PROJECTION = 1u << 30,
+    EXTRA_OUTPUT_SAMPLE_CUTOFF = 1u << 26,
+    EXTRA_OUTPUT_PREVIEW = 1u << 27,
+    EXTRA_OUTPUT_CRYPTOMATTE = 1u << 28,
+    EXTRA_OUTPUT_DIFFUSE_ROUGHNESS = 1u << 29,
+    EXTRA_OUTPUT_HEAT_MAP = EXTRA_OUTPUT_DIFFUSE_ROUGHNESS
+};
+
+enum FastPreviewMode : uint
+{
+    PREVIEW_NORMALS, PREVIEW_SHADING_NORMALS, PREVIEW_FACING_RATIO,
+    PREVIEW_INVERSE_FACING_RATIO, PREVIEW_UVS, PREVIEW_INVALID
 };
 
 enum MaterialFlags
@@ -615,7 +626,13 @@ enum {
 };
 
 // Cryptomatte: ids and how many samples hit them, after the layers of a pixel
-enum { kCryptomatteIds = 8 };
+enum { kCryptomatteIds = 8, kCryptomatteFragmentFloats = 10,
+       kCryptomatteFragmentBufferFloats = 1 + kCryptomatteIds * kCryptomatteFragmentFloats };
+enum CryptomatteFailure { CRYPTO_FRAGMENT_CAPACITY = 1, CRYPTO_STOCHASTIC_PRESENCE, CRYPTO_NONFINITE_ID };
+
+enum { kDeepSurfaceIdLimit = 6, kDeepSurfaceHitFloats = 5,
+       kDeepSurfaceRaster = kDeepSurfaceHitFloats + kDeepSurfaceIdLimit,
+       kDeepSurfaceFloats = kDeepSurfaceRaster + 2 };
 
 struct Layer
 {
@@ -686,14 +703,15 @@ struct Frame
     uint width, height;         // of the rendered region
     uint originX, originY;
     uint frameNumber;
-    uint samplesPerPixel;
+    uint samplesPerPixel; // fixed normalization count of consistent-sampling AOVs
 
     uint filterType;            // 0 box, 1 cubic, 2 quadratic, 3 tabulated
     uint filterCdf, filterBins;
     uint apertureOffset, apertureSides, apertureWidth, apertureHeight;
     float filterWidth;
 
-    uint maxDepth, maxDiffuse, maxGlossy, maxMirror, maxHair;
+    uint maxDepthOrPreviewMode; // FastPreviewMode when EXTRA_OUTPUT_PREVIEW is enabled
+    uint maxDiffuse, maxGlossy, maxMirror, maxHair;
     uint splits;                // paths averaged into one sample
     uint lightSamples;
     float roughnessClamp;
@@ -716,6 +734,9 @@ struct Frame
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
     uint mediumCount, volumeSamples, volumeOverlapMode;
+    uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
+    uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
+    uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;

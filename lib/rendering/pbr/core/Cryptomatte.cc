@@ -145,6 +145,21 @@ void CryptomatteBuffer::addSampleVector(unsigned x, unsigned y, float sampleId, 
                                         unsigned presenceDepth,
                                         bool incrementSamples)
 {
+    addAccumulatedSampleVector(x, y, sampleId, weight, position, normal, beauty, refP, p0, refN, uv,
+                              presenceDepth, 1, incrementSamples);
+}
+
+void CryptomatteBuffer::addAccumulatedSampleVector(unsigned x, unsigned y, float sampleId, float weight,
+                                                  const scene_rdl2::math::Vec3f& position,
+                                                  const scene_rdl2::math::Vec3f& normal,
+                                                  const scene_rdl2::math::Color4& beauty,
+                                                  const scene_rdl2::math::Vec3f refP,
+                                                  const scene_rdl2::math::Vec3f& p0,
+                                                  const scene_rdl2::math::Vec3f refN,
+                                                  const scene_rdl2::math::Vec2f uv,
+                                                  unsigned presenceDepth, unsigned accumulatedSamples,
+                                                  bool incrementSamples)
+{
     // Lock in case multiple threads want to add samples to this pixel
     tbb::mutex::scoped_lock lock(mPixelMutexes[getMutexIdx(x, y)]);
 
@@ -164,14 +179,14 @@ void CryptomatteBuffer::addSampleVector(unsigned x, unsigned y, float sampleId, 
             fragment.mRefP += refP;
             fragment.mRefN += refN;
             fragment.mUV += uv;
-            if (incrementSamples) fragment.mNumSamples++;
+            if (incrementSamples) fragment.mNumSamples += accumulatedSamples;
             return;
         }
     }
 
     // No match, so add a new fragment.
     pixelEntry.mFragments.push_back(Fragment(sampleId, weight, position, p0, normal, beauty,
-                                             refP, refN, uv, presenceDepth));
+                                             refP, refN, uv, presenceDepth, accumulatedSamples));
 }
 
 void CryptomatteBuffer::addBeautySampleVector(unsigned x, unsigned y, 

@@ -317,6 +317,11 @@ RenderDriver::renderPasses(RenderDriver *driver, const FrameState &fs,
     if (driver->mRenderStopAtPassBoundary) {
         return RenderPassesResult::STOP_AT_PASS_BOUNDARY; // render completed at pass boundary
     }
+#if MOONRAY_USE_METAL
+    if (driver->mNativeCheckpointActive) {
+        return renderNativeCheckpointPasses(driver, fs, allowCancelation);
+    }
+#endif
     bool stopAtPassBoundary = false;
 
 #   ifndef FORCE_SINGLE_THREADED_RENDERING

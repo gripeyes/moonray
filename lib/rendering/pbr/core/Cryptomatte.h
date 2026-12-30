@@ -180,6 +180,17 @@ public:
                          unsigned presenceDepth,
                          bool incrementSamples = true);
 
+    void addAccumulatedSampleVector(unsigned x, unsigned y, float id, float weight,
+                                    const scene_rdl2::math::Vec3f& position,
+                                    const scene_rdl2::math::Vec3f& normal,
+                                    const scene_rdl2::math::Color4& beauty,
+                                    const scene_rdl2::math::Vec3f refP,
+                                    const scene_rdl2::math::Vec3f& p0,
+                                    const scene_rdl2::math::Vec3f refN,
+                                    const scene_rdl2::math::Vec2f uv,
+                                    unsigned presenceDepth, unsigned accumulatedSamples,
+                                    bool incrementSamples = true);
+
     // see CryptomatteBuffer.cc::addBeautySampleVector for info on why this function exists only in vector mode
     void addBeautySampleVector(unsigned x, unsigned y, float id, const scene_rdl2::math::Color4& beauty, unsigned depth);
 
