@@ -603,10 +603,9 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
                           uint diffuse, uint specular, const device Light& light, float t, Random rng)
 {
     if (!kLightExtras) return 1.f;
-    // Host emits a preorder tree with direct child counts. Reduce a group
-    // only after its last child, so saturation and subtraction remain local.
-    struct Group { float3 value; uint index, remaining; };
-    Group stack[kFilterDepth];
+    // Preorder links let first-child chains share the same register.
+    // Preserve authored order for subtraction and stochastic cookies.
+    float3 stack[kFilterRegisters];
     uint depth = 0;
     float3 total = 1.f;
     for (uint i = first; frame.filters[i].type != LIGHTFILTER_END; ++i) {
@@ -614,10 +613,7 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
         float3 next;
         if (f.type == LIGHTFILTER_COMBINE) {
             next = f.mode == 2 || f.mode == 3 ? 0.f : 1.f;
-            if (f.children) {
-                stack[depth++] = Group{next, i, f.children};
-                continue;
-            }
+            if (f.children) continue;
         } else {
             // LightFilter.hh pairs each indirect selection with its first-bounce mode.
             if (f.type == LIGHTFILTER_CONSTANT && f.mode) {
@@ -631,20 +627,26 @@ inline float3 filterLight(const device Frame& frame, const device Tile* tiles, u
                 next = filterValue(frame, f, p, s, light, t);
             }
         }
-        while (depth) {
-            thread Group& group = stack[depth - 1];
-            const device LightFilter& parent = frame.filters[group.index];
-            switch (parent.mode) {
-            case 0: group.value *= next; break;
-            case 1: group.value = min(group.value, next); break;
-            case 2: group.value = max(group.value, next); break;
-            case 3: group.value += next; break;
-            default: group.value = group.remaining == parent.children ? next : group.value - next; break;
+        uint node = i;
+        while (frame.filters[node].parent) {
+            const uint flags = frame.filters[node].flags;
+            node = frame.filters[node].parent - 1;
+            const uint mode = frame.filters[node].mode;
+            const bool initial = flags & LIGHTFILTER_FIRST;
+            const float3 prior = initial ? float3(mode == 2 || mode == 3 ? 0.f : 1.f) : stack[--depth];
+            switch (mode) {
+            case 0: next = prior * next; break;
+            case 1: next = min(prior, next); break;
+            case 2: next = max(prior, next); break;
+            case 3: next = prior + next; break;
+            default: if (!initial) next = prior - next; break;
             }
-            if (--group.remaining) break;
-            next = parent.mode == 3 ? min(group.value, 1.f)
-                 : parent.mode == 4 ? max(group.value, 0.f) : group.value;
-            --depth;
+            if (!(flags & LIGHTFILTER_LAST)) {
+                stack[depth++] = next;
+                break;
+            }
+            if (mode == 3) next = min(next, 1.f);
+            if (mode == 4) next = max(next, 0.f);
         }
         if (!depth) total *= next;
     }

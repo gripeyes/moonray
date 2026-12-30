@@ -37,7 +37,7 @@ private:
     // Per scene preparation, share the decoded image across assignments.
     std::map<const pbr::LightFilter*, int> mCookies;
 
-    std::string add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth,
+    std::string add(const pbr::LightFilter* filter, const pbr::Light& light, unsigned depth, unsigned live,
                            std::vector<native::LightFilter>& filters, std::vector<float>& curves);
 };
 
