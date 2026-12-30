@@ -1220,6 +1220,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         fillNativeSurface(surface, frame, tiles, material, hit, direction, path.minRoughness, onlyDiffuse,
                           walks, flags);
 
+        // DwaBase resolveHairParams keeps this control for State::isHifi hits.
+        if ((kExtraFeatures & EXTRA_HAIR_DIFFUSE) && nonMirror) surface.hairScattering.ttSaturation = 1.f;
         if (camera) {
             if (kOutputCryptomatte && frame.deepOffset && path.sample % frame.splits == 0) {
                 recordDeepSurface(frame, layers, hit, direction.z);
