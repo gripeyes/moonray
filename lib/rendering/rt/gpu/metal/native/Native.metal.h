@@ -780,23 +780,28 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         for (uint i = 0; i < lightCount; ++i) {
             const uint which = camera ? i : frame.lightLists[from->firstLight + i];
             const device Light& light = frame.lights[which];
+            // Depth-limited transmission sees termination lights through blockers.
+            // They only participate in the BSDF proposal (PathIntegratorMultiSampler).
+            const bool terminal = light.flags & LIGHT_TERMINATOR;
+            if (terminal && (camera || !(path.flags & PATH_ONLY_LIGHTS) ||
+                             !(path.flags & PATH_TRANSMITTED))) continue;
             if (camera ? !(light.flags & LIGHT_IN_CAMERA)
-                       : !(light.visibility & mask) || (light.flags & LIGHT_SAMPLED_ONLY)) continue;
+                       : !(light.visibility & mask) || (!terminal && (light.flags & LIGHT_SAMPLED_ONLY))) continue;
             if (kLobeLightSets && !camera && (!inLightSet(frame, path.lobeLightSet, which) ||
                                              !inParentLightSets(frame, path, which))) continue;
             // The BSDF proposal can reach a light behind the nearest blocker.
             // Only pre-shadow outputs receive that contribution.
             const bool pre = kLightPaths && frame.unoccludedMask && !camera && path.lightPath;
-            LightSample s = lightAlong(frame, tiles, light, origin, direction, pre ? kInfinity : limit, camera, path.time);
+            LightSample s = lightAlong(frame, tiles, light, origin, direction, (pre || terminal) ? kInfinity : limit, camera, path.time);
             if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
-            float3 shadow = s.distance > limit ? float3(0.f) : float3(1.f);
+            float3 shadow = !terminal && s.distance > limit ? float3(0.f) : float3(1.f);
             float weight = 1.f;
             if (!camera) {
                 if (legacyBounce) {
                     const float arrives = unshadowed(frame, tiles, records, tracer, origin, s, path.tMin,
                                                      path.shadowReceiver, light);
                     if (arrives < 1.f) shadow = mix(shadowScale(light, s.distance), float3(1.f), arrives);
-                } else if (s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) {
+                } else if (!terminal && s.distance > solidUntil && !(light.flags & (LIGHT_PRESENCE_SHADOWS | LIGHT_NO_SHADOW))) {
                     if (!pre) continue;
                     shadow = 0.f;
                 }
@@ -924,6 +929,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const uint which = frame.lightLists[assignment->firstLight + order];
         if (kLobeLightSets && !inParentLightSets(frame, path, which)) continue;
         const device Light& light = frame.lights[which];
+        if (light.flags & LIGHT_TERMINATOR) continue;
         const uint visibility = kLightPaths && camera && frame.visibilityMask ?
             visibilityLayers(frame, surface, path.lightPath, which, light) : 0u;
         if (visibility) addVisibility(frame, layers, visibility, 0.f, 1.f);

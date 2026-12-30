@@ -353,7 +353,8 @@ enum LightFlags
     LIGHT_NO_SHADOW     = 1 << 7,
     LIGHT_SAMPLED_ONLY  = 1 << 8,   // its shadows let light through
     LIGHT_PRESENCE_SHADOWS = 1 << 9,
-    LIGHT_MOVING = 1 << 10
+    LIGHT_MOVING = 1 << 10,
+    LIGHT_TERMINATOR = 1 << 11
 };
 
 struct Light
