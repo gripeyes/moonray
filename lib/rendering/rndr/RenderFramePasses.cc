@@ -46,6 +46,81 @@
 
 #ifdef TBB_MCRT_THREADPOOL
 #include <tbb/task_group.h>
+#include <functional>
+#include <future>
+#include <pthread.h>
+#include <vector>
+
+#if defined(__APPLE__) && defined(TBB_ONEAPI)
+namespace {
+// The host uses its TBB workers to deliver scene updates and stop requests.
+// A bundled render task can occupy a worker for the entire frame. Give these
+// long-lived tasks their own stacks in a host, keeping the driver as one worker.
+// Batch and Arras continue to submit directly to the existing task group.
+class RenderTasks
+{
+public:
+    explicit RenderTasks(bool hosted) : mHosted(hosted) {}
+
+    template <class F> void run(F task)
+    {
+        if (mHosted) mJobs.emplace_back(std::move(task));
+        else mGroup.run(std::move(task));
+    }
+
+    bool wait()
+    {
+        if (mJobs.empty()) {
+            mGroup.wait();
+            return true;
+        }
+        // Finish allocating before passing stable job addresses to pthreads.
+        std::vector<pthread_t> threads(mJobs.size() - 1);
+        std::promise<bool> started;
+        const auto gate = started.get_future().share();
+        for (auto& job : mJobs) job.gate = gate;
+        pthread_attr_t attr;
+        const bool valid = pthread_attr_init(&attr) == 0;
+        const bool ready = valid && pthread_attr_setstacksize(&attr, 8 * 1024 * 1024) == 0;
+        size_t count = 0;
+        while (ready && count < threads.size()) {
+            if (pthread_create(&threads[count], &attr, execute, &mJobs[count])) break;
+            ++count;
+        }
+        if (valid) pthread_attr_destroy(&attr);
+        // No job may enter the pass barrier on a partial launch. Retire
+        // all parked workers and cancel. A constrained host arena cannot
+        // guarantee enough TBB slots for the all-lanes barrier.
+        const bool complete = count == threads.size();
+        started.set_value(complete);
+        if (complete) execute(&mJobs.back());
+        for (size_t i = 0; i < count; ++i) pthread_join(threads[i], nullptr);
+        if (!complete) return false;
+        for (const auto& job : mJobs) if (job.error) std::rethrow_exception(job.error);
+        return true;
+    }
+
+private:
+    struct Job {
+        explicit Job(std::function<void()> f) : work(std::move(f)) {}
+        std::shared_future<bool> gate;
+        std::function<void()> work;
+        std::exception_ptr error;
+    };
+
+    static void* execute(void* arg)
+    {
+        Job& job = *static_cast<Job*>(arg);
+        try { if (job.gate.get()) job.work(); } catch (...) { job.error = std::current_exception(); }
+        return nullptr;
+    }
+
+    bool mHosted;
+    std::vector<Job> mJobs;
+    tbb::task_group mGroup;
+};
+}
+#endif
 #endif // end TBB_MCRT_THREADPOOL
 
 // Opt-in test (normally commented out): after the first renderPasses() it prints to stderr whether
@@ -250,8 +325,14 @@ RenderDriver::renderPasses(RenderDriver *driver, const FrameState &fs,
     //
     // TBB threadpool
     //
+#if defined(__APPLE__) && defined(TBB_ONEAPI)
+    const bool hosted = !driver->mTbbGlobalControl.has_value();
+    RenderTasks taskGroup(hosted);
+    const char* msg = hosted ? "Dedicated hosted MCRT workers" : "TBB MCRT thread pool";
+#else
     tbb::task_group taskGroup;
-    std::string msg = "TBB MCRT thread pool";
+    const char* msg = "TBB MCRT thread pool";
+#endif
     scene_rdl2::logging::Logger::info(msg);
 #   else // moonray MCRT threadpool
     //
@@ -571,7 +652,14 @@ RenderDriver::renderPasses(RenderDriver *driver, const FrameState &fs,
         });
     }
 
+#if defined(TBB_MCRT_THREADPOOL) && defined(__APPLE__) && defined(TBB_ONEAPI)
+    if (!taskGroup.wait()) {
+        scene_rdl2::logging::Logger::error("Unable to start hosted MCRT workers. Canceling pass.");
+        return RenderPassesResult::ERROR_OR_CANCEL;
+    }
+#else
     taskGroup.wait();
+#endif
 
 #ifdef MCRT_THREAD_PLACEMENT_CHECK
     {
