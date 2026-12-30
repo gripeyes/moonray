@@ -174,6 +174,7 @@ enum ExtraFeatures : uint
 {
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_TOON = 1u << 11,
+    EXTRA_USD_MAPPED_IOR = 1u << 13,
     EXTRA_USD_CONSTANT_NORMAL = 1u << 14,
     EXTRA_MAPPED_NORMAL_DIALS = 1u << 15
 };
@@ -298,6 +299,7 @@ struct Material
     uint flags;
     float abbeNumber;           // primary-ray dispersion, zero disables
     float glassIor;             // for refraction
+    Slot usdIor;                // shared index on a mapped USD Preview surface
     Slot walkColor, walkDensity, fiberDirection;
     float fiberRoughness, fiberExtinction;
     float walkAnisotropy;

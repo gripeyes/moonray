@@ -2065,7 +2065,7 @@ NativeScene::addMaterial(const rdl2::Material* object)
     m.anisotropy = off;
     m.presence = on;
     m.metalFilm = m.conductorFilm = m.dielectricFilm = m.layers = -1;
-    m.filmThickness = off;
+    m.filmThickness = m.usdIor = off;
     m.shadingTangent = {{1.f, 0.f, 0.f}, -1};
     m.inputNormalDial = m.coatNormalDial = m.fuzzNormalDial = MaterialReader::constant(1.f);
     const auto mappedNormalDial = [&](const char* name, float dial, uint32_t flag) {
@@ -2119,6 +2119,10 @@ NativeScene::addMaterial(const rdl2::Material* object)
         m.emission = read.color("emissiveColor", sBlack);
         m.ior = m.glassIor = m.coatIor = max(read.get<rdl2::Float>("ior", 1.5f), sEpsilon);
         read.requireUnbound("ior");
+        if (read.binding("ior")) {
+            m.usdIor = read.scalar("ior", 1.5f);
+            if (m.usdIor.texture == -1) m.ior = m.glassIor = m.coatIor = max(m.usdIor.value.x, sEpsilon);
+        }
     } else if (dwaBase || dwaSkin || dwaVelvet || dwaFabric || dwaMetal || dwaEmissive || dwaSolidDielectric || dwaRefractive || dwaToon) {
         // The CPU DwaBase models supply unit conductor and transmission
         // weights for DwaMetal and DwaRefractive, respectively.
@@ -3377,6 +3381,7 @@ NativeScene::extraFeatures() const
 {
     uint32_t extra = mToonData.empty() ? 0u : native::EXTRA_TOON;
     for (const auto& material : mMaterials) {
+        if (!material.backMaterial && material.usdIor.texture != -1) extra |= native::EXTRA_USD_MAPPED_IOR;
         if (material.mappedNormalDials) extra |= native::EXTRA_MAPPED_NORMAL_DIALS;
         if ((material.flags & native::MATERIAL_NORMAL_MAP) && material.normal.texture == -1) {
             extra |= native::EXTRA_USD_CONSTANT_NORMAL;

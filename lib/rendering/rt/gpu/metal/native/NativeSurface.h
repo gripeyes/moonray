@@ -2117,6 +2117,8 @@ inline void adjustColors(const device Frame& frame, thread const Hit& hit, const
     c.diffuseTransmission = saturate(gradeValue(c.diffuseTransmission, amount, h, s, g));
 }
 
+#include "NativeUsdIor.h"
+
 inline void buildSurface(thread Surface& surface, const device Frame& frame,
                          const device Tile* tiles, const device Material& material,
                          thread const GraphContext& ctx, float3 smooth, float side, bool entering, float minRoughness,
@@ -2183,6 +2185,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         }
     }
 
+    const SurfaceIndices indices = usdSurfaceIndices(frame, tiles, material, ctx);
     const float specular = diffuseOnly ? 0.f : (adjust ? adjustedSpecular.x : AMOUNT(specular));
     const float metallic = diffuseOnly ? 0.f : AMOUNT(metallic);
     const float nm = kSurfaceExtras && entering && !diffuseOnly &&
@@ -2348,7 +2351,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     // variances, before applying the path's roughness floor.
     float internal = 0.f;
     if (kCoat && entering && coat > 0.f && (flags & MATERIAL_COAT_DARKEN)) {
-        const float eta = material.coatIor;
+        const float eta = indices.coat;
         internal = max(0.f, 1.f - (1.f - square((eta - 1.f) / (eta + 1.f))) / square(eta));
     }
     bool polished = false;
@@ -2357,17 +2360,17 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         AMOUNT(diffuseRoughness) == 0.f && AMOUNT(translucency) == 0.f &&
         !(flags & MATERIAL_WALK) && !(material.filmTarget == 2 && dielectricFilm)) {
         const float3 n = surface.coatN;
-        polished = shading::supportsPigmentCoat(material.coatIor, dot(n, surface.wo),
+        polished = shading::supportsPigmentCoat(indices.coat, dot(n, surface.wo),
                      max((adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)), minRoughness), length_squared(n - surface.n),
                      length_squared(n - adaptNormal(n, surface.ng, surface.wo)));
     }
     if (polished) {
         // The pigment accounts for both crossings. No ordinary attenuator.
-        if (material.coatIor > 1.f) {
+        if (indices.coat > 1.f) {
             Lobe delta = {};
             delta.kind = LOBE_POLISHED_MIRROR;
             delta.normal = surface.coatN;
-            delta.ratio = 1.f / material.coatIor;
+            delta.ratio = 1.f / indices.coat;
             delta.weight = coat;
             delta.under = 1.f;
             surface.lobes[surface.count++] = delta;
@@ -2375,7 +2378,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
     } else if (kCoat && coat > 0.f) {
         if (entering && (flags & MATERIAL_COAT_ROUGHEN)) {
             const float mu = saturate(dot(smooth, surface.wo));
-            const float t = sqrt(max(square(material.coatIor) - 1.f + square(mu), kMapEpsilon));
+            const float t = sqrt(max(square(indices.coat) - 1.f + square(mu), kMapEpsilon));
             const float width = (adjust ? adjustedRoughness.z : AMOUNT(coatRoughness)) * sqrt(min(.5f * abs(1.f - mu / t), 1.f));
             const float spread = 2.f * square(square(width));
             roughness = mix(roughness, sqrt(sqrt(min(1.f, square(square(roughness)) + spread))), coat);
@@ -2385,7 +2388,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         lobe.kind = LOBE_DIELECTRIC;
         lobe.film = material.filmTarget == 2 ? dielectricFilm : nullptr;
         lobe.filmBlend = dielectricBlend;
-        lobe.ratio = outside ? 1.f / material.coatIor : material.coatIor;
+        lobe.ratio = outside ? 1.f / indices.coat : indices.coat;
         lobe.average = dielectricAverage(1.f / lobe.ratio);
         lobe.flags = flags & MATERIAL_BECKMANN_COAT ? LOBE_BECKMANN : 0;
         if (layered) {
@@ -2396,7 +2399,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
             top.thickness = max(0.f, average(VALUE(coatThickness)));
             top.color = saturate(VALUE(coatColor));
             const bool absorbs = top.thickness > 0.f && any(top.color != 1.f);
-            const bool bends = (flags & MATERIAL_BENDING_COAT) && !thin && material.coatIor != 1.f;
+            const bool bends = (flags & MATERIAL_BENDING_COAT) && !thin && indices.coat != 1.f;
             if (((flags & MATERIAL_BENDING_COAT) && !thin) || absorbs) lobe.average = 0.f;
             if (!absorbs) top.thickness = 0.f;
             const float topCosine = max(0.f, dot(top.normal, surface.wo));
@@ -2478,8 +2481,8 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
         float3 filmUnder = 1.f;
         if (max(specular, transmission) > kLightEpsilon) {
             // From the inside both use the index of refraction, as light is lost otherwise
-            const float reflecting = entering ? 1.f / material.ior : thin ? 1.f / material.glassIor : material.glassIor;
-            const float bending = outside ? 1.f / material.glassIor : material.glassIor;
+            const float reflecting = entering ? 1.f / indices.primary : thin ? 1.f / indices.glass : indices.glass;
+            const float bending = outside ? 1.f / indices.glass : indices.glass;
             const bool ownRoughness = material.flags & MATERIAL_OWN_GLASS_ROUGHNESS;
             for (int i = 0; i < 2; ++i) {
                 const float share = i ? second : 1.f - second;
@@ -2534,7 +2537,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 }
                 if (reflected > kLightEpsilon && transmitted < 1.f) {
                     const bool directional = eon && transmitted == 0.f && !(lobe.flags & LOBE_BECKMANN) &&
-                                             material.ior == material.glassIor;
+                                             indices.primary == indices.glass;
                     if (kSurfaceExtras && lobe.film) {
                         const float spread = saturate(1.f - pow(1.f - glassBlur * glassBlur, 3.f));
                         filmUnder *= filmTransmission(lobe, bent, reflected, spread);
@@ -2578,7 +2581,7 @@ inline void buildSurface(thread Surface& surface, const device Frame& frame,
                 setupToonDiffuse(frame, tiles, ctx, material, smooth, lobe);
             } else if (polished) {
                 lobe.kind = LOBE_PIGMENT;
-                lobe.ratio = material.coatIor;
+                lobe.ratio = indices.coat;
                 lobe.reflected = coat;
                 const float thickness = max(0.f, average(VALUE(coatThickness)));
                 const float3 tint = saturate(VALUE(coatColor));
