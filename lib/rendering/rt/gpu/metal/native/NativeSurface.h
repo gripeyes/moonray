@@ -439,6 +439,7 @@ struct GraphContext {
 
 #include "NativeMapNoise.h"
 #include "NativeNoiseRemap.metal.h"
+#include "NativeNoiseReference.metal.h"
 #include "NativeMapTriplanar.h"
 #include "NativeRampColor.metal.h"
 #include "NativeMaterialXChannel.metal.h"
@@ -616,8 +617,13 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             const float2 cell = fract(uv * float2(op.thresholdMin, op.thresholdMax) * .5f);
             value *= results[(cell.x < .5f) == (cell.y < .5f) ? op.colorA : op.colorB];
         } else if (kMapNoise && op.operation == MAP_NOISE) {
-            value *= (kExtraFeatures & EXTRA_NOISE_REMAP) && op.upperInput >= 0
-                    ? evaluateRemappedNoise(frame, op, ctx, results) : evaluateMapNoise(frame, op, ctx, results);
+            if ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && op.lowerInput == NOISE_REFERENCE &&
+                noiseReferenceMissing(results[op.amountInput])) {
+                value *= noiseReferenceFallback(frame, op);
+            } else {
+                value *= (kExtraFeatures & EXTRA_NOISE_REMAP) && op.upperInput >= 0
+                        ? evaluateRemappedNoise(frame, op, ctx, results) : evaluateMapNoise(frame, op, ctx, results);
+            }
         } else if (kMapRamp && op.operation == MAP_RAMP) {
             float3 color = evaluateMapRamp(frame, op, ctx, results);
             if ((kExtraFeatures & EXTRA_RAMP_COLOR) && op.upperInput)

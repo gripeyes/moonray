@@ -93,7 +93,9 @@ inline float3 noisePosition(const device float* settings, const device float* ta
 {
     float3 p = ctx.position;
     if (op.lowerInput == NOISE_TEXTURE) p = float3(ctx.st, 0.f);
-    if (op.lowerInput == NOISE_INPUT) p = results[op.amountInput];
+    if (op.lowerInput == NOISE_INPUT ||
+        ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && op.lowerInput == NOISE_REFERENCE))
+        p = results[op.amountInput];
     p *= settings[NOISE_FREQUENCY];
     p = p.x * noiseTableVector(settings + NOISE_BASIS_X) +
         p.y * noiseTableVector(settings + NOISE_BASIS_Y) +

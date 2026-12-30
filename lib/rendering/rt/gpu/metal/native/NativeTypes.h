@@ -95,7 +95,7 @@ enum MapRampPoint
 };
 
 // NoiseMap_v2 coordinates and parameters in Frame::curves.
-enum MapNoiseSpace { NOISE_RENDER = 0, NOISE_TEXTURE = 6, NOISE_INPUT = 7 };
+enum MapNoiseSpace { NOISE_RENDER = 0, NOISE_REFERENCE = 5, NOISE_TEXTURE = 6, NOISE_INPUT = 7 };
 enum MapNoiseParameter
 {
     NOISE_BASIS_X = 0, NOISE_BASIS_Y = 3, NOISE_BASIS_Z = 6, NOISE_TRANSLATE = 9,
@@ -179,7 +179,8 @@ enum ExtraFeatures : uint
     EXTRA_VDB_FILTER = 1u << 1,
     EXTRA_RAMP_COLOR = 1u << 16,
     EXTRA_NOISE_REMAP = 1u << 17,
-    EXTRA_MX_CHANNEL = 1u << 18
+    EXTRA_MX_CHANNEL = 1u << 18,
+    EXTRA_NOISE_REFERENCE = 1u << 19
 };
 
 enum MaterialFlags

@@ -267,7 +267,7 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
     case MAP_NOISE:
-        if (op.lowerInput == NOISE_INPUT) visit(op.amountInput);
+        if (op.lowerInput == NOISE_INPUT || op.lowerInput == NOISE_REFERENCE) visit(op.amountInput);
         if (op.upperInput >= 0) {
             visit(op.upperInput);
             optional(op.noiseEdgesInput);
@@ -671,7 +671,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 }
             } else if (reference) {
                 op.lowerInput = RAMP_EXPLICIT;
-                op.amountInput = addRampReferencePosition(program);
+                op.amountInput = addMapReferencePosition(program, sBlack);
                 if (op.amountInput < 0) return -1;
             } else if (space == RAMP_EXPLICIT) {
                 const auto* coords = read.binding("input_texture_coordinates");
@@ -694,7 +694,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 refuse(std::string("NoiseMap_v2 with ") + what);
                 return -1;
             };
-            if (space != native::NOISE_RENDER && space != native::NOISE_TEXTURE && space != native::NOISE_INPUT) {
+            const bool reference = space == native::NOISE_REFERENCE &&
+                                   nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_REFERENCE");
+            if (!reference && space != native::NOISE_RENDER && space != native::NOISE_TEXTURE &&
+                space != native::NOISE_INPUT) {
                 return unsupported("unsupported coordinates");
             }
             if (read.get<rdl2::Int>("noise_type", 0) || read.get<rdl2::Bool>("use_4D_noise", false)) {
@@ -740,7 +743,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             op.thresholdMax = edges.y;
             if (smooth) op.flags |= native::MAP_NOISE_SMOOTH;
             if (read.get<rdl2::Bool>("invert", false)) op.flags |= native::MAP_NOISE_INVERT;
-            if (space == native::NOISE_INPUT) {
+            if (reference) {
+                op.amountInput = addMapReferencePosition(program, Color(pos_inf));
+                if (op.amountInput < 0) return -1;
+            } else if (space == native::NOISE_INPUT) {
                 const auto* coords = read.binding("input_texture_coordinates");
                 const auto v = read.get<rdl2::Vec3f>("input_texture_coordinates", Vec3f(0.f));
                 op.amountInput = addMapInstruction(coords, coords ? sWhite : Color(v.x, v.y, v.z), depth + 1, program);
@@ -787,6 +793,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
                 appendNoiseTable(mCurves, noise::Perlin(seed + 2, native::kNoiseTableSize));
                 appendNoiseTable(mCurves, noise::Perlin(seed + 3, native::kNoiseTableSize));
             }
+            if (reference) appendNoiseReferenceFallback(map);
         } else if (type == "BlendMap") {
             MaterialReader read(*this, map);
             op.lowerInput = op.upperInput = -1;
@@ -1034,7 +1041,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
     return appendMapInstruction(program, op);
 }
 
-#include "NativeRampReference.inl"
+#include "NativeMapReference.inl"
 #include "NativeNoiseRemap.inl"
 #include "NativeMaterialXChannel.inl"
 
@@ -3382,8 +3389,10 @@ NativeScene::extraFeatures() const
     for (const auto& op : mMapInstructions) {
         if (op.operation == native::MAP_RAMP && op.upperInput != ispc::COLOR_RAMP_CONTROL_SPACE_RGB)
             extra |= native::EXTRA_RAMP_COLOR;
-        if (op.operation == native::MAP_NOISE && op.upperInput >= 0)
-            extra |= native::EXTRA_NOISE_REMAP;
+        if (op.operation == native::MAP_NOISE) {
+            if (op.upperInput >= 0) extra |= native::EXTRA_NOISE_REMAP;
+            if (op.lowerInput == native::NOISE_REFERENCE) extra |= native::EXTRA_NOISE_REFERENCE;
+        }
         if (isMaterialXChannelOperation(op.operation)) extra |= native::EXTRA_MX_CHANNEL;
     }
     return extra;
