@@ -1007,8 +1007,11 @@ inline float3 irisTint(const device Frame& frame, thread const Iridescence& iris
     return mix(float3(1.f), color, iris.amount * saturate(mix(iris.grazing, iris.normal, c)));
 }
 
+#include "NativeHairScatteringData.metal.h"
+
 struct Surface
 {
+    HairScattering hairScattering;
     Iridescence iris;
     float3 position, ng, n, wo;
     float3 coatN, fuzzN;    // may have maps of their own
@@ -1244,7 +1247,7 @@ inline float3 evalBare(const device Frame& frame, thread const Surface& surface,
                        float3 wo, float3 wi, thread float& pdf, bool inner = false)
 {
     pdf = 0.f;
-    if (lobe.spherical()) return lobe.diffuse() ? evalHairDiffuse(lobe, wo, wi, pdf) : evalHairReflection(lobe, wo, wi, pdf);
+    if (lobe.spherical()) return lobe.diffuse() ? evalHairDiffuse(lobe, wo, wi, pdf) : evalHairReflection(lobe, surface.hairScattering, wo, wi, pdf);
     if (kPigment && lobe.kind == LOBE_POLISHED_MIRROR) return 0.f;
     if (kGlass && lobe.kind == LOBE_CLEAR) return 0.f;
     if (kGlass && lobe.kind == LOBE_GLASS) return evalGlass(frame, lobe, wo, wi, pdf);
@@ -1523,7 +1526,7 @@ inline float3 evalLobe(const device Frame& frame, thread const Surface& surface,
 
 inline float3 sampleBare(thread const Lobe& lobe, float3 wo, float2 u)
 {
-    if (lobe.spherical()) return lobe.diffuse() ? sampleHairDiffuse(lobe.normal, wo, u) : sampleHairReflection(lobe, wo, u);
+    if (lobe.spherical()) return sampleHairDiffuse(lobe.normal, wo, u);
     const float3 n = lobe.normal;
     const Basis basis = basisAround(n);
     if (structured(lobe)) {
@@ -1719,6 +1722,11 @@ inline float3 sampleLobe(const device Frame& frame, thread const Surface& surfac
                          thread bool& trapped, thread float3& f, thread float& pdf)
 {
     trapped = false;
+    if (lobe.spherical() && !lobe.diffuse()) {
+        // The CPU hair sampler retains its outgoing-only absorption and lobe-selection weights.
+        trapped = true;
+        return sampleHairReflection(lobe, surface.hairScattering, surface.wo, u, f, pdf);
+    }
     if (kLayered && lobe.kind == LOBE_LAYERS) {
         const Basis basis = basisAround(lobe.normal);
         const shading::LtVec d = shading::ltSample(surface.layers, layerLocal(basis, surface.wo), u.x, u.y);

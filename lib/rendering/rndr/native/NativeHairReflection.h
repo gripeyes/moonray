@@ -6,15 +6,11 @@
 inline bool prepareHairReflection(const MaterialReader& read, native::Material& material,
                                   const rdl2::SceneVariables& variables)
 {
-    // This candidate evaluates only the authored primary reflection. Keep
-    // refusing every combination that needs the other scattering lobes.
     const int fresnel = read.get<rdl2::Int>("fresnel_type", 1);
     const float ior = read.get<rdl2::Float>("refractive_index", 1.45f);
-    if (!read.get<rdl2::Bool>("show_primary_specular", true) ||
-        read.get<rdl2::Bool>("show_secondary_specular", true) ||
-        read.get<rdl2::Bool>("show_transmission", true) ||
-        read.get<rdl2::Bool>("show_multiple_scattering", true) ||
-        read.get<rdl2::Bool>("show_hair_glint", false) ||
+    // Glints, the individual-lobe sampler, and layered Fresnel still need
+    // their own CPU implementations and comparisons.
+    if (read.get<rdl2::Bool>("show_hair_glint", false) ||
         !read.get<rdl2::Bool>("use_optimized_sampling", true) ||
         variables.get(rdl2::SceneVariables::sDisableOptimizedHairSampling) ||
         fresnel < 0 || fresnel > 1 || !(ior > 1.f)) {
@@ -29,5 +25,28 @@ inline bool prepareHairReflection(const MaterialReader& read, native::Material& 
     material.hairTint = read.color("primary_specular_tint", sWhite);
     material.hairIor = ior;
     material.hairFresnel = fresnel;
+    auto& scattering = material.hairScattering;
+    if (read.get<rdl2::Bool>("show_primary_specular", true)) scattering.flags |= native::HAIR_SCATTER_R;
+    if (read.get<rdl2::Bool>("show_multiple_scattering", true)) scattering.flags |= native::HAIR_SCATTER_TRRT;
+    if (read.get<rdl2::Bool>("show_secondary_specular", true)) {
+        scattering.flags |= native::HAIR_SCATTER_TRT;
+        scattering.secondaryTint = read.color("secondary_specular_tint", sWhite);
+        scattering.secondaryShift = read.scalar("secondary_specular_offset", -4.5f);
+        if (read.get<rdl2::Bool>("use_independent_secondary_specular_roughness", false)) {
+            scattering.flags |= native::HAIR_INDEPENDENT_TRT;
+            scattering.secondaryRoughness = read.scalar("independent_secondary_specular_roughness", .4f);
+        }
+    }
+    scattering.transmissionAzimuthalRoughness = read.scalar("transmission_azimuthal_roughness", 1.f);
+    if (read.get<rdl2::Bool>("show_transmission", true)) {
+        scattering.flags |= native::HAIR_SCATTER_TT;
+        scattering.transmissionTint = read.color("transmission_tint", sWhite);
+        scattering.transmissionShift = read.scalar("transmission_offset", -1.5f);
+        scattering.transmissionSaturation = read.scalar("direct_transmission_saturation", 1.f);
+        if (read.get<rdl2::Bool>("use_independent_transmission_roughness", false)) {
+            scattering.flags |= native::HAIR_INDEPENDENT_TT;
+            scattering.transmissionRoughness = read.scalar("independent_transmission_roughness", .1f);
+        }
+    }
     return true;
 }
