@@ -919,6 +919,7 @@ inline void finish(const device Frame& frame, const device Path& path, device Pi
 
 #include "NativeWalk.h"
 #include "NativeOutputCryptomatte.metal.h"
+#include "NativeOutputDeep.metal.h"
 
 namespace moonray {
 namespace native {
@@ -993,7 +994,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             path.radiance = found ? fastPreviewColor(frame, hit, direction) : float3(0.f);
             return false;
         }
-        if (kOutputCryptomatte && camera && found && path.sample % frame.splits == 0) {
+        if (kOutputCryptomatte && frame.cryptomatteSettings && camera && found && path.sample % frame.splits == 0) {
             addCryptomatteFragments(frame, tiles, records, tracer, mask, path, farthest, hit, bump, layers);
         }
         // Cutouts are there or not, by chance. Most lights take them for solid.
@@ -1090,11 +1091,16 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                           walks, flags);
 
         if (camera) {
+            if (kOutputCryptomatte && frame.deepOffset && path.sample % frame.splits == 0) {
+                recordDeepSurface(frame, layers, hit, direction.z);
+            }
             path.flags |= PATH_ALPHA;
             if (kOutputs && path.sample % frame.splits == 0) {
                 addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits,
                             mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
-                if (!kOutputCryptomatte && frame.cryptomatteAttribute >= 0) addToCryptomatte(frame, layers, hit);
+                if ((!kOutputCryptomatte || !frame.cryptomatteSettings) && frame.cryptomatteAttribute >= 0) {
+                    addToCryptomatte(frame, layers, hit);
+                }
             }
         }
         // DwaBase disperses only the first interface. Condition both MIS
@@ -1403,6 +1409,7 @@ kernel void nativeClear(const device moonray::native::Frame& frame [[buffer(0)]]
     if (frame.cryptomatteAttribute >= 0) {
         for (uint i = frame.cryptomatteOffset; i < frame.layerFloats; ++i) values[i] = 0.f;
     }
+    if (kOutputCryptomatte && frame.deepOffset) values[frame.deepOffset - 1] = -1.f;
 }
 
 kernel void nativeBegin(const device moonray::native::Frame& frame [[buffer(0)]],

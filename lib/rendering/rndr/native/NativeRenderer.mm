@@ -4,6 +4,7 @@
 #include "NativeRenderer.h"
 #include "NativeOutputSampleMap.h"
 #include "NativeOutputCryptomatte.h"
+#include "NativeOutputDeep.h"
 #include "NativeScene.h"
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
@@ -958,6 +959,8 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     }
     const pbr::AovSchema& schema = *fs.mAovSchema;
     const bool layers = !schema.empty();
+    pbr::DeepBuffer* deep = frame.deepOffset ? film.getDeepBuffer() : nullptr;
+    if (deep && samples != 1) return m.fail("one camera sample per deep record is required");
     pbr::CryptomatteBuffer* cryptomatte = frame.cryptomatteAttribute >= 0 ? film.getCryptomatteBuffer() : nullptr;
     tbb::parallel_for(tbb::blocked_range<size_t>(0, pixels.size(), 1024), [&](const tbb::blocked_range<size_t>& range) {
         std::vector<float> aovs(schema.numChannels());
@@ -980,6 +983,7 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
                                                  Vec2f(0.f), 0, true);
                 }
             }
+            if (deep) mergeNativeDeep(*deep, frame, p, own, pixels[i].x, pixels[i].y);
             if (!layers) continue;
             if (fastPreview) {
                 schema.initFloatArray(aovs.data());

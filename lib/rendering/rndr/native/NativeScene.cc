@@ -5,6 +5,7 @@
 #include "NativeOutputSampleMap.h"
 #include "NativeOutputPreview.h"
 #include "NativeOutputCryptomatte.h"
+#include "NativeOutputDeep.h"
 #include "NativeFilters.h"
 
 #include <moonray/common/noise/Perlin.h>
@@ -3030,7 +3031,11 @@ NativeScene::addLayers(const FrameState& fs)
     }
     mFrame.layerCount = mLayers.size();
     if (!expressions.empty()) addLightPaths(fs, expressions);
-    if (fs.mRequiresDeepBuffer) refuse("deep images");
+    mFrame.deepOffset = 0;
+    if (fs.mRequiresDeepBuffer) {
+        if (const char* reason = unsupportedNativeDeep(fs, mFrame)) refuse(reason);
+        refuse("deep images");
+    }
     mFrame.cryptomatteAttribute = -1;
     mFrame.cryptomatteSettings = 0;
     if (fs.mRequiresCryptomatteBuffer) {
@@ -3068,6 +3073,9 @@ NativeScene::addLayers(const FrameState& fs)
     // Finalize shader attribute offsets after AOV and matte destinations.
     // Separate missing values from explicit zero and retain bound defaults.
     if (mFrame.cryptomatteAttribute >= 0) ++attributeFloats;
+    if (fs.mRequiresDeepBuffer) {
+        setupNativeDeep(fs, mFrame, mLayers, mAttributeKeys, mAttributeMissing, attributeFloats);
+    }
     std::map<int, uint32_t> offsets;
     for (auto& op : mMapInstructions) {
         if (op.operation != native::MAP_PRIMVAR) continue;
@@ -3359,7 +3367,7 @@ uint32_t
 NativeScene::extraFeatures() const
 {
     uint32_t extra = mFastPreview ? native::EXTRA_OUTPUT_PREVIEW : 0u;
-    if (mFrame.cryptomatteSettings) extra |= native::EXTRA_OUTPUT_CRYPTOMATTE;
+    if (mFrame.cryptomatteSettings || mFrame.deepOffset) extra |= native::EXTRA_OUTPUT_CRYPTOMATTE;
     for (const auto& filter : mFilters)
         if (filter.type == native::LIGHTFILTER_VDB) extra |= native::EXTRA_VDB_FILTER;
     for (const auto& layer : mLayers) {

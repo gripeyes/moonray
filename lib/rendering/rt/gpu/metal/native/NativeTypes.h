@@ -550,6 +550,9 @@ enum { kCryptomatteIds = 8, kCryptomatteFragmentFloats = 10,
        kCryptomatteFragmentBufferFloats = 1 + kCryptomatteIds * kCryptomatteFragmentFloats };
 enum CryptomatteFailure { CRYPTO_FRAGMENT_CAPACITY = 1, CRYPTO_STOCHASTIC_PRESENCE, CRYPTO_NONFINITE_ID };
 
+enum { kDeepSurfaceIdLimit = 6, kDeepSurfaceHitFloats = 5,
+       kDeepSurfaceFloats = kDeepSurfaceHitFloats + kDeepSurfaceIdLimit };
+
 struct Layer
 {
     uint source, filter;
@@ -622,6 +625,7 @@ struct Frame
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
     uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
+    uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
 
     // Tables, as GPU addresses
     NATIVE_PTR(Mesh) meshes;
