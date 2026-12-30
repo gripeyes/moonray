@@ -440,6 +440,7 @@ struct GraphContext {
 #include "NativeMapNoise.h"
 #include "NativeNoiseRemap.metal.h"
 #include "NativeNoiseReference.metal.h"
+#include "NativeNoiseTransform.metal.h"
 #include "NativeMapTriplanar.h"
 #include "NativeRampColor.metal.h"
 #include "NativeMaterialXChannel.metal.h"
@@ -618,9 +619,11 @@ inline float3 evaluateMap(const device Frame& frame, const device Tile* tiles,
             const float2 uv = op.amountInput < 0 ? ctx.st : results[op.amountInput].xy;
             const float2 cell = fract(uv * float2(op.thresholdMin, op.thresholdMax) * .5f);
             value *= results[(cell.x < .5f) == (cell.y < .5f) ? op.colorA : op.colorB];
+        } else if (kMapNoise && (kExtraFeatures & EXTRA_NOISE_DOMAIN) && op.operation == MAP_NOISE_TRANSFORM) {
+            value *= evaluateNoiseTransform(op, ctx, results);
         } else if (kMapNoise && op.operation == MAP_NOISE) {
-            if ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && op.lowerInput == NOISE_REFERENCE &&
-                noiseReferenceMissing(results[op.amountInput])) {
+            const bool reference = op.lowerInput == NOISE_REFERENCE || op.lowerInput == NOISE_TRANSFORMED_REFERENCE;
+            if ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && reference && noiseReferenceMissing(results[op.amountInput])) {
                 value *= noiseReferenceFallback(frame, op);
             } else {
                 value *= (kExtraFeatures & EXTRA_NOISE_REMAP) && op.upperInput >= 0

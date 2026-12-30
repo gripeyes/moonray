@@ -99,11 +99,16 @@ inline float3 noisePosition(const device float* settings, const device float* ta
         ((kExtraFeatures & EXTRA_NOISE_REFERENCE) && op.lowerInput == NOISE_REFERENCE))
         p = results[op.amountInput];
     const float2 domain = noiseDomainControls(settings, op, results);
-    p *= domain.x;
-    p = p.x * noiseTableVector(settings + NOISE_BASIS_X) +
-        p.y * noiseTableVector(settings + NOISE_BASIS_Y) +
-        p.z * noiseTableVector(settings + NOISE_BASIS_Z) +
-        noiseTableVector(settings + NOISE_TRANSLATE);
+    if ((kExtraFeatures & EXTRA_NOISE_DOMAIN) &&
+        (op.lowerInput == NOISE_TRANSFORMED || op.lowerInput == NOISE_TRANSFORMED_REFERENCE)) {
+        p = results[op.amountInput];
+    } else {
+        p *= domain.x;
+        p = p.x * noiseTableVector(settings + NOISE_BASIS_X) +
+            p.y * noiseTableVector(settings + NOISE_BASIS_Y) +
+            p.z * noiseTableVector(settings + NOISE_BASIS_Z) +
+            noiseTableVector(settings + NOISE_TRANSLATE);
+    }
     if (domain.y != 0.f) p += noiseLattice(table, p) * domain.y;
 
     return p;

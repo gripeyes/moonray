@@ -268,8 +268,15 @@ void mapOperands(native::MapInstruction& op, Visit visit)
     case MAP_PRIMVAR:
     case MAP_PROJECTED_IMAGE:
     case MAP_RAMP: optional(op.amountInput); return;
+    case MAP_NOISE_TRANSFORM:
+        optional(op.amountInput);
+        optional(op.noiseTransformDomainInput);
+        visit(op.noiseScaleInput);
+        break;
     case MAP_NOISE:
-        if (op.lowerInput == NOISE_INPUT || op.lowerInput == NOISE_REFERENCE) visit(op.amountInput);
+        if (op.lowerInput == NOISE_INPUT || op.lowerInput == NOISE_REFERENCE ||
+            op.lowerInput == NOISE_TRANSFORMED || op.lowerInput == NOISE_TRANSFORMED_REFERENCE)
+            visit(op.amountInput);
         if (op.upperInput >= 0) {
             visit(op.upperInput);
             optional(op.noiseEdgesInput);
@@ -712,8 +719,10 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             const bool trial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_REMAP");
             const bool domainTrial = nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_DOMAIN");
             const bool domain = domainTrial && (read.binding("frequency_multiplier") || read.binding("distortion"));
-            for (const char* name : {"translation", "rotation", "scale"}) {
-                if (read.binding(name)) return unsupported(name);
+            const bool transformed = read.binding("translation") || read.binding("rotation") || read.binding("scale");
+            if (transformed && !nativeMapTrial("MOONRAY_NATIVE_TRIAL_NOISE_TRANSFORM")) {
+                for (const char* name : {"translation", "rotation", "scale"})
+                    if (read.binding(name)) return unsupported(name);
             }
             if (!domainTrial && read.binding("frequency_multiplier")) return unsupported("frequency_multiplier");
             if (read.binding("max_level")) return unsupported("max_level");
@@ -778,6 +787,8 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
             }
             if (domain && !addNoiseDomain(read, depth + 1, program, op)) return -1;
             if (fractal && !addNoiseFractal(read, depth + 1, program, op)) return -1;
+            if (transformed && !addNoiseTransform(read, depth + 1, program, op, transformOrder, rotationOrder))
+                return -1;
             if (program.size() == native::kMapInstructions) {
                 return unsupported("a map graph above the native limit");
             }
@@ -1065,6 +1076,7 @@ NativeScene::addMapInstruction(const rdl2::SceneObject* map, const Color& value,
 #include "NativeNoiseRemap.inl"
 #include "NativeNoiseDomain.inl"
 #include "NativeNoiseFractal.inl"
+#include "NativeNoiseTransform.inl"
 #include "NativeMaterialXChannel.inl"
 #include "NativeInstanceMap.inl"
 #include "NativeChannelMaps.inl"
@@ -2446,7 +2458,8 @@ NativeScene::addMaterial(const rdl2::Material* object)
                             for (size_t i = size_t(-2 - slot.texture); i < mMapInstructions.size(); ++i) {
                                 const auto& op = mMapInstructions[i];
                                 if (op.operation == native::MAP_PRIMVAR) surfaceState = true;
-                                if (op.operation == native::MAP_NOISE) position |= op.lowerInput == native::NOISE_RENDER;
+                                if (op.operation == native::MAP_NOISE || op.operation == native::MAP_NOISE_TRANSFORM)
+                                    position |= op.lowerInput == native::NOISE_RENDER;
                                 if (op.operation == native::MAP_RAMP) {
                                     position |= op.colorA != native::RAMP_INPUT && op.lowerInput == native::RAMP_RENDER;
                                 }
@@ -3416,10 +3429,12 @@ NativeScene::extraFeatures() const
             extra |= native::EXTRA_RAMP_COLOR;
         if (op.operation == native::MAP_NOISE) {
             if (op.upperInput >= 0) extra |= native::EXTRA_NOISE_REMAP;
-            if (op.lowerInput == native::NOISE_REFERENCE) extra |= native::EXTRA_NOISE_REFERENCE;
+            if (op.lowerInput == native::NOISE_REFERENCE || op.lowerInput == native::NOISE_TRANSFORMED_REFERENCE)
+                extra |= native::EXTRA_NOISE_REFERENCE;
             if ((op.flags & native::MAP_NOISE_DOMAIN) ||
                 (op.upperInput >= 0 && op.noiseFractalInput >= 0)) extra |= native::EXTRA_NOISE_DOMAIN;
         }
+        if (op.operation == native::MAP_NOISE_TRANSFORM) extra |= native::EXTRA_NOISE_DOMAIN;
         if (isMaterialXChannelOperation(op.operation) || op.operation == native::MAP_INSTANCE_OBJECT ||
             op.operation == native::MAP_CHANNEL_COLOR || op.operation == native::MAP_MONO_COLOR)
             extra |= native::EXTRA_MX_CHANNEL;

@@ -132,6 +132,8 @@ private:
     void appendNoiseReferenceFallback(const scene_rdl2::rdl2::SceneObject* map);
     bool addNoiseDomain(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
                         native::MapInstruction& op);
+    bool addNoiseTransform(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
+                           native::MapInstruction& op, int transformOrder, int rotationOrder);
     bool addNoiseFractal(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,
                          native::MapInstruction& op);
     bool addNoiseRemap(const MaterialReader& read, unsigned depth, std::vector<native::MapInstruction>& program,

@@ -73,7 +73,7 @@ enum MapOperation : uint
     MAP_TRIPLANAR,
     MAP_MX_REMAP, MAP_MX_IFEQUAL, MAP_MX_IFGREATER, MAP_MX_IFGREATEREQ, MAP_MULTI_CHANNEL,
     MAP_MX_COMBINE3 = 101, MAP_MX_EXTRACT, MAP_MX_RGB_TO_HSV, MAP_INSTANCE_OBJECT,
-    MAP_CHANNEL_COLOR, MAP_MONO_COLOR
+    MAP_CHANNEL_COLOR, MAP_MONO_COLOR, MAP_NOISE_TRANSFORM
 };
 
 // RampMap types and interpolation modes follow RampControl.isph.
@@ -99,7 +99,10 @@ enum MapRampPoint
 };
 
 // NoiseMap_v2 coordinates and parameters in Frame::curves.
-enum MapNoiseSpace { NOISE_RENDER = 0, NOISE_REFERENCE = 5, NOISE_TEXTURE = 6, NOISE_INPUT = 7 };
+enum MapNoiseSpace {
+    NOISE_RENDER = 0, NOISE_REFERENCE = 5, NOISE_TEXTURE = 6, NOISE_INPUT = 7,
+    NOISE_TRANSFORMED, NOISE_TRANSFORMED_REFERENCE
+};
 enum MapNoiseParameter
 {
     NOISE_BASIS_X = 0, NOISE_BASIS_Y = 3, NOISE_BASIS_Z = 6, NOISE_TRANSLATE = 9,
@@ -117,10 +120,12 @@ struct MapInstruction
         float amount;
         int gammaInput; // MAP_MX_REMAP
         int noiseFractalInput; // MAP_NOISE with a remap packet
+        int noiseScaleInput; // MAP_NOISE_TRANSFORM
     };
     union {
         float thresholdMin;
         int noiseEdgesInput; // MAP_NOISE with a remap packet
+        int noiseTransformDomainInput; // MAP_NOISE_TRANSFORM
     };
     union {
         float thresholdMax;
