@@ -476,6 +476,7 @@ enum LayerSource
     LAYER_NG, LAYER_N, LAYER_ST, LAYER_DEPTH, LAYER_DPDS, LAYER_DPDT, LAYER_MOTION, LAYER_ATTRIBUTE, LAYER_ALBEDO,
     LAYER_LOBE_COLOR, LAYER_LOBE_NORMAL, LAYER_LOBE_ROUGHNESS, LAYER_LOBE_MATTE,
     LAYER_EMISSION, LAYER_SS_COLOR, LAYER_SS_NORMAL, LAYER_SS_RADIUS, LAYER_SS_MATTE,
+    LAYER_DSDX, LAYER_DSDY, LAYER_DTDX, LAYER_DTDY, LAYER_WIRE,
     LAYER_ZERO,
     LAYER_VISIBILITY,
     LAYER_LIGHT_PATH            // the bit of its light path expression is in attribute
@@ -530,6 +531,8 @@ struct Frame
     float projectionDelta[12];
     float projection[12]; // screen x, y and homogeneous denominator
     uint motionOutput, geometryMotion, lightMotion, analytic;
+    uint wire;
+    float primaryDifferential, differentialScale;
     float textureScale, primaryTextureScale;
     float cameraToWorld[12];    // render to world, 3 rows of 4
 

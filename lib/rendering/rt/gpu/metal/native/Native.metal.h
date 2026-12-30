@@ -201,6 +201,7 @@ inline bool describeAnalytic(const device Frame& frame, thread const Found& foun
     float3 ds = 0.f, dt = 0.f;
     hit = {};
     hit.mesh = leaf;
+    hit.edgeDistance2 = kInfinity;
     if (record.mSurface == SURFACE_POINTS) {
         hit.ng = normalize(p);
         hit.st = 1.f;
@@ -291,6 +292,26 @@ inline void describe(const device Frame& frame, thread const Found& found, const
     const float2 sa = st[0], sb = st[1] - sa, sc = st[2] - sa;
 
     hit.position = a + uv.x * ab + uv.y * ac;
+    hit.edgeDistance2 = kInfinity;
+    if (frame.wire) {
+        // GPU quads are [0,1,3], [1,2,3]. Omit the triangulation diagonal.
+        const uint count = record.mQuad ? 4u : 3u;
+        const device auto* poly = record.mMeshIndices + (record.mQuad ? first - first % 6u : first);
+        float3 relative[4];
+        for (uint j = 0; j < count; ++j) {
+            const uint corner = record.mQuad && j == 2 ? 4 : j == 3 ? 2 : j;
+            relative[j] = meshVertex(record, poly[corner], time) - hit.position;
+        }
+        for (int level = int(found.instance_count) - 2; level >= 0; --level) {
+            const auto instance = instanceAt(frame, found.user_instance_id[level], time);
+            for (uint j = 0; j < count; ++j) relative[j] = transformVector(instance, relative[j]);
+        }
+        for (uint j = 0; j < count; ++j) {
+            const float3 edge = relative[(j + 1) % count] - relative[j];
+            if (length_squared(edge) > 0.f)
+                hit.edgeDistance2 = min(hit.edgeDistance2, length_squared(cross(edge, relative[j])) / length_squared(edge));
+        }
+    }
     hit.motion = 0.f;
     if (frame.motionOutput && frame.geometryMotion) {
         float3 delta = 0.f;
@@ -680,11 +701,55 @@ inline float2 screenPoint(const device Frame& frame, float3 p, float t)
 
 inline float3 subsurfaceColor(const device Material& material, thread const Scatter& scatter);
 
+// RayDifferential::scaleDifferentials and transfer, followed by
+// Intersection's projected two-by-two solve. Camera rays share a lens sample.
+inline float2 primaryUV(const device Frame& frame, thread const Hit& hit, float time, bool vertical)
+{
+    float3 step = vertical ? float3(frame.up) : float3(frame.right);
+    if (frame.animatedProjection)
+        step = mix(step, vertical ? float3(frame.closeUp) : float3(frame.closeRight), time);
+    float3 forward = -float3(frame.viewZ);
+    if (frame.cameraFlags) {
+        step = cameraRender(frame, cameraRotate(frame, cameraLocal(frame, step), time));
+        forward = cameraRender(frame, cameraRotate(frame, float3(0,0,-1), time));
+    }
+    const float3 d = -hit.wo;
+    float3 delta = 0.f, aux = d;
+    if (frame.orthographic) delta = frame.primaryDifferential * step;
+    else aux = normalize(mix(d, normalize(d + dot(d, forward) * step), frame.primaryDifferential));
+    const float denom = dot(hit.ng, aux);
+    if (denom == 0.f) return 0.f;
+    const float3 r = delta - d * hit.distance;
+    const float3 dp = r - aux * (dot(hit.ng, r) / denom);
+    const float3 s = hit.dpds, t = hit.dpdt;
+    float2 uv = 0.f;
+    if (abs(dot(s,t)) < 1.e-5f) {
+        if (min(dot(s,s), dot(t,t)) > 1.e-5f) uv = float2(dot(dp,s), dot(dp,t)) / float2(dot(s,s), dot(t,t));
+    } else {
+        const float3 normal = abs(hit.ng);
+        const uint axis = normal.x > normal.y && normal.x > normal.z ? 0u : normal.y > normal.z ? 1u : 2u;
+        const float det = cross(s,t)[axis];
+        if (abs(det) > 1.e-5f) uv = float2(cross(dp,t)[axis], cross(s,dp)[axis]) / det;
+    }
+    return uv * frame.differentialScale;
+}
+
+inline float wireCoverage(thread const Hit& hit, float2 dx, float2 dy)
+{
+    const float3 n = normalize(hit.position);
+    const float3 x = hit.dpds * dx.x + hit.dpdt * dx.y;
+    const float3 y = hit.dpds * dy.x + hit.dpdt * dy.y;
+    const float width2 = .125f * (length_squared(x - n * dot(n,x)) + length_squared(y - n * dot(n,y)));
+    return hit.edgeDistance2 < width2 ? 1.f : 0.f;
+}
+
 inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
                         thread const Hit& hit, thread const Surface& surface, const device Material& material,
                         float time, uint sample, uint seed)
 {
     const bool closest = hit.distance < pixel.depth;
+    bool haveUV = false;
+    float2 dx = 0.f, dy = 0.f;
     for (uint i = 0; i < frame.layerCount; ++i) {
         const device Layer& layer = frame.layers[i];
         if (layer.filter == FILTER_CLOSEST && !closest) continue;
@@ -704,6 +769,15 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_DEPTH: v = -cameraPoint(frame, hit.position, time).z; break;
         case LAYER_DPDS: v = hit.dpds; break;
         case LAYER_DPDT: v = hit.dpdt; break;
+        case LAYER_DSDX: case LAYER_DSDY: case LAYER_DTDX: case LAYER_DTDY: case LAYER_WIRE:
+            if (!haveUV) {
+                dx = primaryUV(frame, hit, time, false);
+                dy = primaryUV(frame, hit, time, true);
+                haveUV = true;
+            }
+            v.x = layer.source == LAYER_DSDX ? dx.x : layer.source == LAYER_DSDY ? dy.x :
+                  layer.source == LAYER_DTDX ? dx.y : layer.source == LAYER_DTDY ? dy.y : wireCoverage(hit, dx, dy);
+            break;
         case LAYER_MOTION: {
             // Match the CPU state AOV's centred difference in screen units per frame.
             const float3 dp = .01f * hit.motion;
