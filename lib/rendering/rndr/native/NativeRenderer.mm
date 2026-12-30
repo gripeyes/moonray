@@ -33,6 +33,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <cstdlib>
 #include <pthread.h>
 #include <string_view>
 #include <sys/stat.h>
@@ -818,6 +819,9 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
     if (pixels.empty()) return true;
     Impl& m = *mImpl;
     m.takeMade();
+    const bool profile = std::getenv("MOONRAY_NATIVE_PROFILE") != nullptr;
+    double gpuSeconds = 0.;
+    unsigned buffers = 0;
     const native::Frame& frame = m.mScene.mFrame;
     auto* list = static_cast<uint32_t*>([m.mPixelList.get() contents]);
     for (size_t i = 0; i < pixels.size(); ++i) {
@@ -837,6 +841,10 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             }
             [commands waitUntilCompleted];
             const bool good = commands.status == MTLCommandBufferStatusCompleted;
+            if (good && profile) {
+                gpuSeconds += commands.GPUEndTime - commands.GPUStartTime;
+                ++buffers;
+            }
             if (!good) {
                 m.fail(commands.error ? [[commands.error localizedDescription] UTF8String] : "the GPU stopped");
             }
@@ -914,6 +922,12 @@ NativeRenderer::renderPass(const FrameState& fs, Film& film, const std::vector<P
             }
         }
         if (!finish(waiting) || *drop) return false;
+        if (profile) {
+            Logger::info("Native Metal pass: pixels=", pixels.size(), " samples=", samples,
+                         " buffers=", buffers, " GPU seconds=", gpuSeconds, " features=", m.mFeatures,
+                         " SIMD width=", [m.mStep.get() threadExecutionWidth],
+                         " threadgroup limit=", [m.mStep.get() maxTotalThreadsPerThreadgroup]);
+        }
     }
 
     const auto* results = static_cast<const native::Pixel*>([m.mPixels.get() contents]);

@@ -142,7 +142,7 @@ enum Features
     FEATURE_LIGHT_EXTRAS    = 1 << 7,   // filters, shaping, spread, spots and cylinders
     FEATURE_LIGHT_PATHS     = 1 << 8,   // layers of light path expressions
     FEATURE_MAP_PROGRAMS    = 1 << 9,   // procedural maps on material slots
-    FEATURE_MATERIAL_AOV    = 1 << 10,
+    FEATURE_OUTPUTS         = 1 << 10,
     FEATURE_LEGACY_LAYERS   = 1 << 11,
     FEATURE_SPATIAL_GRAPH   = 1 << 12,
     FEATURE_LOBE_LIGHT_SETS  = 1 << 13,
