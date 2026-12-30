@@ -398,13 +398,15 @@ enum LightFilterFlags
     LIGHTFILTER_PHYSICAL    = 1 << 3,   // barn doors that block rays
     LIGHTFILTER_TO_LIGHT    = 1 << 4,   // ramps: by distance to the light,
     LIGHTFILTER_RADIAL      = 1 << 5,   // or to the filter, or else along an axis
-    LIGHTFILTER_MIRROR      = 1 << 6
+    LIGHTFILTER_MIRROR      = 1 << 6,
+    LIGHTFILTER_FIRST       = 1 << 7,
+    LIGHTFILTER_LAST        = 1 << 8
 };
 
 enum { kCurveSteps = 512 };
 
 // Every light of an assignment may have a chain of these, up to LIGHTFILTER_END
-enum { kFilterDepth = 8 };
+enum { kFilterRegisters = 16 };
 
 struct LightFilter
 {
@@ -424,7 +426,7 @@ struct LightFilter
     float nearDistance;
     uint children;              // combine: how many of the next belong to it
     int cookieTexture;          // map or graph slot for the original cookie
-    uint pad1;
+    uint parent;                // enclosing group index + 1, zero for roots
 };
 
 // One corner of a triangle, in the order of the acceleration structure
