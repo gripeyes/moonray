@@ -2093,7 +2093,7 @@ NativeScene::addLight(const pbr::Light& light, const FrameState& fs)
             l.flags |= native::LIGHT_SPREAD;
         }
     }
-    if (light.getIsRayTerminator()) refuse("lights that end rays");
+    if (light.getIsRayTerminator()) l.flags |= native::LIGHT_TERMINATOR;
     l.shadowStart = max(light.getMinShadowDistance(), 0.f);
     l.shadowEnd = max(light.getMaxShadowDistance(), 0.f);
     if (l.shadowStart > 0.f || l.shadowEnd > 0.f) l.flags |= native::LIGHT_SAMPLED_ONLY;
