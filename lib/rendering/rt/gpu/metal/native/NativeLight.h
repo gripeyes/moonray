@@ -7,6 +7,8 @@
 
 #include "../../../../pbr/light/AreaShaping.hh"
 #include "../../../../pbr/light/IesLookup.hh"
+#include "../../../../pbr/light/SphericalDisk.hh"
+#include "../../../../pbr/light/SphericalRectangle.hh"
 
 namespace moonray {
 namespace native {
@@ -150,9 +152,70 @@ inline float sphereCap(float radius2, float distance2)
     return s2 / (1.f + sqrt(1.f - s2));
 }
 
+// Match unpackNormal. The minimum snorm code is unused by pack_float_to_snorm2x16.
+// Transmission may see both hemispheres, so it draws without a cosine warp.
+constant uint kNoLightNormal = 0x80008000u;
+
+inline uint packLightNormal(float3 n)
+{
+    float2 p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.f) p = copysign(1.f - abs(p.yx), p);
+    return pack_float_to_snorm2x16(p);
+}
+
+inline float3 lightSamplingNormal(uint packed)
+{
+    return packed == kNoLightNormal ? float3(0.f) : unpackNormal(packed);
+}
+
+// An untextured, full-spread emitter can be sampled directly in solid angle.
+// Return zero to keep the existing area proposal. The choice depends on the
+// light and the previous vertex only, never on a draw or the direction hit.
+template<bool draw>
+inline float closeLightPdf(const device Light& light, float3 toLight, float3 n,
+                           float2 random, float3 ray, thread float2& q)
+{
+    if (light.image >= 0 || (light.flags & LIGHT_SPREAD) ||
+        (light.type != LIGHT_RECT && light.type != LIGHT_DISK)) return 0.f;
+    const float3 x(light.x), y(light.y), z(light.z);
+    const float3 p(-dot(toLight, x), -dot(toLight, y), -dot(toLight, z));
+    if (light.type == LIGHT_RECT) {
+        pbr::SphericalRectangle rect;
+        pbr::sphericalRectangleInit(rect, p.x, p.y, p.z, light.halfWidth, light.halfHeight);
+        if (rect.solidAngle <= 0.f) return 0.f;
+        pbr::CosineWarp warp;
+        pbr::cosineWarpInit(warp, rect, dot(n, x), dot(n, y), -dot(n, z) * p.z);
+        float u, v;
+        if (draw) {
+            u = 1.f - random.x;
+            v = 1.f - random.y;
+            pbr::cosineWarpSample(warp, u, v);
+            float a, b;
+            pbr::sphericalRectangleSample(rect, u, v, a, b);
+            q = p.xy + float2(a, b);
+        } else {
+            // The inverse takes coordinates relative to the shading point.
+            pbr::sphericalRectangleInvert(rect, dot(ray, x), dot(ray, y), u, v);
+        }
+        return pbr::cosineWarpPdf(warp, u, v) / rect.solidAngle;
+    }
+    const float3 local = p / light.halfWidth; // unit disk
+    pbr::SphericalDisk disk;
+    pbr::sphericalDiskInit(disk, local.x, local.y, local.z);
+    if (disk.total <= 0.f) return 0.f;
+    if (draw) {
+        float a, b;
+        const float pdf = pbr::sphericalDiskSample(disk, local.x, local.y, local.z, random.x, random.y, a, b);
+        q = float2(a, b) * light.halfWidth;
+        return pdf;
+    }
+    return pbr::sphericalDiskPdf(disk, dot(ray, x), dot(ray, y), dot(ray, z));
+}
+
 // The unshadowed light arriving at p from direction, if the ray meets the light
 inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                              float3 p, float3 direction, float limit, bool camera)
+                              float3 p, float3 direction, float limit, bool camera, float3 n,
+                              float drawnPdf = -1.f)
 {
     LightSample s = {direction, kLightDistance, float3(light.radiance), 0.f};
     const float3 x(light.x), y(light.y), z(light.z);
@@ -173,7 +236,7 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
         const float t = -dot(toLight, z) / cosine;
         if (t <= 0.f || t > limit) return s;
         const float3 local = direction * t - toLight;
-        const float2 q(dot(local, x), dot(local, y));
+        float2 q(dot(local, x), dot(local, y));
         const float2 half2(light.halfWidth, light.halfHeight), unit = q / half2;
         if (light.type == LIGHT_RECT ? any(abs(unit) > 1.f) : dot(unit, unit) > 1.f) return s;
         const float toAngle = t * t / abs(cosine);
@@ -192,7 +255,10 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
             }
             return s;
         }
-        s.pdf = toAngle / light.area;
+        // Direct draws already computed the density. A BSDF hit must recover it.
+        const float closePdf = drawnPdf >= 0.f ? drawnPdf : camera ? 0.f :
+            closeLightPdf<false>(light, toLight, n, float2(0.f), direction * t, q);
+        s.pdf = closePdf > 0.f ? closePdf : toAngle / light.area;
         const float2 st = .5f - .5f * unit;
         if (light.image >= 0) {
             s.radiance *= lightImage(tiles, light, st);
@@ -291,8 +357,9 @@ inline LightSample lightAlongOpen(const device Frame& frame, const device Tile* 
 }
 
 inline LightSample sampleLightOpen(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                               float3 p, float2 u)
+                               float3 p, float2 u, float3 n)
 {
+    float drawnPdf = 0.f;
     const float3 x(light.x), y(light.y), z(light.z);
     float3 direction;
     float limit = kInfinity;
@@ -302,6 +369,11 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
     case LIGHT_SPOT: {
         const float2 half2(light.halfWidth, light.halfHeight);
         float2 q, center, size;
+        drawnPdf = closeLightPdf<true>(light, float3(light.position) - p, n, u, float3(0.f), q);
+        if (drawnPdf > 0.f) {
+            direction = float3(light.position) - p + q.x * x + q.y * y;
+            break;
+        }
         if (spreadBox(light, float3(light.position) - p, center, size)) {
             q = center + (1.f - 2.f * u) * size;
         } else if (light.type == LIGHT_DISK) {
@@ -402,7 +474,7 @@ inline LightSample sampleLightOpen(const device Frame& frame, const device Tile*
         break;
     }
     }
-    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false);
+    return lightAlongOpen(frame, tiles, light, p, normalize(direction), limit, false, n, drawnPdf);
 }
 
 // Transform both MIS techniques into the same shutter-open frame. Rigid
@@ -415,21 +487,23 @@ inline float3 lightOpenPoint(const device Light& light, float3 p, float t)
 }
 
 inline LightSample lightAlong(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                              float3 p, float3 direction, float limit, bool camera, float t)
+                              float3 p, float3 direction, float limit, bool camera, float t, float3 n)
 {
     if (!kLightExtras || !(light.flags & LIGHT_MOVING))
-        return lightAlongOpen(frame, tiles, light, p, direction, limit, camera);
+        return lightAlongOpen(frame, tiles, light, p, direction, limit, camera, n);
     const float3 d = shutterRotate(direction, float3(light.rotation), light.motionCos, -t);
-    LightSample s = lightAlongOpen(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, camera);
+    n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
+    LightSample s = lightAlongOpen(frame, tiles, light, lightOpenPoint(light, p, t), d, limit, camera, n);
     s.direction = direction;
     return s;
 }
 
 inline LightSample sampleLight(const device Frame& frame, const device Tile* tiles, const device Light& light,
-                               float3 p, float2 u, float t)
+                               float3 p, float2 u, float t, float3 n)
 {
-    if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u);
-    LightSample s = sampleLightOpen(frame, tiles, light, lightOpenPoint(light, p, t), u);
+    if (!kLightExtras || !(light.flags & LIGHT_MOVING)) return sampleLightOpen(frame, tiles, light, p, u, n);
+    n = shutterRotate(n, float3(light.rotation), light.motionCos, -t);
+    LightSample s = sampleLightOpen(frame, tiles, light, lightOpenPoint(light, p, t), u, n);
     if (s.pdf > 0.f) s.direction = shutterRotate(s.direction, float3(light.rotation), light.motionCos, t);
     return s;
 }

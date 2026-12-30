@@ -616,6 +616,7 @@ struct Path
     float width;                                // width of the footprint
     float minRoughness;
     float lightChoice;                          // probability of picking a light at the last hit
+    uint lightNormal;                           // octahedral normal used by the last rectangle proposal
     uint sample;                                // sequence number
     uint shadowReceiver;
     float tMin;

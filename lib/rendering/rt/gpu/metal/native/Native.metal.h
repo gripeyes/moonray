@@ -991,6 +991,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const float limit = found && !legacyBounce ? hit.distance : kInfinity;
         const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
         const uint lightCount = camera ? frame.lightCount : from->lightCount;
+        const float3 lightN = camera ? float3(0.f) : lightSamplingNormal(path.lightNormal);
         for (uint i = 0; i < lightCount; ++i) {
             const uint which = camera ? i : frame.lightLists[from->firstLight + i];
             const device Light& light = frame.lights[which];
@@ -1006,7 +1007,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             // The BSDF proposal can reach a light behind the nearest blocker.
             // Only pre-shadow outputs receive that contribution.
             const bool pre = kLightPaths && frame.unoccludedMask && !camera && path.lightPath;
-            LightSample s = lightAlong(frame, tiles, light, origin, direction, (pre || terminal) ? kInfinity : limit, camera, path.time);
+            LightSample s = lightAlong(frame, tiles, light, origin, direction, (pre || terminal) ? kInfinity : limit,
+                                       camera, path.time, lightN);
             if (s.pdf <= 0.f || (camera && s.distance < path.tMin)) continue;
             float3 shadow = !terminal && s.distance > limit ? float3(0.f) : float3(1.f);
             float weight = 1.f;
@@ -1139,6 +1141,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         transmits = transmits || (through && lobe.kind != LOBE_CLEAR);
         reflects = reflects || !through;
     }
+    // Encode once and use exactly the same normal when the BSDF ray reaches a light.
+    const uint packedLightN = transmits ? kNoLightNormal : packLightNormal(surface.n);
+    const float3 lightN = lightSamplingNormal(packedLightN);
     for (uint k = 0; k < (surface.count ? lights * repeats : 0u); ++k) {
         const uint order = k / repeats;
         const uint which = frame.lightLists[assignment->firstLight + order];
@@ -1148,7 +1153,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         const uint visibility = kLightPaths && camera && frame.visibilityMask ?
             visibilityLayers(frame, surface, path.lightPath, which, light) : 0u;
         if (visibility) addVisibility(frame, layers, visibility, 0.f, 1.f);
-        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair(), path.time);
+        LightSample s = sampleLight(frame, tiles, light, hit.position, random.pair(), path.time, lightN);
         if (s.pdf <= 0.f || !(dot(s.direction, hit.ng) > 0.f ? reflects : transmits)) continue;
         float filterVisibility = 1.f;
         if (assignment->filtered) {
@@ -1354,6 +1359,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.lastPdf = linked && trapped ? 1e18f : pdf;
     if (kLobeLightSets) path.lobeLightSet = lobe.lightSet;
     path.lightChoice = choice;
+    path.lightNormal = packedLightN;
     path.depths = depths.x | depths.y << 8 | depths.z << 16 | depths.w << 24;
     path.flags = (path.flags & (PATH_ALPHA | (255u << PATH_WALKS_SHIFT))) | (goesOn ? 0u : uint(PATH_ONLY_LIGHTS)) |
                  (lobe.transmits() ? PATH_TRANSMITTED : 0u) |
