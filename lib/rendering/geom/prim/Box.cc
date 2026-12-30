@@ -7,6 +7,7 @@
 ///
 
 #include "Box.h"
+#include "BoxVolume.h"
 
 #include <moonray/rendering/geom/prim/BVHUserData.h>
 #include <moonray/rendering/geom/prim/Util.h>
@@ -309,6 +310,8 @@ intersectFunc(const RTCIntersectFunctionNArguments* args)
                                                       Vec3f(RTCRayN_dir_x(rays, N, index),
                                                             RTCRayN_dir_y(rays, N, index),
                                                             RTCRayN_dir_z(rays, N, index)));
+
+        if (collectBoxVolumeBoundaries(args, *box, org, dir)) continue;
 
         float& rayTnear = RTCRayN_tnear(rays, N, index);
         float& rayTfar = RTCRayN_tfar(rays, N, index);
