@@ -474,7 +474,8 @@ NativeScene::mapSlot(const rdl2::SceneObject* map, const Color& value)
     const bool displacement = type == "NormalDisplacement" || type == "VectorDisplacement" ||
                               type == "CombineDisplacement" || type == "SwitchDisplacement";
     const bool instanceObject = type == "TransformSpaceMap" && nativeMapTrial("MOONRAY_NATIVE_TRIAL_INSTANCE_OBJECT");
-    if (!projected && !displacement && !instanceObject && !isTrialSwitchMap(type) && !isTrialChannelMap(type) && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
+    if (!projected && !displacement && !instanceObject && !isTrialSwitchMap(type) && !isTrialChannelMap(type) &&
+        !isCandidateHairMap(type) && type != "AttributeMap" && type != "CheckerboardMap" && type != "NoiseMap_v2" && type != "RampMap" &&
         type != "MultiChannelToFloatMap" && type != "ToonMap" && type != "BlendMap" && type != "OpMap" && type != "ProjectTriplanarMap_v2" && !isColorCorrection(type) &&
         materialXOperation(type) == native::MAP_LEAF) return {toNative(value), addTexture(map, false)};
 
