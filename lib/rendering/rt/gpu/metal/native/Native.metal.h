@@ -1069,7 +1069,11 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         // indirect rays. BSDF-sampled lights still see the exit point.
         const bool legacyBounce = kLegacyWalk && (path.flags & PATH_LEGACY_BOUNCE);
         const float3 indirectOrigin = legacyBounce ? float3(walk->start) : origin;
-        bool found = findSurface(frame, tracer, records, mask, path.tMin, path.width, path.spread,
+        // The CPU starts indirect rays farther out at grazing angles, which clears the far side
+        // of a round curve. Rays to lights keep the plain offset, so they are traced on their own.
+        const bool curveBounce = (kExtraFeatures & EXTRA_CURVES) && !camera && !legacyBounce &&
+                                 path.curveStart > path.tMin && !(path.flags & PATH_ONLY_LIGHTS);
+        bool found = findSurface(frame, tracer, records, mask, curveBounce ? path.curveStart : path.tMin, path.width, path.spread,
                                  indirectOrigin, direction, farthest, hit, kOutputPreview ? nullptr : &bump);
         if (kOutputPreview) {
             path.radiance = found ? fastPreviewColor(frame, hit, direction) : float3(0.f);
@@ -1088,7 +1092,8 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             if (presence >= 1.f || noise * 0x1p-32f < presence) break;
             solidUntil = min(solidUntil, hit.distance);
             if (kLightPaths && path.lightPath) path.lightPath = nextLightPath(frame, path.lightPath, LIGHT_PATH_STRAIGHT);
-            const float next = hit.distance * (1.f + 1e-5f) + 1e-6f;
+            const float next = hit.distance * (1.f + 1e-5f) + 1e-6f +
+                ((kExtraFeatures & EXTRA_CURVES) && hit.curveHit ? hit.curveEpsilon : 0.f);
             found = i < frame.maxPresence && next < farthest &&
                     findSurface(frame, tracer, records, mask, next, path.width, path.spread,
                                 indirectOrigin, direction, farthest, hit, &bump);
@@ -1130,7 +1135,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         }
 
         // Lights on the way. MoonRay lets them overlap without hiding each other.
-        const float limit = found && !legacyBounce ? hit.distance : kInfinity;
+        const float limit = found && !legacyBounce && !curveBounce ? hit.distance : kInfinity;
         const device Assignment* from = camera ? nullptr : frame.assignments + path.shadowReceiver;
         const uint lightCount = camera ? frame.lightCount : from->lightCount;
         const float3 lightN = camera ? float3(0.f) : lightSamplingNormal(path.lightNormal);
@@ -1155,7 +1160,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             float3 shadow = !terminal && s.distance > limit ? float3(0.f) : float3(1.f);
             float weight = 1.f;
             if (!camera) {
-                if (legacyBounce) {
+                if (legacyBounce || (curveBounce && !terminal)) {
                     const float arrives = unshadowed(frame, tiles, records, tracer, origin, s, path.tMin,
                                                      path.shadowReceiver, light);
                     if (arrives < 1.f) shadow = mix(shadowScale(light, s.distance), float3(1.f), arrives);
@@ -1525,6 +1530,10 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
     path.minRoughness = max(path.minRoughness, min(1.f, frame.roughnessClamp * lobe.roughness));
     path.shadowReceiver = hit.assignment;
     path.tMin = nearest;
+    if (kExtraFeatures & EXTRA_CURVES) {
+        const float grazing = abs(dot(hit.ng, next));
+        path.curveStart = hit.curveHit && grazing > kLightEpsilon ? nearest / grazing : 0.f;
+    }
     if (kLegacyWalk && exit && (frame.materials[walk->material].flags & MATERIAL_LEGACY_WALK)) {
         path.flags |= PATH_LEGACY_BOUNCE;
     }

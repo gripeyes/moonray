@@ -801,6 +801,7 @@ struct Path
     uint lobeLightSet;          // the previous lobe, tested in addition to the inherited sets
     uint parentLightSets[kParentLightSets];
     uint hairDepth;
+    float curveStart;           // where the indirect ray leaves a curve, 0 elsewhere
 };
 
 enum PathFlags
