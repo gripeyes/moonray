@@ -13,3 +13,14 @@
 #include <scene_rdl2/common/fb_util/SparseTiledPixelBuffer.h>
 #include <scene_rdl2/common/fb_util/VariablePixelBuffer.h>
 
+namespace moonray {
+namespace rndr {
+
+/// For viewports. While the GPU programs of a scene are made for the first time, which can take
+/// over a minute, metal mode draws with xpu instead of waiting. Off for final frames.
+void setDrawWhilePreparing(bool on);
+bool drawsWhilePreparing();
+
+} // namespace rndr
+} // namespace moonray
+

@@ -53,6 +53,10 @@ RenderDriver::nativeRenderFrame(RenderDriver* driver, const FrameState& fs)
         Logger::error("Native Metal: ", e.what());
     }
     if (!begun) {
+        if (native.isPreparing()) {
+            Logger::info("Native Metal: making the GPU programs. Drawing with xpu until the first change after that.");
+            return NativeResult::UNSUPPORTED;
+        }
         Logger::warn("Native Metal cannot draw this scene exactly, using xpu: ", native.getObstacle());
         return NativeResult::UNSUPPORTED;
     }
