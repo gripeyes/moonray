@@ -38,6 +38,10 @@ createMetalLibrary(id<MTLDevice> context,
                    id<MTLLibrary>* library,
                    std::string* errorMsg);
 
+/// Names of the finished GPU programs on disk that start with prefix, the newest first.
+/// Some may belong to another version, and Metal then refuses to load them.
+std::vector<std::string> getSavedPrograms(const std::string& prefix);
+
 // Specifies the function to call to generate rays
 bool
 createMetalRaygenKernel(id<MTLDevice> context,

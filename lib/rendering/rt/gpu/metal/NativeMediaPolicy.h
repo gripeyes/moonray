@@ -5,8 +5,8 @@
 
 namespace moonray::rt {
 
-// Keep production dispatch on the established CPU volume path until the
-// candidate has passed paired transport and regression checks.
-inline constexpr bool kNativeMediaQualified = false;
+// Box, mesh and VDB volumes agreed with the CPU within 0.3% in batch 53.
+// NativeScene::addMedia still refuses overlapping volumes that both scatter.
+inline constexpr bool kNativeMediaQualified = true;
 
 } // namespace moonray::rt

@@ -18,9 +18,11 @@
 #include <moonray/rendering/pbr/core/Distribution.h>
 #include <moonray/rendering/pbr/integrator/WalkAlbedo.h>
 #include <moonray/rendering/rndr/Film.h>
+#include <moonray/rendering/rndr/rndr.h>
 #include <moonray/rendering/rt/GeometryManager.h>
 #include <moonray/rendering/rt/gpu/GPUAccelerator.h>
 #include <moonray/rendering/rt/gpu/metal/MetalGPUAccelerator.h>
+#include <moonray/rendering/rt/gpu/metal/MetalGPUUtils.h>
 #include "NativePointCoordinatePacking.h"
 #include <moonray/rendering/shading/TextureColorManagement.h>
 #include <moonray/rendering/shading/bsdf/cook_torrance/energy_compensation/ReflectionAlbedo.h>
@@ -44,6 +46,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdio>
+#include <map>
+#include <mutex>
 #include <pthread.h>
 #include <string_view>
 #include <sys/stat.h>
@@ -115,11 +119,14 @@ struct NativeRenderer::Impl
     struct Making
     {
         uint64_t features = 0;
+        uint32_t motion = 0;
+        std::string error;
         Held<id<MTLComputePipelineState>> step;
         Held<id<MTLIntersectionFunctionTable>> table;
         std::atomic<bool> done{false};
     };
     std::shared_ptr<Making> mMaking;
+    bool mPreparing = false;                // nothing can draw yet
     uint64_t mGeneration = 0;
     bool mAttributeMotion = false;
     std::vector<int> mBakedAttributes;
@@ -174,7 +181,7 @@ struct NativeRenderer::Impl
     }
 
     bool preparePipelines(const rt::MetalGPUAccelerator& accelerator, bool interactive);
-    void make(uint64_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker);
+    void make(uint64_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker, bool wanted = false);
     void takeMade();
     id<MTLTexture> loadTile(const NativeImage& image, const std::string& file, uint32_t largest,
                            bool& postFilterGamma);
@@ -186,17 +193,28 @@ struct NativeRenderer::Impl
 };
 
 void
-NativeRenderer::Impl::make(uint64_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker)
+NativeRenderer::Impl::make(uint64_t features, const rt::MetalGPUAccelerator::NativePipelineMaker& maker, bool wanted)
 {
     // It takes seconds, and nobody waits for it: not a closed viewport and not the end of the program
     static std::atomic<bool> leaving{false};
     static const int registered = std::atexit([] { leaving = true; });
     (void)registered;
+    // Edits and other viewports ask again while it runs. One thread is enough.
+    static std::mutex mutex;
+    static std::map<std::pair<uint32_t, uint64_t>, std::weak_ptr<Making>> running;
+    std::lock_guard<std::mutex> guard(mutex);
+    auto& entry = running[{mMotion, features}];
+    if (const auto other = entry.lock(); other && !other->done) {
+        mMaking = other;
+        return;
+    }
     auto making = std::make_shared<Making>();
     making->features = features;
+    making->motion = mMotion;
     mMaking = making;
-    std::thread([making, maker] {
-        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    entry = making;
+    std::thread([making, maker, wanted] {
+        pthread_set_qos_class_self_np(wanted ? QOS_CLASS_USER_INITIATED : QOS_CLASS_UTILITY, 0);
         @autoreleasepool {
             id<MTLComputePipelineState> step = nil;
             id<MTLIntersectionFunctionTable> table = nil;
@@ -205,6 +223,7 @@ NativeRenderer::Impl::make(uint64_t features, const rt::MetalGPUAccelerator::Nat
             if (leaving) return;
             making->step = Held<id<MTLComputePipelineState>>(made ? step : nil);
             making->table = Held<id<MTLIntersectionFunctionTable>>(made ? table : nil);
+            making->error = error;
             making->done = true;
         }
     }).detach();
@@ -215,8 +234,9 @@ void
 NativeRenderer::Impl::takeMade()
 {
     if (!mMaking || !mMaking->done || !mMaking->step.get() || mMaking->features != mWanted) return;
-    mStep = std::move(mMaking->step);
-    mTable = std::move(mMaking->table);
+    // Another viewport may use them too
+    mStep = Held<id<MTLComputePipelineState>>([mMaking->step.get() retain]);
+    mTable = Held<id<MTLIntersectionFunctionTable>>([mMaking->table.get() retain]);
     mFeatures = mMaking->features;
     mMaking.reset();
 }
@@ -251,8 +271,9 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
         return true;
     };
 
-    if (!same) {
-        mMaking.reset();
+    const auto waited = std::move(mMaking);
+    if (same) mMaking = waited;
+    else {
         mStep = {};
         mTable = {};
         mMotion = motion;
@@ -285,10 +306,45 @@ NativeRenderer::Impl::preparePipelines(const rt::MetalGPUAccelerator& accelerato
         }
     }
 
+    const bool waitedForThis = waited && waited->features == mWanted && waited->motion == motion;
+    // precompile_gpu.sh makes programs for common scenes ahead of time, given as feature keys
+    if (const char* keys = std::getenv("MOONRAY_NATIVE_PRECOMPILE")) {
+        for (char* next = nullptr; *keys; keys = next) {
+            const uint64_t features = std::strtoull(keys, &next, 10);
+            if (next == keys) break;
+            if (*next == ',') ++next;
+            const double start = scene_rdl2::util::getSeconds();
+            const bool made = use(features, false);
+            Logger::info("Native Metal: GPU programs ", features, made ? " ready after " : " failed after ",
+                         int(scene_rdl2::util::getSeconds() - start), " s", made ? "" : ": ", made ? "" : error);
+        }
+    }
+
     if (use(mWanted, true)) return true;
     if ((same && (mFeatures & mWanted) == mWanted) || use(full, true)) {
         make(mWanted, maker);
         return true;
+    }
+    // Another scene may have left a program that can do more than this one needs
+    const std::string prefix = std::string("native-") + nativeStepKernel(motion) + "-";
+    int tries = 0;
+    for (const std::string& name : rt::getSavedPrograms(prefix)) {
+        const uint64_t features = std::strtoull(name.c_str() + prefix.size(), nullptr, 10);
+        if ((features >> 32) != (mWanted >> 32) || (features & mWanted) != mWanted) continue;
+        if (use(features, true)) {
+            make(mWanted, maker);
+            return true;
+        }
+        if (++tries == 4) break;
+    }
+    if (interactive && drawsWhilePreparing()) {
+        if (waitedForThis && waited->done && !waited->step.get()) return fail(waited->error);
+        // Without a place to save them they are made once more, below
+        if (!waitedForThis || !waited->done) {
+            make(mWanted, maker, true);
+            mPreparing = true;
+            return stop("the GPU programs are being made");
+        }
     }
     Logger::info("Native Metal: making the GPU programs. This takes a while the first time in a new version.");
     if (!use(mWanted, false)) return fail(error);
@@ -717,6 +773,7 @@ NativeRenderer::~NativeRenderer() = default;
 
 const std::string& NativeRenderer::getObstacle() const { return mImpl->mObstacle; }
 bool NativeRenderer::hasFailed() const { return mImpl->mFailed; }
+bool NativeRenderer::isPreparing() const { return mImpl->mPreparing; }
 
 std::string
 NativeRenderer::getSummary() const
@@ -735,6 +792,7 @@ NativeRenderer::begin(const FrameState& fs, const std::function<bool()>& cancell
 {
     Impl& m = *mImpl;
     m.mObstacle.clear();
+    m.mPreparing = false;
     if (m.mFailed) return m.stop("an earlier GPU error");
     const double start = scene_rdl2::util::getSeconds();
     double last = start;

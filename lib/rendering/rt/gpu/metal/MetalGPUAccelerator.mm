@@ -1508,12 +1508,17 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     mHasRoundLinear = hasRoundLinear(mRootGroup);
     for (const auto& entry : mSharedGroups) mHasRoundLinear |= hasRoundLinear(entry.second);
 
-    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group, bool allowNativeVolume) {
+    const auto supportsRegularGroup = [](const MetalGPUPrimitiveGroup* group, bool allowNativeVolume,
+                                         std::string* why = nullptr) {
+        const auto refuse = [why](const char* reason) {
+            if (why) *why = reason;
+            return false;
+        };
         const auto supportsRegularSurface = [](const MetalGPUPrimitive* prim) {
             return !prim->mVolume && prim->mUserData && prim->mGeomID != ~0u;
         };
-        if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return false;
-        if (!allowNativeVolume && !group->mVdbVolumes.empty()) return false;
+        if (!group->mRoundCurves.empty() || !group->mRoundCurvesMB.empty()) return refuse("curves");
+        if (!allowNativeVolume && !group->mVdbVolumes.empty()) return refuse("volumes in a shared group");
         for (const auto* prim : group->mCustomPrimitives) {
             // Native Metal handles root volume boxes with a separate slab test.
             if (allowNativeVolume && prim->mVolume && dynamic_cast<const MetalGPUBox*>(prim)) continue;
@@ -1521,17 +1526,19 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
                 !(dynamic_cast<const MetalGPUPoints*>(prim) ||
                   dynamic_cast<const MetalGPUSphere*>(prim) ||
                   dynamic_cast<const MetalGPUBox*>(prim) ||
-                  dynamic_cast<const MetalGPUCurve*>(prim))) return false;
+                  dynamic_cast<const MetalGPUCurve*>(prim))) return refuse(prim->mVolume ? "a volume shape other than a box" : "a primitive without picking data");
         }
         for (const auto* mesh : group->mTriMeshes) {
             if (allowNativeVolume && mesh->mVolume &&
                 !(mesh->mVisibility & scene_rdl2::rdl2::ALL_VISIBLE)) continue;
-            if (!supportsRegularSurface(mesh)) return false;
+            if (!supportsRegularSurface(mesh)) {
+                return refuse(mesh->mVolume ? "a volume mesh with a surface" : "a mesh without picking data");
+            }
         }
         if (!std::all_of(group->mTriMeshesMB.begin(), group->mTriMeshesMB.end(),
-                         supportsRegularSurface)) return false;
+                         supportsRegularSurface)) return refuse("a moving mesh that is a volume or has no picking data");
         for (const auto* inst : group->mInstances) {
-            if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return false;
+            if (!inst->mInstance->mEmbreeUserData || inst->mInstance->mEmbreeGeomID == ~0u) return refuse("an instance without picking data");
             // Matrix interpolation cannot reproduce MoonRay's quaternion
             // interpolation at arbitrary shutter times. Even a small angle
             // error can change silhouette hits. The ordinary path admits translation only.
@@ -1542,7 +1549,7 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
                 if (native::qualifyInstanceScale(transform, start, end)) continue;
                 for (int r = 0; r < 3; ++r) {
                     for (int c = 0; c < 3; ++c) {
-                        if (start.l[r][c] != end.l[r][c]) return false;
+                        if (start.l[r][c] != end.l[r][c]) return refuse("an instance that turns during the exposure");
                     }
                 }
             }
@@ -1569,7 +1576,10 @@ MetalGPUAccelerator::build(const scene_rdl2::rdl2::Layer *layer,
     const bool supportedGroups = supportedSharedGroups &&
         instanceDepth(instanceDepth, mRootGroup) <= kMaxSceneInstanceDepth;
     mSupportsRegular = supportedGroups && supportsRegularGroup(mRootGroup, false);
-    mSupportsNative = mSupportsRegular || (supportedGroups && supportsRegularGroup(mRootGroup, kNativeMediaQualified));
+    std::string why = !warningMsgs.empty() ? warningMsgs.front() : "instances the GPU cannot trace";
+    mSupportsNative = mSupportsRegular || (supportedGroups &&
+                                           supportsRegularGroup(mRootGroup, kNativeMediaQualified, &why));
+    mNativeObstacle = mSupportsNative ? std::string() : "geometry the GPU cannot trace for the camera: " + why;
     if (!mSupportsRegular) {
         scene_rdl2::logging::Logger::info("Closest hits on CPU. Metal requires supported surface geometry and instance metadata.");
     }
@@ -1650,7 +1660,8 @@ MetalGPUAccelerator::createPipeline(std::string* errorMsg)
     const std::string variant = sProgramVariants[mHasMotionBlur];
     const std::string raygenName = "__raygen_v3__" + (variant.empty() ? std::string("base") : variant.substr(1));
     return createMetalRaygenKernel(mContext, mModule, functions, raygenName.c_str(),
-                                   &mRayGenPSO, errorMsg) &&
+                                   &mRayGenPSO, errorMsg, nil,
+                                   ((mHasRoundLinear ? "curves-" : "rays-") + raygenName).c_str()) &&
            createIntersectionFunctionTables(functions, mRayGenPSO, &mIntersectFuncTable, errorMsg);
 }
 
@@ -1784,7 +1795,7 @@ MetalGPUAccelerator::findNativeObstacle(const std::vector<int>& attributes,
                                        bool& customMotion, bool& analytic, uint32_t& curveCount,
                                        std::vector<NativeVolumeBox>& boxes) const
 {
-    if (!mSupportsNative) return "geometry the GPU cannot trace for the camera";
+    if (!mSupportsNative) return mNativeObstacle;
     std::vector<shading::AttributeKey> accepted(nativeInstanceKeys().begin(), nativeInstanceKeys().end());
     for (int index : attributes) {
         const shading::AttributeKey key(index);

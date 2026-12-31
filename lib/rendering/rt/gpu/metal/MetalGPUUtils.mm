@@ -3,6 +3,10 @@
 
 #include "MetalGPUUtils.h"
 
+#include <algorithm>
+#include <sys/stat.h>
+#include <utility>
+
 #include <scene_rdl2/render/logging/logging.h>
 
 #include "MetalGPUBuffer.h"
@@ -165,6 +169,27 @@ savePrograms(id<MTLDevice> device, MTLComputePipelineDescriptor* pipeline, NSURL
 }
 
 } // anonymous namespace
+
+std::vector<std::string>
+getSavedPrograms(const std::string& prefix)
+{
+    std::vector<std::pair<time_t, std::string>> found;
+    @autoreleasepool {
+        NSURL* folder = savedPrograms("").URLByDeletingLastPathComponent;
+        for (NSString* file in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:folder.path error:nil]) {
+            if (![file.pathExtension isEqualToString:@"metalarchive"]) continue;
+            const std::string name = file.stringByDeletingPathExtension.UTF8String;
+            struct stat info;
+            if (name.compare(0, prefix.size(), prefix) != 0 ||
+                stat([folder URLByAppendingPathComponent:file].fileSystemRepresentation, &info) != 0) continue;
+            found.emplace_back(info.st_mtime, name);
+        }
+    }
+    std::sort(found.rbegin(), found.rend());
+    std::vector<std::string> names;
+    for (auto& entry : found) names.push_back(std::move(entry.second));
+    return names;
+}
 
 bool
 createMetalRaygenKernel(id<MTLDevice> device,

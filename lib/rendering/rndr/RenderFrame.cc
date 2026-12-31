@@ -24,6 +24,7 @@
 #include "RenderDriver.h"
 #include "ResumeHistoryMetaData.h"
 #include "RenderOutputDriver.h"
+#include "rndr.h"
 #include "TileSampleSpecialEvent.h"
 #include "PathVisualizerManager.h"
 
@@ -31,6 +32,8 @@
 #include <moonray/rendering/shading/ShadingTLState.h>
 
 #include <tbb/task_arena.h>
+
+#include <atomic>
 
 #ifdef RUNTIME_VERIFY_PIX_SAMPLE_SPAN // See RuntimeVerify.h
 #define RUNTIME_VERIFY
@@ -41,6 +44,12 @@ namespace moonray {
 using namespace mcrt_common;
 
 namespace rndr {
+
+static std::atomic<bool> sDrawWhilePreparing{false};
+
+void setDrawWhilePreparing(bool on) { sDrawWhilePreparing = on; }
+bool drawsWhilePreparing() { return sDrawWhilePreparing; }
+
 
 namespace {
 

@@ -892,7 +892,7 @@ inline float wireCoverage(thread const Hit& hit, float2 dx, float2 dy)
 
 inline void addToLayers(const device Frame& frame, device Pixel& pixel, device float* values,
                         thread const Hit& hit, thread const Surface& surface, const device Material& material,
-                        float time, uint sample, uint2 coordinates, uint seed)
+                        float time, uint sample, uint2 coordinates, uint seed, float volumeZ)
 {
     const bool closest = hit.distance < pixel.depth;
     bool haveUV = false;
@@ -919,7 +919,7 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         case LAYER_NG: v = hit.ng; break;
         case LAYER_N: v = hit.n; break;
         case LAYER_ST: v = float3(hit.st, 0.f); break;
-        case LAYER_DEPTH: v = -cameraPoint(frame, hit.position, time).z; break;
+        case LAYER_DEPTH: v = min(-cameraPoint(frame, hit.position, time).z, volumeZ); break;
         case LAYER_DPDS: v = hit.dpds; break;
         case LAYER_DPDT: v = hit.dpdt; break;
         case LAYER_DSDX: case LAYER_DSDY: case LAYER_DTDX: case LAYER_DTDY: case LAYER_WIRE:
@@ -975,6 +975,19 @@ inline void addToLayers(const device Frame& frame, device Pixel& pixel, device f
         }
     }
     if (closest) pixel.depth = hit.distance;
+}
+
+// aovSetStateVarsVolumeOnly: nothing but a volume is there
+inline void addVolumeDepth(const device Frame& frame, device float* values, uint sample, float volumeZ)
+{
+    for (uint i = 0; i < frame.layerCount; ++i) {
+        const device Layer& layer = frame.layers[i];
+        if (layer.source != LAYER_DEPTH || layer.filter == FILTER_CLOSEST) continue;
+        if (kOutputSampleCutoff && skipOutputSample(frame, layer, sample)) continue;
+        device float* out = values + layer.offset;
+        out[0] = layer.filter == FILTER_MIN ? min(out[0], volumeZ) :
+                 layer.filter == FILTER_MAX ? max(out[0], volumeZ) : out[0] + volumeZ;
+    }
 }
 
 inline void finish(const device Frame& frame, const device Path& path, device Pixel& pixel)
@@ -1102,11 +1115,12 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
         assignment = found && hit.assignment >= 0 ? frame.assignments + hit.assignment : nullptr;
 
         float3 segmentT = 1.f;
+        float volumeZ = kInfinity;
         if (useMedia && frame.mediumCount && !(path.flags & PATH_ONLY_LIGHTS)) {
             float begin = path.tMin, end = found ? hit.distance : farthest;
             Random volumeRng{path.sample, mixBits(coordinates.x + mixBits(coordinates.y +
                              mixBits(frame.frameNumber))), mixBits(depths.x + 0x64ca1u)};
-            bool scattered = (path.flags & PATH_VOLUME) != 0;
+            bool scattered = (path.flags & PATH_VOLUME) != 0, inside = false;
             if (kDeepVolume && deepVolume && camera) {
                 const bool firstSplit = path.sample % frame.splits == 0;
                 if (firstSplit) {
@@ -1119,7 +1133,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
                     radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin,
                         direction, begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT,
                         scattered, recorder);
-                } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end, path.time)) {
+                } else if ((inside = mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end, path.time))) {
                     radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0],
                         indirectOrigin, direction, begin, end, path.time, depths.x, nonMirror, volumeRng,
                         segmentT, scattered, recorder);
@@ -1127,11 +1141,14 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             } else if (kMediaOverlap) {
                 radiance += throughput * integrateOverlap(frame, tiles, records, tracer, indirectOrigin, direction,
                     begin, end, mask, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
-            } else if (mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end, path.time)) {
+            } else if ((inside = mediumInterval(frame, frame.media[0], indirectOrigin, direction, mask, begin, end, path.time))) {
                 radiance += throughput * integrateMedium(frame, tiles, records, tracer, frame.media[0], indirectOrigin,
                     direction, begin, end, path.time, depths.x, nonMirror, volumeRng, segmentT, scattered);
             }
             if (scattered) path.flags |= PATH_VOLUME;
+            if (kOutputs && camera && inside && frame.volumeSurface > 0.f && end - begin > frame.volumeSurface) {
+                volumeZ = -(begin + frame.volumeSurface) * direction.z;
+            }
         }
 
         // Lights on the way. MoonRay lets them overlap without hiding each other.
@@ -1203,6 +1220,9 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             const float alpha = (1.f - (segmentT.x + segmentT.y + segmentT.z) / 3.f) / frame.splits;
             pixel.sum[3] += alpha;
             if ((path.sample / frame.splits) & 1) pixel.odd[3] += alpha;
+            if (kOutputs && volumeZ < kInfinity && path.sample % frame.splits == 0) {
+                addVolumeDepth(frame, layers, path.sample / frame.splits, volumeZ);
+            }
         }
         if (!assignment || assignment->material < 0 || (path.flags & PATH_ONLY_LIGHTS)) return false;
         if (useMedia) throughput *= segmentT;
@@ -1229,7 +1249,7 @@ inline bool stepPath(const device Frame& frame, const device Tile* tiles, const 
             path.flags |= PATH_ALPHA;
             if (kOutputs && path.sample % frame.splits == 0) {
                 addToLayers(frame, pixel, layers, hit, surface, material, path.time, path.sample / frame.splits, coordinates,
-                            mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))));
+                            mixBits(coordinates.x + mixBits(coordinates.y + mixBits(frame.frameNumber))), volumeZ);
                 if ((!kOutputCryptomatte || !frame.cryptomatteSettings) && frame.cryptomatteAttribute >= 0) {
                     addToCryptomatte(frame, layers, hit);
                 }

@@ -43,6 +43,8 @@ public:
                           unsigned samples, pbr::TLState* tls, const std::function<bool()>& cancelled);
 
     const std::string& getObstacle() const;
+    /// begin() returned false only because the GPU programs are still being made
+    bool isPreparing() const;
     bool hasFailed() const;
     std::string getSummary() const;
 

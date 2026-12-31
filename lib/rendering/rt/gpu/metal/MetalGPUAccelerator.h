@@ -224,6 +224,7 @@ private:
 #endif
     bool mSupportsRegular = false;
     bool mSupportsNative = false;
+    std::string mNativeObstacle;
     bool mHasRoundLinear = false;
     bool dispatchRays(uint32_t queueIdx) const;
     static void discardEncoder(CommandEncodingState& state);

@@ -734,6 +734,7 @@ struct Frame
     uint unoccludedMask;        // LPEs that accumulate before shadow attenuation
 
     uint mediumCount, volumeSamples, volumeOverlapMode;
+    float volumeSurface;        // distance into an even volume where depth outputs see it, or 0
     uint cryptomatteSettings;   // 1 + offset in curves, or 0 for ID-only accumulation
     uint deepOffset;            // 1 + offset in pixel output floats, or 0 for flat output
     uint heatMapOffset;         // 1 + offset of per-wave ray count in pixel output floats
