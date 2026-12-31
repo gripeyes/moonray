@@ -3045,6 +3045,12 @@ NativeScene::addMedia(const FrameState& fs, const std::vector<rt::NativeVolumeBo
                 !disjointMediumBounds(mMedia[i], mMedia[j], mVolumeGrids)) {
                 return reject("overlapping heterogeneous media");
             }
+            // The red channel was up to 0.74% darker than on the CPU, for an unknown reason
+            const auto scatters = [](const native::Medium& m) { return m.albedo.x > 0.f || m.albedo.y > 0.f || m.albedo.z > 0.f; };
+            if (scatters(mMedia[i]) && scatters(mMedia[j]) &&
+                !disjointMediumBounds(mMedia[i], mMedia[j], mVolumeGrids)) {
+                return reject("overlapping scattering volumes");
+            }
         }
     }
     // The CPU also samples emissive volumes as lights (EmissiveRegion). Without that
@@ -3113,19 +3119,26 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box)
     static_assert(int(rdl2::VolumeOverlapMode::MAX) == native::VOLUME_MAX);
     static_assert(int(rdl2::VolumeOverlapMode::RND) == native::VOLUME_RND);
     const int overlapMode = vars.get(rdl2::SceneVariables::sVolumeOverlapMode);
-    if (vars.get(rdl2::SceneVariables::sMaxVolumeDepth) != 1 ||
-        vars.get(rdl2::SceneVariables::sVolumeIndirectSamples) != 0 ||
-        vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples) != 4 ||
-        vars.get(rdl2::SceneVariables::sVolumeOpacityThreshold) != 0.995f ||
-        (overlapMode < native::VOLUME_SUM || overlapMode > native::VOLUME_RND) ||
-        vars.get(rdl2::SceneVariables::sPropagateVisibilityBounceType)) {
-        return reject("unsupported volume integration settings");
+    if (vars.get(rdl2::SceneVariables::sMaxVolumeDepth) != 1) return reject("more than one volume bounce");
+    if (vars.get(rdl2::SceneVariables::sVolumeIndirectSamples) != 0) return reject("indirect volume samples");
+    if (vars.get(rdl2::SceneVariables::sVolumeIlluminationSamples) < 1) return reject("no volume light samples");
+    if (std::abs(vars.get(rdl2::SceneVariables::sVolumeOpacityThreshold) - 0.995f) > 1e-6f) {
+        return reject("a volume opacity threshold other than 0.995");
     }
+    if (overlapMode < native::VOLUME_SUM || overlapMode > native::VOLUME_RND) return reject("the volume overlap mode");
+    if (vars.get(rdl2::SceneVariables::sPropagateVisibilityBounceType)) {
+        return reject("propagated visibility of bounces with a volume");
+    }
+    // Depth sees an even volume where it gets opaque enough. Ids see through it.
+    bool depth = false;
     for (const auto& entry : *fs.mAovSchema) {
-        if (entry.type() != pbr::AOV_TYPE_BEAUTY && entry.type() != pbr::AOV_TYPE_ALPHA) {
+        const auto type = entry.type();
+        if (type == pbr::AOV_TYPE_STATE_VAR && entry.id() == pbr::AOV_SCHEMA_ID_STATE_DEPTH) depth = true;
+        else if (type != pbr::AOV_TYPE_BEAUTY && type != pbr::AOV_TYPE_ALPHA && type != pbr::AOV_TYPE_PRIM_ATTR) {
             return reject("a render output alongside a volume");
         }
     }
+    if (depth && (box.vdb || !mMedia.empty())) return reject("depth with a VDB or several volumes");
     const native::Assignment& assignment = mAssignments[box.assignment];
     for (uint32_t i = 0; i < assignment.lightCount; ++i) {
         const auto& light = mLights[mLightLists[assignment.firstLight + i]];
@@ -3159,6 +3172,11 @@ NativeScene::addMedium(const FrameState& fs, const rt::NativeVolumeBox& box)
     if (!nonnegative(extinction) || !nonnegative(albedo) || !nonnegative(emission) ||
         max(albedo.r, max(albedo.g, albedo.b)) > 1.f || !std::isfinite(g) || std::abs(g) >= 1.f) {
         return reject("invalid homogeneous volume coefficients");
+    }
+    if (depth) {
+        const float threshold = shader->surfaceOpacityThreshold();
+        const float rate = luminance(extinction);
+        mFrame.volumeSurface = rate > 0.f && threshold < 1.f ? std::max(-std::log(1.f - threshold) / rate, 1e-6f) : 0.f;
     }
     native::Medium medium = {};
     std::copy_n(box.toLocal, 12, medium.toLocal);
